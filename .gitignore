@@ -1,0 +1,21 @@
+node_modules
+.next
+dist
+out
+build
+.open-next
+
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+*.log
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+.vercel
+coverage
+
+# Local LaTeX runtime binary
+backend/tectonic.exe

@@ -1,0 +1,2072 @@
+/**
+ * DOCX tracked-changes helpers.
+ *
+ * `applyTrackedEdits` rewrites a .docx so that the requested substitutions
+ * appear as `<w:ins>` / `<w:del>` tracked changes rather than direct text
+ * replacements. `resolveTrackedChange` accepts or rejects one change by
+ * its `w:id`, producing a new .docx with only that change collapsed.
+ *
+ * Only text inside `<w:p><w:r><w:t>` is considered. Headers, footers,
+ * comments, footnotes are left alone. Pre-existing tracked changes in the
+ * paragraph are presented to the matcher in *accepted view*: w:ins runs are
+ * treated as normal text, w:del wrappers are invisible. When a new edit's
+ * range lands on runs inside a pre-existing w:ins, the wrapper is dropped
+ * (accepting that insertion) before the new change is emitted.
+ */
+
+import JSZip from "jszip";
+import { XMLParser, XMLBuilder } from "fast-xml-parser";
+import fastDiff from "fast-diff";
+
+// ---------------------------------------------------------------------------
+// JSZip path helpers
+// ---------------------------------------------------------------------------
+//
+// Some older Windows/Word archives store entries with backslash path
+// separators (e.g. `word\document.xml`) even though the zip spec requires
+// forward slashes. JSZip looks up entries by exact string, so
+// `zip.file("word/document.xml")` misses those files. These helpers accept
+// the canonical forward-slash form and transparently fall back to the
+// backslash variant for both reads and writes.
+
+function getZipEntry(zip: JSZip, pathSlash: string) {
+    const direct = zip.file(pathSlash);
+    if (direct) return direct;
+    return zip.file(pathSlash.replace(/\//g, "\\"));
+}
+
+function setZipEntry(
+    zip: JSZip,
+    pathSlash: string,
+    content: string | Buffer,
+): void {
+    const backslash = pathSlash.replace(/\//g, "\\");
+    // If the archive already stores the entry under backslashes, keep it
+    // there so we don't emit both variants side by side.
+    if (!zip.file(pathSlash) && zip.file(backslash)) {
+        zip.file(backslash, content);
+        return;
+    }
+    zip.file(pathSlash, content);
+}
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+export interface EditInput {
+    operation?: "replace" | "insert_after";
+    find: string;
+    replace: string;
+    insert_text?: string;
+    context_before: string;
+    context_after: string;
+    reason?: string;
+}
+
+export interface AppliedChange {
+    id: string;
+    delId?: string;
+    insId?: string;
+    deletedText: string;
+    insertedText: string;
+    contextBefore: string;
+    contextAfter: string;
+    reason?: string;
+}
+
+export interface EditError {
+    index: number;
+    reason: string;
+}
+
+export interface ApplyTrackedEditsResult {
+    bytes: Buffer;
+    changes: AppliedChange[];
+    errors: EditError[];
+}
+
+type SafeDocxCore = {
+    DocxDocument: {
+        load(bytes: Buffer): Promise<any>;
+    };
+    replaceParagraphTextRange(
+        paragraph: Element,
+        start: number,
+        end: number,
+        replacement: string,
+        ctx?: unknown,
+    ): void;
+    createRevisionContext(options: {
+        author: string;
+        date?: Date | string;
+        idState?: unknown;
+    }): unknown;
+    createRevisionIdState(startId?: number): unknown;
+};
+
+// ---------------------------------------------------------------------------
+// Preserve-order tree helpers
+// ---------------------------------------------------------------------------
+
+type XNode = Record<string, unknown>;
+
+const ATTR_KEY = ":@";
+const TEXT_KEY = "#text";
+
+function elName(n: unknown): string | null {
+    if (!n || typeof n !== "object") return null;
+    for (const k of Object.keys(n as XNode)) {
+        if (k === ATTR_KEY || k === TEXT_KEY) continue;
+        return k;
+    }
+    return null;
+}
+
+function isTextNode(n: unknown): n is { [TEXT_KEY]: string } {
+    if (!n || typeof n !== "object") return false;
+    const obj = n as XNode;
+    return TEXT_KEY in obj && elName(n) === null;
+}
+
+function elChildren(n: unknown): XNode[] {
+    const name = elName(n);
+    if (!name) return [];
+    const v = (n as XNode)[name];
+    return Array.isArray(v) ? (v as XNode[]) : [];
+}
+
+function setChildren(n: XNode, children: XNode[]): void {
+    const name = elName(n);
+    if (!name) return;
+    n[name] = children;
+}
+
+function elAttrs(n: unknown): Record<string, string> {
+    if (!n || typeof n !== "object") return {};
+    const a = (n as XNode)[ATTR_KEY];
+    return (a as Record<string, string>) ?? {};
+}
+
+function makeEl(
+    name: string,
+    children: XNode[] = [],
+    attrs?: Record<string, string>,
+): XNode {
+    const el: XNode = { [name]: children };
+    if (attrs) {
+        const attrObj: Record<string, string> = {};
+        for (const [k, v] of Object.entries(attrs)) {
+            attrObj[`@_${k}`] = v;
+        }
+        el[ATTR_KEY] = attrObj;
+    }
+    return el;
+}
+
+function makeText(s: string): XNode {
+    return { [TEXT_KEY]: s };
+}
+
+function getTextContent(wtEl: XNode): string {
+    // A w:t node has only a single text child (or nothing).
+    const kids = elChildren(wtEl);
+    let out = "";
+    for (const k of kids) {
+        if (isTextNode(k)) out += String(k[TEXT_KEY] ?? "");
+    }
+    return out;
+}
+
+// Build a w:r element that wraps a piece of text. Newlines in the text are
+// emitted as <w:br/> soft line breaks (interleaved with w:t/w:delText
+// segments) so models can request multi-line replacements without the
+// literal "\n" showing up as visible text.
+function buildRun(rPr: XNode | null, text: string, tagName: "w:t" | "w:delText"): XNode {
+    const children: XNode[] = [];
+    if (rPr) children.push(cloneNode(rPr));
+    const segments = text.split("\n");
+    for (let i = 0; i < segments.length; i++) {
+        if (i > 0) children.push(makeEl("w:br", []));
+        const seg = segments[i];
+        if (seg.length > 0) {
+            children.push(
+                makeEl(tagName, [makeText(seg)], { "xml:space": "preserve" }),
+            );
+        }
+    }
+    return makeEl("w:r", children);
+}
+
+function firstChildByName(children: XNode[], name: string): XNode | null {
+    return children.find((child) => elName(child) === name) ?? null;
+}
+
+function removeChildrenByName(node: XNode, names: Set<string>): XNode | null {
+    const name = elName(node);
+    if (!name) return node;
+    if (names.has(name)) return null;
+    const cloned = cloneNode(node);
+    const children = elChildren(cloned);
+    if (children.length > 0) {
+        setChildren(
+            cloned,
+            children
+                .map((child) => removeChildrenByName(child, names))
+                .filter((child): child is XNode => Boolean(child)),
+        );
+    }
+    return cloned;
+}
+
+function withoutBold(rPr: XNode | null): XNode | null {
+    if (!rPr) return null;
+    return removeChildrenByName(rPr, new Set(["w:b", "w:bCs"]));
+}
+
+function withExplicitBoldOff(rPr: XNode | null): XNode {
+    const cleaned = withoutBold(rPr) ?? makeEl("w:rPr", []);
+    const children = elChildren(cleaned);
+    setChildren(cleaned, [
+        ...children,
+        makeEl("w:b", [], { "w:val": "0" }),
+        makeEl("w:bCs", [], { "w:val": "0" }),
+    ]);
+    return cleaned;
+}
+
+function paragraphPropsForStructuralInsert(pPr: XNode | null): XNode | null {
+    if (!pPr) return null;
+    return removeChildrenByName(pPr, new Set(["w:b", "w:bCs", "w:numPr"]));
+}
+
+function cloneNode<T>(n: T): T {
+    return JSON.parse(JSON.stringify(n)) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Paragraph flattening
+// ---------------------------------------------------------------------------
+
+interface RunSlot {
+    childIndex: number;         // index in paragraph.children
+    rPr: XNode | null;          // reference (not cloned)
+    /**
+     * Per-w:t info. Slots preserve the relative order of the run's textual
+     * children. Non-textual run children (w:tab, w:br, ...) are ignored for
+     * the char stream but left in place via their surrounding w:r.
+     */
+    textNodes: { wtEl: XNode; text: string; paraStart: number; paraEnd: number }[];
+}
+
+interface Flattened {
+    paraText: string;
+    // For each char index in paraText: which run slot + which textNode + offset within text
+    charRun: Int32Array;      // runIdx
+    charTextNode: Int32Array; // index into slot.textNodes
+    charOffset: Int32Array;   // offset within that textNode.text
+    runs: RunSlot[];          // order corresponds to their paragraph position
+}
+
+function flattenParagraph(paraChildren: XNode[]): Flattened {
+    const runs: RunSlot[] = [];
+    let paraText = "";
+    const charRunArr: number[] = [];
+    const charTextNodeArr: number[] = [];
+    const charOffsetArr: number[] = [];
+
+    const processRun = (rEl: XNode, topChildIdx: number) => {
+        const rKids = elChildren(rEl);
+        let rPr: XNode | null = null;
+        const textNodes: RunSlot["textNodes"] = [];
+        for (const rk of rKids) {
+            const name = elName(rk);
+            if (name === "w:rPr") {
+                rPr = rk;
+            } else if (name === "w:t") {
+                const txt = getTextContent(rk);
+                const start = paraText.length;
+                textNodes.push({
+                    wtEl: rk,
+                    text: txt,
+                    paraStart: start,
+                    paraEnd: start + txt.length,
+                });
+                const runIdx = runs.length;
+                const tnIdx = textNodes.length - 1;
+                paraText += txt;
+                for (let i = 0; i < txt.length; i++) {
+                    charRunArr.push(runIdx);
+                    charTextNodeArr.push(tnIdx);
+                    charOffsetArr.push(i);
+                }
+            }
+            // other run children (w:tab, w:br, w:sym, …) are left alone
+        }
+        runs.push({ childIndex: topChildIdx, rPr, textNodes });
+    };
+
+    for (let ci = 0; ci < paraChildren.length; ci++) {
+        const child = paraChildren[ci];
+        const name = elName(child);
+        if (name === "w:r") {
+            processRun(child, ci);
+        } else if (name === "w:ins") {
+            // Accepted view: include inner runs as if bare. childIndex points
+            // at the w:ins wrapper so reconstruction can drop the wrapper
+            // whole when a new edit touches any of these runs.
+            for (const inner of elChildren(child)) {
+                if (elName(inner) === "w:r") processRun(inner, ci);
+            }
+        }
+        // w:del: skip entirely — accepted view excludes deleted text.
+    }
+
+    return {
+        paraText,
+        charRun: Int32Array.from(charRunArr),
+        charTextNode: Int32Array.from(charTextNodeArr),
+        charOffset: Int32Array.from(charOffsetArr),
+        runs,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Planning edits on a paragraph
+// ---------------------------------------------------------------------------
+
+/**
+ * A single logical change. Spans a contiguous [start, end) character range in
+ * the paragraph text (may be empty for a pure insert) and may carry an
+ * inserted string appended at `start`.
+ */
+interface PlannedChange {
+    editIndex: number;            // source edit index
+    deleteStart: number;          // paragraph text offset (inclusive)
+    deleteEnd: number;            // paragraph text offset (exclusive); may equal start
+    deletedText: string;          // substring of paraText in [start, end)
+    insertedText: string;         // may be empty
+    contextBefore: string;
+    contextAfter: string;
+    reason?: string;
+    changeId: string;             // logical id (not the w:id)
+    delWId?: string;              // w:id of w:del wrapper (if deletedText non-empty)
+    insWId?: string;              // w:id of w:ins wrapper (if insertedText non-empty)
+}
+
+/**
+ * Collapse a `fast-diff` result into a minimal `{deletedText, insertedText}`
+ * tuple anchored at a single start position. `fast-diff` produces
+ * sequences like EQ-DEL-EQ-INS. For tracked-change UI we want one
+ * "replace this substring with that substring" card per edit, so we
+ * merge everything into the outer span.
+ */
+function collapseDiff(find: string, replace: string): { deleted: string; inserted: string; leadingEq: number; trailingEq: number } {
+    // Find leading/trailing common substrings so the tracked range is minimal
+    let leading = 0;
+    const minLen = Math.min(find.length, replace.length);
+    while (leading < minLen && find[leading] === replace[leading]) leading++;
+    let trailing = 0;
+    while (
+        trailing < minLen - leading &&
+        find[find.length - 1 - trailing] === replace[replace.length - 1 - trailing]
+    ) {
+        trailing++;
+    }
+    const deleted = find.slice(leading, find.length - trailing);
+    const inserted = replace.slice(leading, replace.length - trailing);
+    return { deleted, inserted, leadingEq: leading, trailingEq: trailing };
+}
+
+// ---------------------------------------------------------------------------
+// Paragraph reconstruction
+// ---------------------------------------------------------------------------
+
+/**
+ * Given a paragraph's children and a sorted, non-overlapping list of
+ * `PlannedChange`s that fall within it, return a new children array with
+ * tracked changes inserted.
+ */
+function reconstructParagraph(
+    paraChildren: XNode[],
+    flat: Flattened,
+    plan: PlannedChange[],
+    now: string,
+    author: string,
+): XNode[] {
+    if (plan.length === 0) return paraChildren;
+
+    // Determine the run-index span that edits touch.
+    let firstRunIdx = flat.runs.length;
+    let lastRunIdx = -1;
+    for (const p of plan) {
+        for (let pos = p.deleteStart; pos < p.deleteEnd; pos++) {
+            const r = flat.charRun[pos];
+            if (r < firstRunIdx) firstRunIdx = r;
+            if (r > lastRunIdx) lastRunIdx = r;
+        }
+        // Also include the run to the left/right of a pure insertion so we
+        // can inherit its rPr.
+        if (p.deleteStart === p.deleteEnd && p.deleteStart < flat.paraText.length) {
+            const r = flat.charRun[p.deleteStart];
+            if (r < firstRunIdx) firstRunIdx = r;
+            if (r > lastRunIdx) lastRunIdx = r;
+        } else if (p.deleteStart === p.deleteEnd && p.deleteStart > 0) {
+            const r = flat.charRun[p.deleteStart - 1];
+            if (r < firstRunIdx) firstRunIdx = r;
+            if (r > lastRunIdx) lastRunIdx = r;
+        }
+    }
+    if (firstRunIdx > lastRunIdx) {
+        // No runs touched (edits against empty paragraph?) — nothing to do.
+        return paraChildren;
+    }
+
+    // Child-index range in paragraph.children we are going to replace.
+    const startChildIdx = flat.runs[firstRunIdx].childIndex;
+    const endChildIdx = flat.runs[lastRunIdx].childIndex;
+
+    // Paragraph-text range that this run span covers.
+    const firstRun = flat.runs[firstRunIdx];
+    const lastRun = flat.runs[lastRunIdx];
+    const spanStart =
+        firstRun.textNodes.length > 0 ? firstRun.textNodes[0].paraStart : 0;
+    const spanEnd =
+        lastRun.textNodes.length > 0
+            ? lastRun.textNodes[lastRun.textNodes.length - 1].paraEnd
+            : spanStart;
+
+    // Walk [spanStart, spanEnd) in paraText, producing a new children array.
+    const newRunGroup: XNode[] = [];
+
+    // Helper: get the rPr for the run containing paragraph offset `pos`
+    // (clamped to the touched span). Used to inherit formatting for
+    // insertions that fall exactly on a boundary.
+    const rPrForPos = (pos: number): XNode | null => {
+        if (pos < 0) pos = 0;
+        if (pos >= flat.paraText.length) pos = flat.paraText.length - 1;
+        if (pos < 0) return firstRun.rPr;
+        return flat.runs[flat.charRun[pos]].rPr;
+    };
+
+    // Emit a "normal" run fragment covering [a, b) of paraText, grouping
+    // consecutive chars that belong to the same source text node.
+    const emitNormal = (a: number, b: number) => {
+        if (a >= b) return;
+        let i = a;
+        while (i < b) {
+            const runIdx = flat.charRun[i];
+            const tnIdx = flat.charTextNode[i];
+            let j = i + 1;
+            while (
+                j < b &&
+                flat.charRun[j] === runIdx &&
+                flat.charTextNode[j] === tnIdx
+            ) {
+                j++;
+            }
+            const slot = flat.runs[runIdx];
+            const rPr = slot.rPr;
+            const slice = flat.paraText.slice(i, j);
+            newRunGroup.push(buildRun(rPr, slice, "w:t"));
+            i = j;
+        }
+    };
+
+    // Emit a w:del wrapping run fragments covering [a, b) of paraText.
+    const emitDel = (a: number, b: number, wId: string) => {
+        if (a >= b) return;
+        const inner: XNode[] = [];
+        let i = a;
+        while (i < b) {
+            const runIdx = flat.charRun[i];
+            const tnIdx = flat.charTextNode[i];
+            let j = i + 1;
+            while (
+                j < b &&
+                flat.charRun[j] === runIdx &&
+                flat.charTextNode[j] === tnIdx
+            ) {
+                j++;
+            }
+            const slot = flat.runs[runIdx];
+            const slice = flat.paraText.slice(i, j);
+            inner.push(buildRun(slot.rPr, slice, "w:delText"));
+            i = j;
+        }
+        newRunGroup.push(
+            makeEl("w:del", inner, {
+                "w:id": wId,
+                "w:author": author,
+                "w:date": now,
+            }),
+        );
+    };
+
+    // Emit a w:ins at position `pos` inheriting rPr from there.
+    const emitIns = (pos: number, text: string, wId: string) => {
+        if (!text) return;
+        const rPr = rPrForPos(pos === spanEnd ? pos - 1 : pos);
+        const run = buildRun(rPr, text, "w:t");
+        newRunGroup.push(
+            makeEl("w:ins", [run], {
+                "w:id": wId,
+                "w:author": author,
+                "w:date": now,
+            }),
+        );
+    };
+
+    let cursor = spanStart;
+    for (const p of plan) {
+        // Untouched slice before this edit
+        emitNormal(cursor, p.deleteStart);
+        // Insertion fires at the edit boundary
+        if (p.insertedText) emitIns(p.deleteStart, p.insertedText, p.insWId!);
+        // Deletion wraps the span
+        if (p.deleteEnd > p.deleteStart)
+            emitDel(p.deleteStart, p.deleteEnd, p.delWId!);
+        cursor = p.deleteEnd;
+    }
+    emitNormal(cursor, spanEnd);
+
+    // Replace only the w:r children that the edits touch; preserve any other
+    // interleaved elements (bookmarks, existing tracked-changes, w:sdt …) at
+    // their original positions.
+    const droppedChildIdx = new Set<number>();
+    for (let r = firstRunIdx; r <= lastRunIdx; r++) {
+        droppedChildIdx.add(flat.runs[r].childIndex);
+    }
+    // Any w:del wrappers that sit inside the span we're rewriting are also
+    // dropped, which accepts their deletions (their text is already absent
+    // from paraText in the accepted view).
+    for (let i = startChildIdx; i <= endChildIdx; i++) {
+        if (elName(paraChildren[i]) === "w:del") droppedChildIdx.add(i);
+    }
+    const firstDroppedIdx = startChildIdx;
+    void endChildIdx;
+    const out: XNode[] = [];
+    for (let i = 0; i < paraChildren.length; i++) {
+        if (i === firstDroppedIdx) {
+            for (const n of newRunGroup) out.push(n);
+        }
+        if (droppedChildIdx.has(i)) continue;
+        out.push(paraChildren[i]);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Locating context in the document
+// ---------------------------------------------------------------------------
+
+interface ParagraphRef {
+    paraNode: XNode;
+    paraChildren: XNode[];
+    flat: Flattened;
+    parentChildren: XNode[];
+    nodeIndex: number;
+    globalStart: number; // where this paragraph starts in the full doc text
+}
+
+interface StructuralInsert {
+    editIndex: number;
+    paraIdx: number;
+    insertedText: string;
+    contextBefore: string;
+    contextAfter: string;
+    reason?: string;
+    changeId: string;
+    insWId: string;
+}
+
+function paragraphLooksLikeHeading(p: ParagraphRef): boolean {
+    const pPr = firstChildByName(p.paraChildren, "w:pPr");
+    const pStyle = pPr ? JSON.stringify(pPr).toLowerCase() : "";
+    if (pStyle.includes("heading") || pStyle.includes("titre")) return true;
+
+    const runsWithText = p.flat.runs.filter((run) => run.textNodes.length > 0);
+    if (runsWithText.length === 0) return false;
+    const boldRuns = runsWithText.filter((run) => {
+        const rPr = run.rPr ? JSON.stringify(run.rPr) : "";
+        return /"w:b(Cs)?"/.test(rPr);
+    });
+    return boldRuns.length === runsWithText.length;
+}
+
+function nearestBodyStyle(
+    paragraphs: ParagraphRef[],
+    anchorIdx: number,
+): { pPr: XNode | null; rPr: XNode | null } {
+    const usable = (idx: number) => {
+        const p = paragraphs[idx];
+        if (!p || !p.flat.paraText.trim()) return false;
+        return !paragraphLooksLikeHeading(p);
+    };
+
+    for (let distance = 1; distance < paragraphs.length; distance++) {
+        const before = anchorIdx - distance;
+        const after = anchorIdx + distance;
+        const idx = before >= 0 && usable(before) ? before : after < paragraphs.length && usable(after) ? after : -1;
+        if (idx < 0) continue;
+        const source = paragraphs[idx];
+        const pPr = firstChildByName(source.paraChildren, "w:pPr");
+        const run = source.flat.runs.find((candidate) => candidate.textNodes.length > 0);
+        return {
+            pPr: paragraphPropsForStructuralInsert(pPr),
+            rPr: withExplicitBoldOff(run?.rPr ?? null),
+        };
+    }
+
+    const anchor = paragraphs[anchorIdx];
+    const pPr = firstChildByName(anchor?.paraChildren ?? [], "w:pPr");
+    return {
+        pPr: paragraphPropsForStructuralInsert(pPr),
+        rPr: withExplicitBoldOff(null),
+    };
+}
+
+function splitInsertedParagraphs(text: string): string[] {
+    return text
+        .replace(/\r\n/g, "\n")
+        .split(/\n{2,}|\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+}
+
+function buildInsertedParagraphs(
+    insertion: StructuralInsert,
+    paragraphs: ParagraphRef[],
+    now: string,
+    author: string,
+): XNode[] {
+    const { pPr, rPr } = nearestBodyStyle(paragraphs, insertion.paraIdx);
+    const lines = splitInsertedParagraphs(insertion.insertedText);
+    return lines.map((line) => {
+        const children: XNode[] = [];
+        if (pPr) children.push(cloneNode(pPr));
+        children.push(
+            makeEl(
+                "w:ins",
+                [buildRun(rPr, line, "w:t")],
+                {
+                    "w:id": insertion.insWId,
+                    "w:author": author,
+                    "w:date": now,
+                },
+            ),
+        );
+        return makeEl("w:p", children);
+    });
+}
+
+function indexAll(hay: string, needle: string): number[] {
+    if (!needle) return [];
+    const out: number[] = [];
+    let i = 0;
+    while (i <= hay.length - needle.length) {
+        const j = hay.indexOf(needle, i);
+        if (j < 0) break;
+        out.push(j);
+        i = j + 1;
+    }
+    return out;
+}
+
+// --- Whitespace / punctuation normalization for anchor matching -------------
+// The text LLMs see (via mammoth's extractRawText) does not line up 1:1 with
+// the raw w:t concatenation: smart quotes, non-breaking spaces, tabs, and
+// runs of whitespace all differ. We normalize both haystack and needle to
+// a canonical form for matching, then map matched offsets back to the
+// original paragraph text.
+
+function preNormalize(s: string): string {
+    // All 1-to-1 character replacements — preserves length for straightforward
+    // index mapping.
+    return s
+        .replace(/[\u2018\u2019\u2032]/g, "'")
+        .replace(/[\u201C\u201D\u2033]/g, '"')
+        .replace(/[\u2013\u2014]/g, "-")
+        .replace(/\u00A0/g, " ")
+        .replace(/\u200B/g, " ");
+}
+
+interface Normalized {
+    norm: string;
+    // origIdx[i] = index in the *original* string for norm[i]
+    origIdx: number[];
+}
+
+function normalizeWs(input: string): Normalized {
+    const s = preNormalize(input);
+    const norm: string[] = [];
+    const origIdx: number[] = [];
+    let prevSpace = false;
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (/\s/.test(ch)) {
+            if (!prevSpace) {
+                norm.push(" ");
+                origIdx.push(i);
+                prevSpace = true;
+            }
+        } else {
+            norm.push(ch);
+            origIdx.push(i);
+            prevSpace = false;
+        }
+    }
+    return { norm: norm.join(""), origIdx };
+}
+
+/**
+ * Locate the unique position in `hayNorm` where `findNorm` appears AND is
+ * preceded by `ctxBeforeNorm` AND followed by `ctxAfterNorm`. The context
+ * check uses direct string-slice equality rather than concatenation so
+ * boundary-whitespace collapsing doesn't matter. Returns the normalized
+ * [start, end) range of the `find` portion, or a structured error.
+ */
+function findUniqueAnchor(
+    hayNorm: string,
+    findNorm: string,
+    ctxBeforeNorm: string,
+    ctxAfterNorm: string,
+): { start: number; end: number } | { error: "none" | "ambiguous" } {
+    const candidates: number[] = [];
+
+    const checkCtx = (pos: number): boolean => {
+        if (ctxBeforeNorm) {
+            const start = pos - ctxBeforeNorm.length;
+            if (start < 0) return false;
+            if (hayNorm.slice(start, pos) !== ctxBeforeNorm) return false;
+        }
+        if (ctxAfterNorm) {
+            const end = pos + findNorm.length;
+            if (hayNorm.slice(end, end + ctxAfterNorm.length) !== ctxAfterNorm)
+                return false;
+        }
+        return true;
+    };
+
+    if (findNorm.length === 0) {
+        // Pure insertion — scan every position
+        for (let i = 0; i <= hayNorm.length; i++) {
+            if (checkCtx(i)) candidates.push(i);
+        }
+    } else {
+        let from = 0;
+        while (from <= hayNorm.length - findNorm.length) {
+            const idx = hayNorm.indexOf(findNorm, from);
+            if (idx < 0) break;
+            if (checkCtx(idx)) candidates.push(idx);
+            from = idx + 1;
+        }
+    }
+
+    if (candidates.length === 0) return { error: "none" };
+    if (candidates.length > 1) return { error: "ambiguous" };
+    return {
+        start: candidates[0],
+        end: candidates[0] + findNorm.length,
+    };
+}
+
+/** Map a normalized [start, end) range back to the original string range. */
+function mapNormRangeToOriginal(
+    paraNorm: Normalized,
+    origLen: number,
+    normStart: number,
+    normEnd: number,
+): { start: number; end: number } {
+    const origStart =
+        normStart < paraNorm.origIdx.length
+            ? paraNorm.origIdx[normStart]
+            : origLen;
+    const origEnd =
+        normEnd === normStart
+            ? origStart
+            : normEnd - 1 < paraNorm.origIdx.length
+              ? paraNorm.origIdx[normEnd - 1] + 1
+              : origLen;
+    return { start: origStart, end: origEnd };
+}
+
+// ---------------------------------------------------------------------------
+// Main: applyTrackedEdits
+// ---------------------------------------------------------------------------
+
+const W_NS_ATTRS: Record<string, string> = {
+    "xmlns:w":
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+};
+
+function createParser() {
+    return new XMLParser({
+        ignoreAttributes: false,
+        attributeNamePrefix: "@_",
+        preserveOrder: true,
+        trimValues: false,
+        parseAttributeValue: false,
+        processEntities: true,
+    });
+}
+
+function createBuilder() {
+    return new XMLBuilder({
+        ignoreAttributes: false,
+        attributeNamePrefix: "@_",
+        preserveOrder: true,
+        suppressEmptyNode: false,
+        processEntities: true,
+    });
+}
+
+function findBody(doc: XNode[]): XNode[] | null {
+    for (const top of doc) {
+        if (elName(top) === "w:document") {
+            for (const c of elChildren(top)) {
+                if (elName(c) === "w:body") return elChildren(c);
+            }
+        }
+    }
+    return null;
+}
+
+function replaceBody(doc: XNode[], bodyChildren: XNode[]): void {
+    for (const top of doc) {
+        if (elName(top) !== "w:document") continue;
+        const docKids = elChildren(top);
+        for (const c of docKids) {
+            if (elName(c) === "w:body") setChildren(c, bodyChildren);
+        }
+    }
+}
+
+/**
+ * Walk a tree and collect all max w:id values in w:ins/w:del so new changes
+ * can start their numbering safely above it.
+ */
+function maxTrackedId(doc: XNode[]): number {
+    let max = 0;
+    const visit = (n: unknown) => {
+        const name = elName(n);
+        if (!name) return;
+        if (name === "w:ins" || name === "w:del") {
+            const a = elAttrs(n);
+            const raw = a["@_w:id"];
+            if (raw != null) {
+                const v = parseInt(String(raw), 10);
+                if (Number.isFinite(v) && v > max) max = v;
+            }
+        }
+        for (const c of elChildren(n as XNode)) visit(c);
+    };
+    for (const top of doc) visit(top);
+    return max;
+}
+
+/**
+ * Extract the body text of a .docx using the same flattening rules as the
+ * tracked-changes matcher. Paragraphs are joined by a single newline. The
+ * output is what the LLM should base its `find` / `context_before` /
+ * `context_after` strings on, since it exactly mirrors the string the
+ * anchor matcher operates against.
+ */
+export async function extractDocxBodyText(bytes: Buffer): Promise<string> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) return "";
+    const docXmlRaw = await docXmlFile.async("string");
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) return "";
+
+    const lines: string[] = [];
+    const collect = (nodes: XNode[]) => {
+        for (const n of nodes) {
+            const name = elName(n);
+            if (!name) continue;
+            if (name === "w:p") {
+                const flat = flattenParagraph(elChildren(n));
+                lines.push(flat.paraText);
+            } else if (
+                name === "w:tbl" ||
+                name === "w:tr" ||
+                name === "w:tc" ||
+                name === "w:sdt" ||
+                name === "w:sdtContent"
+            ) {
+                collect(elChildren(n));
+            }
+        }
+    };
+    collect(bodyChildren);
+    return lines.join("\n");
+}
+
+/**
+ * Walk document.xml in render order and collect the w:id for every
+ * w:ins / w:del wrapper. The order here matches what docx-preview emits
+ * as <ins>/<del> in the DOM, so the frontend can tag each rendered
+ * element by index to recover the w:id attribute that docx-preview drops.
+ */
+export async function extractTrackedChangeIds(
+    bytes: Buffer,
+): Promise<{ kind: "ins" | "del"; w_id: string }[]> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) return [];
+    const docXmlRaw = await docXmlFile.async("string");
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+    const out: { kind: "ins" | "del"; w_id: string }[] = [];
+    const visit = (n: unknown) => {
+        const name = elName(n);
+        if (!name) return;
+        if (name === "w:ins" || name === "w:del") {
+            const a = elAttrs(n);
+            const raw = a["@_w:id"];
+            if (raw != null) {
+                out.push({
+                    kind: name === "w:ins" ? "ins" : "del",
+                    w_id: String(raw),
+                });
+            }
+        }
+        for (const c of elChildren(n as XNode)) visit(c);
+    };
+    for (const top of tree) visit(top);
+    return out;
+}
+
+function shouldTrySafeDocxTrackedEdits(edits: EditInput[]): boolean {
+    if (edits.length === 0) return false;
+    return edits.every((edit) => {
+        const operation = edit.operation ?? "replace";
+        return operation === "insert_after" || operation === "replace";
+    });
+}
+
+async function loadSafeDocxCore(): Promise<SafeDocxCore> {
+    const dynamicImport = new Function(
+        "specifier",
+        "return import(specifier)",
+    ) as (specifier: string) => Promise<SafeDocxCore>;
+    return dynamicImport("@usejunior/docx-core");
+}
+
+function insertedParagraphCount(text: string): number {
+    return text
+        .replace(/\r\n/g, "\n")
+        .split(/\n{2,}/)
+        .map((line) => line.trim())
+        .filter(Boolean).length;
+}
+
+function trackedIdRange(start: number, count: number): string[] {
+    return Array.from({ length: Math.max(0, count) }, (_, index) =>
+        String(start + index),
+    );
+}
+
+function findSafeDocxAnchor(
+    nodes: Array<{ clean_text?: string; text?: string }>,
+    edit: EditInput,
+): { nodeIndex: number } | { error: "none" | "ambiguous" } {
+    const findNorm = normalizeWs(edit.find ?? "").norm;
+    const ctxBeforeNorm = normalizeWs(edit.context_before ?? "").norm;
+    const ctxAfterNorm = normalizeWs(edit.context_after ?? "").norm;
+    const nodeNorms = nodes.map((node) =>
+        normalizeWs(String(node.clean_text ?? node.text ?? "")),
+    );
+
+    type Hit = { nodeIndex: number };
+    const tryStrategy = (
+        cb: string,
+        ca: string,
+    ): { kind: "ok"; hits: Hit[] } | { kind: "ambiguous" } => {
+        const hits: Hit[] = [];
+        let ambiguous = false;
+        for (let i = 0; i < nodeNorms.length; i++) {
+            const result = findUniqueAnchor(
+                nodeNorms[i].norm,
+                findNorm,
+                cb,
+                ca,
+            );
+            if ("error" in result) {
+                if (result.error === "ambiguous") ambiguous = true;
+                continue;
+            }
+            hits.push({ nodeIndex: i });
+        }
+        if (ambiguous || hits.length > 1) return { kind: "ambiguous" };
+        return { kind: "ok", hits };
+    };
+
+    const attempts = [
+        { cb: ctxBeforeNorm, ca: ctxAfterNorm },
+        { cb: ctxBeforeNorm, ca: "" },
+        { cb: "", ca: ctxAfterNorm },
+        { cb: "", ca: "" },
+    ];
+    let sawAmbiguous = false;
+    for (const attempt of attempts) {
+        const result = tryStrategy(attempt.cb, attempt.ca);
+        if (result.kind === "ambiguous") {
+            sawAmbiguous = true;
+            continue;
+        }
+        if (result.hits.length === 1) return result.hits[0];
+    }
+    return { error: sawAmbiguous ? "ambiguous" : "none" };
+}
+
+function safeDocxNodeLooksLikeBody(node: any): boolean {
+    const cleanText = String(node.clean_text ?? node.text ?? "").trim();
+    if (!cleanText) return false;
+    if (node.heading) return false;
+    if (node.numbering?.is_auto_numbered) return false;
+    if (typeof node.numbering?.ilvl === "number") return false;
+    if ((node.list_metadata?.list_level ?? -1) >= 0) return false;
+    const styleName = String(node.paragraph_style_name ?? "").toLowerCase();
+    const styleId = String(node.paragraph_style_id ?? "").toLowerCase();
+    if (styleName.includes("heading") || styleName.includes("title")) return false;
+    if (styleId.includes("heading") || styleId.includes("title")) return false;
+    return true;
+}
+
+function chooseSafeDocxBodyStyleSource(
+    nodes: any[],
+    anchorIndex: number,
+): string | undefined {
+    for (let distance = 1; distance < nodes.length; distance++) {
+        const before = anchorIndex - distance;
+        if (before >= 0 && safeDocxNodeLooksLikeBody(nodes[before])) {
+            return String(nodes[before].id);
+        }
+        const after = anchorIndex + distance;
+        if (after < nodes.length && safeDocxNodeLooksLikeBody(nodes[after])) {
+            return String(nodes[after].id);
+        }
+    }
+    return undefined;
+}
+
+async function applySafeDocxInsertAfterOnly(
+    bytes: Buffer,
+    edits: EditInput[],
+    opts?: { author?: string },
+): Promise<ApplyTrackedEditsResult> {
+    const core = await loadSafeDocxCore();
+    const author = opts?.author ?? "Michelle";
+    const doc = await core.DocxDocument.load(bytes);
+    doc.normalize();
+    doc.insertParagraphBookmarks("michelle_safe_docx");
+
+    const view = doc.buildDocumentView({
+        includeSemanticTags: false,
+        showFormatting: false,
+    });
+    const nodes: any[] = view.nodes ?? [];
+    const errors: EditError[] = [];
+    const changes: AppliedChange[] = [];
+    let nextRevisionId = await maxTrackedIdFromDocx(bytes) + 1;
+
+    for (let editIdx = edits.length - 1; editIdx >= 0; editIdx--) {
+        const edit = edits[editIdx];
+        const insertText = edit.insert_text ?? edit.replace ?? "";
+        if (!edit.find || !insertText) {
+            errors.push({
+                index: editIdx,
+                reason: "insert_after requires a non-empty find anchor and insert_text.",
+            });
+            continue;
+        }
+
+        const paragraphCount = insertedParagraphCount(insertText);
+        if (paragraphCount === 0) continue;
+
+        const anchor = findSafeDocxAnchor(nodes, edit);
+        if ("error" in anchor) {
+            errors.push({
+                index: editIdx,
+                reason:
+                    anchor.error === "ambiguous"
+                        ? `Ambiguous match for find="${truncate(edit.find, 80)}". Add longer context_before / context_after so the anchor is unique.`
+                        : `Could not locate find="${truncate(edit.find, 80)}" in the document.`,
+            });
+            continue;
+        }
+
+        const anchorNode = nodes[anchor.nodeIndex];
+        const styleSourceId = chooseSafeDocxBodyStyleSource(
+            nodes,
+            anchor.nodeIndex,
+        );
+        const insertionIds = trackedIdRange(nextRevisionId, paragraphCount * 2);
+        const revisionCtx = core.createRevisionContext({
+            author,
+            date: new Date(),
+            idState: core.createRevisionIdState(nextRevisionId),
+        });
+
+        doc.insertParagraph(
+            {
+                positionalAnchorNodeId: String(anchorNode.id),
+                relativePosition: "AFTER",
+                newText: insertText,
+                styleSourceId,
+            },
+            revisionCtx,
+        );
+        nextRevisionId += insertionIds.length;
+
+        changes.unshift({
+            id: `michelle-safe-${editIdx}-${Date.now()}`,
+            insId: insertionIds.join(","),
+            deletedText: "",
+            insertedText: insertText,
+            contextBefore: edit.context_before ?? "",
+            contextAfter: edit.context_after ?? "",
+            reason: edit.reason,
+        });
+    }
+
+    const result = await doc.toBuffer({ cleanBookmarks: true });
+    return { bytes: result.buffer, changes, errors };
+}
+
+type SafeDocxLocatedInsert = {
+    kind: "insert_after";
+    editIndex: number;
+    anchorNodeId: string;
+    anchorIndex: number;
+    insertedText: string;
+    paragraphCount: number;
+    contextBefore: string;
+    contextAfter: string;
+    reason?: string;
+};
+
+type SafeDocxLocatedReplace = {
+    kind: "replace";
+    editIndex: number;
+    targetNodeId: string;
+    nodeIndex: number;
+    start: number;
+    end: number;
+    deletedText: string;
+    insertedText: string;
+    contextBefore: string;
+    contextAfter: string;
+    reason?: string;
+};
+
+type SafeDocxLocatedEdit = SafeDocxLocatedInsert | SafeDocxLocatedReplace;
+
+function findSafeDocxMatch(
+    nodes: Array<{ clean_text?: string; text?: string }>,
+    edit: EditInput,
+): { nodeIndex: number; normStart: number; normEnd: number } | { error: "none" | "ambiguous" } {
+    const findNorm = normalizeWs(edit.find ?? "").norm;
+    const ctxBeforeNorm = normalizeWs(edit.context_before ?? "").norm;
+    const ctxAfterNorm = normalizeWs(edit.context_after ?? "").norm;
+    const nodeNorms = nodes.map((node) =>
+        normalizeWs(String(node.clean_text ?? node.text ?? "")),
+    );
+
+    type Hit = { nodeIndex: number; normStart: number; normEnd: number };
+    const tryStrategy = (
+        cb: string,
+        ca: string,
+    ): { kind: "ok"; hits: Hit[] } | { kind: "ambiguous" } => {
+        const hits: Hit[] = [];
+        let ambiguous = false;
+        for (let i = 0; i < nodeNorms.length; i++) {
+            const result = findUniqueAnchor(
+                nodeNorms[i].norm,
+                findNorm,
+                cb,
+                ca,
+            );
+            if ("error" in result) {
+                if (result.error === "ambiguous") ambiguous = true;
+                continue;
+            }
+            hits.push({
+                nodeIndex: i,
+                normStart: result.start,
+                normEnd: result.end,
+            });
+        }
+        if (ambiguous || hits.length > 1) return { kind: "ambiguous" };
+        return { kind: "ok", hits };
+    };
+
+    const attempts = [
+        { cb: ctxBeforeNorm, ca: ctxAfterNorm },
+        { cb: ctxBeforeNorm, ca: "" },
+        { cb: "", ca: ctxAfterNorm },
+        { cb: "", ca: "" },
+    ];
+    let sawAmbiguous = false;
+    for (const attempt of attempts) {
+        const result = tryStrategy(attempt.cb, attempt.ca);
+        if (result.kind === "ambiguous") {
+            sawAmbiguous = true;
+            continue;
+        }
+        if (result.hits.length === 1) return result.hits[0];
+    }
+    return { error: sawAmbiguous ? "ambiguous" : "none" };
+}
+
+async function applySafeDocxTrackedEdits(
+    bytes: Buffer,
+    edits: EditInput[],
+    opts?: { author?: string },
+): Promise<ApplyTrackedEditsResult> {
+    const core = await loadSafeDocxCore();
+    const author = opts?.author ?? "Michelle";
+    const doc = await core.DocxDocument.load(bytes);
+    doc.normalize();
+    doc.insertParagraphBookmarks("michelle_safe_docx");
+
+    const view = doc.buildDocumentView({
+        includeSemanticTags: false,
+        showFormatting: false,
+    });
+    const nodes: any[] = view.nodes ?? [];
+    const located: SafeDocxLocatedEdit[] = [];
+    const errors: EditError[] = [];
+
+    for (let editIdx = 0; editIdx < edits.length; editIdx++) {
+        const edit = edits[editIdx];
+        const operation = edit.operation ?? "replace";
+        const find = edit.find ?? "";
+        const replace = edit.replace ?? "";
+        const insertText = edit.insert_text ?? replace;
+
+        if (operation === "insert_after") {
+            if (!find || !insertText) {
+                errors.push({
+                    index: editIdx,
+                    reason: "insert_after requires a non-empty find anchor and insert_text.",
+                });
+                continue;
+            }
+
+            const anchor = findSafeDocxMatch(nodes, edit);
+            if ("error" in anchor) {
+                errors.push({
+                    index: editIdx,
+                    reason:
+                        anchor.error === "ambiguous"
+                            ? `Ambiguous match for find="${truncate(find, 80)}". Add longer context_before / context_after so the anchor is unique.`
+                            : `Could not locate find="${truncate(find, 80)}" in the document.`,
+                });
+                continue;
+            }
+
+            const paragraphCount = insertedParagraphCount(insertText);
+            if (paragraphCount === 0) continue;
+            located.push({
+                kind: "insert_after",
+                editIndex: editIdx,
+                anchorNodeId: String(nodes[anchor.nodeIndex].id),
+                anchorIndex: anchor.nodeIndex,
+                insertedText: insertText,
+                paragraphCount,
+                contextBefore: edit.context_before ?? "",
+                contextAfter: edit.context_after ?? "",
+                reason: edit.reason,
+            });
+            continue;
+        }
+
+        if (!find && !replace) {
+            errors.push({ index: editIdx, reason: "Empty edit." });
+            continue;
+        }
+        if (!find) {
+            errors.push({
+                index: editIdx,
+                reason: "Safe DOCX replace requires a non-empty find string.",
+            });
+            continue;
+        }
+
+        const match = findSafeDocxMatch(nodes, edit);
+        if ("error" in match) {
+            errors.push({
+                index: editIdx,
+                reason:
+                    match.error === "ambiguous"
+                        ? `Ambiguous match for find="${truncate(find, 80)}". Add longer context_before / context_after so the anchor is unique.`
+                        : `Could not locate find="${truncate(find, 80)}" in the document. Re-read the document and copy context verbatim (including punctuation & whitespace).`,
+            });
+            continue;
+        }
+
+        const nodeText = String(nodes[match.nodeIndex].clean_text ?? nodes[match.nodeIndex].text ?? "");
+        const nodeNorm = normalizeWs(nodeText);
+        const { start: findStart, end: findEnd } = mapNormRangeToOriginal(
+            nodeNorm,
+            nodeText.length,
+            match.normStart,
+            match.normEnd,
+        );
+        const originalFind = nodeText.slice(findStart, findEnd);
+        const { deleted, inserted, leadingEq } = collapseDiff(originalFind, replace);
+        const minStart = findStart + leadingEq;
+        const minEnd = minStart + deleted.length;
+
+        if (!deleted && !inserted) continue;
+        located.push({
+            kind: "replace",
+            editIndex: editIdx,
+            targetNodeId: String(nodes[match.nodeIndex].id),
+            nodeIndex: match.nodeIndex,
+            start: minStart,
+            end: minEnd,
+            deletedText: deleted,
+            insertedText: inserted,
+            contextBefore: edit.context_before ?? "",
+            contextAfter: edit.context_after ?? "",
+            reason: edit.reason,
+        });
+    }
+
+    if (located.length === 0) {
+        return { bytes, changes: [], errors };
+    }
+
+    const changes: AppliedChange[] = [];
+    let nextRevisionId = await maxTrackedIdFromDocx(bytes) + 1;
+    const revisionCtx = core.createRevisionContext({
+        author,
+        date: new Date(),
+        idState: core.createRevisionIdState(nextRevisionId),
+    });
+
+    located
+        .slice()
+        .sort((a, b) => {
+            const paragraphDelta =
+                (b.kind === "replace" ? b.nodeIndex : b.anchorIndex) -
+                (a.kind === "replace" ? a.nodeIndex : a.anchorIndex);
+            if (paragraphDelta !== 0) return paragraphDelta;
+            const aStart = a.kind === "replace" ? a.start : Number.MAX_SAFE_INTEGER;
+            const bStart = b.kind === "replace" ? b.start : Number.MAX_SAFE_INTEGER;
+            return bStart - aStart;
+        })
+        .forEach((edit) => {
+            if (edit.kind === "insert_after") {
+                const ids = trackedIdRange(nextRevisionId, edit.paragraphCount * 2);
+                const styleSourceId = chooseSafeDocxBodyStyleSource(
+                    nodes,
+                    edit.anchorIndex,
+                );
+                doc.insertParagraph(
+                    {
+                        positionalAnchorNodeId: edit.anchorNodeId,
+                        relativePosition: "AFTER",
+                        newText: edit.insertedText,
+                        styleSourceId,
+                    },
+                    revisionCtx,
+                );
+                nextRevisionId += ids.length;
+                changes.push({
+                    id: `michelle-safe-${edit.editIndex}-${Date.now()}`,
+                    insId: ids.join(","),
+                    deletedText: "",
+                    insertedText: edit.insertedText,
+                    contextBefore: edit.contextBefore,
+                    contextAfter: edit.contextAfter,
+                    reason: edit.reason,
+                });
+                return;
+            }
+
+            const ids: { delId?: string; insId?: string } = {};
+            if (edit.deletedText) ids.delId = String(nextRevisionId++);
+            if (edit.insertedText) ids.insId = String(nextRevisionId++);
+            const paragraph = doc.getParagraphElementById(edit.targetNodeId);
+            if (!paragraph) {
+                errors.push({
+                    index: edit.editIndex,
+                    reason: `Paragraph not found after Safe DOCX planning: ${edit.targetNodeId}.`,
+                });
+                return;
+            }
+            core.replaceParagraphTextRange(
+                paragraph,
+                edit.start,
+                edit.end,
+                edit.insertedText,
+                revisionCtx,
+            );
+            changes.push({
+                id: `michelle-safe-${edit.editIndex}-${Date.now()}`,
+                delId: ids.delId,
+                insId: ids.insId,
+                deletedText: edit.deletedText,
+                insertedText: edit.insertedText,
+                contextBefore: edit.contextBefore,
+                contextAfter: edit.contextAfter,
+                reason: edit.reason,
+            });
+        });
+
+    const result = await doc.toBuffer({ cleanBookmarks: true });
+    changes.sort((a, b) => {
+        const aIndex = Number(a.id.split("-")[2] ?? 0);
+        const bIndex = Number(b.id.split("-")[2] ?? 0);
+        return aIndex - bIndex;
+    });
+    return { bytes: result.buffer, changes, errors };
+}
+
+async function maxTrackedIdFromDocx(bytes: Buffer): Promise<number> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) return 0;
+    const docXmlRaw = await docXmlFile.async("string");
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+    return maxTrackedId(tree);
+}
+
+export async function normalizeDocxWithSafeDocx(bytes: Buffer): Promise<Buffer> {
+    const core = await loadSafeDocxCore();
+    const doc = await core.DocxDocument.load(bytes);
+    doc.normalize();
+    const result = await doc.toBuffer({ cleanBookmarks: true });
+    return result.buffer;
+}
+
+export async function applyTrackedEdits(
+    bytes: Buffer,
+    edits: EditInput[],
+    opts?: { author?: string },
+): Promise<ApplyTrackedEditsResult> {
+    if (shouldTrySafeDocxTrackedEdits(edits)) {
+        try {
+            const safeResult = await applySafeDocxTrackedEdits(
+                bytes,
+                edits,
+                opts,
+            );
+            if (safeResult.changes.length > 0) return safeResult;
+        } catch (error) {
+            console.warn("[safe-docx] tracked edit fallback to legacy engine", {
+                error:
+                    error instanceof Error
+                        ? error.message
+                        : String(error),
+            });
+        }
+    }
+
+    const author = opts?.author ?? "Mike";
+    const now = new Date().toISOString();
+
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) throw new Error("document.xml missing from docx");
+    const docXmlRaw = await docXmlFile.async("string");
+
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) throw new Error("w:body missing from document.xml");
+
+    // Build paragraph table (only w:p at the top level of the body — does not
+    // recurse into tables; for tables, w:p also appears inside w:tbl > w:tr >
+    // w:tc so we need to traverse deeper).
+    const paragraphs: ParagraphRef[] = [];
+    const collectParagraphs = (nodes: XNode[]) => {
+        for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
+            const n = nodes[nodeIndex];
+            const name = elName(n);
+            if (!name) continue;
+            if (name === "w:p") {
+                const kids = elChildren(n);
+                const flat = flattenParagraph(kids);
+                paragraphs.push({
+                    paraNode: n,
+                    paraChildren: kids,
+                    flat,
+                    parentChildren: nodes,
+                    nodeIndex,
+                    globalStart: 0, // set below
+                });
+            } else if (name === "w:tbl" || name === "w:tr" || name === "w:tc" || name === "w:sdt" || name === "w:sdtContent") {
+                collectParagraphs(elChildren(n));
+            }
+        }
+    };
+    collectParagraphs(bodyChildren);
+
+    // Assign global offsets (paragraphs joined by "\n" so context can
+    // straddle a paragraph boundary, though edits themselves must stay
+    // inside a single paragraph).
+    {
+        let off = 0;
+        for (const p of paragraphs) {
+            p.globalStart = off;
+            off += p.flat.paraText.length + 1; // +1 for synthetic separator
+        }
+    }
+
+    // Precompute normalized forms per paragraph for reuse across edits.
+    const paraNorms: Normalized[] = paragraphs.map((p) =>
+        normalizeWs(p.flat.paraText),
+    );
+
+    let nextWId = maxTrackedId(tree) + 1;
+    const plansPerParagraph = new Map<number, PlannedChange[]>();
+    const structuralInserts: StructuralInsert[] = [];
+    const appliedChanges: AppliedChange[] = [];
+    const errors: EditError[] = [];
+
+    for (let editIdx = 0; editIdx < edits.length; editIdx++) {
+        const edit = edits[editIdx];
+        const operation = edit.operation ?? "replace";
+        const find = edit.find ?? "";
+        const replace = edit.replace ?? "";
+        const insertText = edit.insert_text ?? replace;
+        const ctxBefore = edit.context_before ?? "";
+        const ctxAfter = edit.context_after ?? "";
+
+        if (operation === "insert_after" && (!find || !insertText)) {
+            errors.push({
+                index: editIdx,
+                reason: "insert_after requires a non-empty find anchor and insert_text.",
+            });
+            continue;
+        }
+        if (operation !== "insert_after" && !find && !replace) {
+            errors.push({ index: editIdx, reason: "Empty edit." });
+            continue;
+        }
+        if (operation !== "insert_after" && !find && !ctxBefore && !ctxAfter) {
+            errors.push({
+                index: editIdx,
+                reason: "Pure insertion requires context_before or context_after.",
+            });
+            continue;
+        }
+
+        const findNorm = normalizeWs(find).norm;
+        const ctxBeforeNorm = normalizeWs(ctxBefore).norm;
+        const ctxAfterNorm = normalizeWs(ctxAfter).norm;
+
+        // Strategy:
+        //   1) find + full context  (strictest — preferred)
+        //   2) find + half context  (drop whichever context side is shorter)
+        //   3) find alone           (only if globally unique across doc)
+        // At each stage we scan every paragraph. "Unique across the doc"
+        // means exactly one paragraph yields exactly one match.
+        type Hit = { paraIdx: number; normStart: number; normEnd: number };
+
+        /**
+         * Search every paragraph with the given context sides. If any
+         * paragraph returns a match AND no paragraph is internally ambiguous,
+         * return the collected hits; otherwise signal ambiguous.
+         */
+        const tryStrategy = (
+            cb: string,
+            ca: string,
+        ): { kind: "ok"; hits: Hit[] } | { kind: "ambiguous" } => {
+            const hits: Hit[] = [];
+            let ambiguous = false;
+            for (let pi = 0; pi < paragraphs.length; pi++) {
+                const r = findUniqueAnchor(
+                    paraNorms[pi].norm,
+                    findNorm,
+                    cb,
+                    ca,
+                );
+                if ("error" in r) {
+                    if (r.error === "ambiguous") ambiguous = true;
+                    continue;
+                }
+                hits.push({ paraIdx: pi, normStart: r.start, normEnd: r.end });
+            }
+            if (ambiguous || hits.length > 1) return { kind: "ambiguous" };
+            return { kind: "ok", hits };
+        };
+
+        let selected: Hit | null = null;
+        const attempts = [
+            { cb: ctxBeforeNorm, ca: ctxAfterNorm },
+            { cb: ctxBeforeNorm, ca: "" },
+            { cb: "", ca: ctxAfterNorm },
+            { cb: "", ca: "" }, // find-only
+        ];
+        let sawAmbiguous = false;
+        for (const { cb, ca } of attempts) {
+            const r = tryStrategy(cb, ca);
+            if (r.kind === "ambiguous") {
+                sawAmbiguous = true;
+                continue;
+            }
+            if (r.hits.length === 1) {
+                selected = r.hits[0];
+                break;
+            }
+        }
+
+        if (!selected) {
+            errors.push({
+                index: editIdx,
+                reason: sawAmbiguous
+                    ? `Ambiguous match for find="${truncate(find, 80)}". Add longer context_before / context_after so the anchor is unique.`
+                    : `Could not locate find="${truncate(find, 80)}" in the document. Re-read the document and copy context verbatim (including punctuation & whitespace).`,
+            });
+            continue;
+        }
+
+        const hit = selected;
+        const paraIdx = hit.paraIdx;
+        const paraNorm = paraNorms[paraIdx];
+        const origLen = paragraphs[paraIdx].flat.paraText.length;
+        const { start: findStart, end: findEnd } = mapNormRangeToOriginal(
+            paraNorm,
+            origLen,
+            hit.normStart,
+            hit.normEnd,
+        );
+
+        // Use the actual original text in that range as `deletedText` —
+        // this preserves the document's whitespace/quote style rather than
+        // the normalized needle the LLM provided.
+        if (operation === "insert_after") {
+            const changeId = `michelle-${editIdx}-${Date.now()}`;
+            const insertion: StructuralInsert = {
+                editIndex: editIdx,
+                paraIdx,
+                insertedText: insertText,
+                contextBefore: edit.context_before ?? "",
+                contextAfter: edit.context_after ?? "",
+                reason: edit.reason,
+                changeId,
+                insWId: String(nextWId++),
+            };
+            structuralInserts.push(insertion);
+            appliedChanges.push({
+                id: changeId,
+                insId: insertion.insWId,
+                deletedText: "",
+                insertedText: insertion.insertedText,
+                contextBefore: insertion.contextBefore,
+                contextAfter: insertion.contextAfter,
+                reason: insertion.reason,
+            });
+            continue;
+        }
+
+        const originalFind = paragraphs[paraIdx].flat.paraText.slice(
+            findStart,
+            findEnd,
+        );
+
+        const { deleted, inserted, leadingEq } = collapseDiff(
+            originalFind,
+            replace,
+        );
+        const minStart = findStart + leadingEq;
+        const minEnd = minStart + deleted.length;
+        void findEnd;
+
+        const changeId = `mike-${editIdx}-${Date.now()}`;
+        const plan: PlannedChange = {
+            editIndex: editIdx,
+            deleteStart: minStart,
+            deleteEnd: minEnd,
+            deletedText: deleted,
+            insertedText: inserted,
+            contextBefore: edit.context_before ?? "",
+            contextAfter: edit.context_after ?? "",
+            reason: edit.reason,
+            changeId,
+            delWId: deleted ? String(nextWId++) : undefined,
+            insWId: inserted ? String(nextWId++) : undefined,
+        };
+
+        // Check for overlap with earlier plans in the same paragraph.
+        const existing = plansPerParagraph.get(paraIdx) ?? [];
+        const overlap = existing.some(
+            (p) => !(plan.deleteEnd <= p.deleteStart || plan.deleteStart >= p.deleteEnd),
+        );
+        if (overlap) {
+            errors.push({
+                index: editIdx,
+                reason: "Overlaps a previous edit in the same paragraph.",
+            });
+            continue;
+        }
+
+        existing.push(plan);
+        existing.sort((a, b) => a.deleteStart - b.deleteStart);
+        plansPerParagraph.set(paraIdx, existing);
+
+        appliedChanges.push({
+            id: changeId,
+            delId: plan.delWId,
+            insId: plan.insWId,
+            deletedText: plan.deletedText,
+            insertedText: plan.insertedText,
+            contextBefore: plan.contextBefore,
+            contextAfter: plan.contextAfter,
+            reason: plan.reason,
+        });
+    }
+
+    // Apply plans per paragraph.
+    for (const [paraIdx, plan] of plansPerParagraph) {
+        const p = paragraphs[paraIdx];
+        const newKids = reconstructParagraph(
+            p.paraChildren,
+            p.flat,
+            plan,
+            now,
+            author,
+        );
+        setChildren(p.paraNode, newKids);
+    }
+
+    // Apply structural insertions after paragraph reconstruction. Insert in
+    // descending document order so earlier splices do not shift later anchors.
+    structuralInserts
+        .slice()
+        .sort((a, b) => {
+            const pa = paragraphs[a.paraIdx];
+            const pb = paragraphs[b.paraIdx];
+            if (pa.parentChildren === pb.parentChildren) {
+                return pb.nodeIndex - pa.nodeIndex;
+            }
+            return b.paraIdx - a.paraIdx;
+        })
+        .forEach((insertion) => {
+            const anchor = paragraphs[insertion.paraIdx];
+            const insertedParagraphs = buildInsertedParagraphs(
+                insertion,
+                paragraphs,
+                now,
+                author,
+            );
+            anchor.parentChildren.splice(
+                anchor.nodeIndex + 1,
+                0,
+                ...insertedParagraphs,
+            );
+        });
+
+    const builder = createBuilder();
+    const rebuiltXml = builder.build(tree);
+    const withDecl = ensureXmlDeclaration(rebuiltXml);
+    setZipEntry(zip, "word/document.xml", withDecl);
+
+    const outBuf = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+    });
+    return { bytes: outBuf, changes: appliedChanges, errors };
+}
+
+// ---------------------------------------------------------------------------
+// Resolve a single tracked change (Accept or Reject)
+// ---------------------------------------------------------------------------
+
+/**
+ * Walk the XML tree and transform matching w:ins/w:del wrappers for the
+ * given change id. Returns { found, updatedTree }.
+ */
+function resolveInTree(
+    doc: XNode[],
+    changeIds: string[],
+    mode: "accept" | "reject",
+): { found: boolean } {
+    const ids = new Set(changeIds.map((s) => String(s)));
+    let touched = false;
+
+    const hasMatchingParagraphInsertionMarker = (paragraph: XNode): boolean => {
+        if (elName(paragraph) !== "w:p") return false;
+        const pPr = firstChildByName(elChildren(paragraph), "w:pPr");
+        if (!pPr) return false;
+        const rPr = firstChildByName(elChildren(pPr), "w:rPr");
+        if (!rPr) return false;
+        return elChildren(rPr).some((child) => {
+            if (elName(child) !== "w:ins") return false;
+            const wId = String(elAttrs(child)["@_w:id"] ?? "");
+            return ids.has(wId);
+        });
+    };
+
+    const paragraphHasNumbering = (paragraph: XNode): boolean => {
+        if (elName(paragraph) !== "w:p") return false;
+        const pPr = firstChildByName(elChildren(paragraph), "w:pPr");
+        if (!pPr) return false;
+        const pPrChildren = elChildren(pPr);
+        if (pPrChildren.some((child) => elName(child) === "w:numPr")) {
+            return true;
+        }
+        const pStyle = firstChildByName(pPrChildren, "w:pStyle");
+        const styleVal = String(elAttrs(pStyle)["@_w:val"] ?? "").toLowerCase();
+        return /list|number|num|clause|article/.test(styleVal);
+    };
+
+    const containsMatchingTrackedChange = (node: XNode): boolean => {
+        const name = elName(node);
+        if (!name) return false;
+        if (name === "w:ins" || name === "w:del") {
+            const wId = String(elAttrs(node)["@_w:id"] ?? "");
+            if (ids.has(wId)) return true;
+        }
+        return elChildren(node).some(containsMatchingTrackedChange);
+    };
+
+    const visibleText = (node: XNode): string => {
+        if (isTextNode(node)) return String(node[TEXT_KEY] ?? "");
+        const name = elName(node);
+        if (!name) return "";
+        if (name === "w:t" || name === "w:delText") return getTextContent(node);
+        return elChildren(node).map(visibleText).join("");
+    };
+
+    const normalizeVisibleMarkerText = (text: string): string =>
+        text
+            .replace(/\u00a0/g, " ")
+            .replace(/[\u200b-\u200f\u202a-\u202e]/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+    const clauseMarkerPattern =
+        "(?:\\d+(?:\\.\\d+)*\\.?|\\(?[a-zA-Z]\\)|\\(?[ivxlcdmIVXLCDM]+\\))";
+
+    const isOnlyClauseMarker = (text: string): boolean => {
+        const normalized = normalizeVisibleMarkerText(text);
+        if (!normalized) return true;
+        return new RegExp(`^${clauseMarkerPattern}$`).test(normalized);
+    };
+
+    const leadingClauseMarker = (text: string): string | null => {
+        const normalized = normalizeVisibleMarkerText(text);
+        const match = normalized.match(new RegExp(`^(${clauseMarkerPattern})(?:\\s|$)`));
+        return match?.[1] ?? null;
+    };
+
+    const nonDeletedVisibleText = (node: XNode): string => {
+        if (isTextNode(node)) return String(node[TEXT_KEY] ?? "");
+        const name = elName(node);
+        if (!name) return "";
+        if (name === "w:del" || name === "w:delText") return "";
+        if (name === "w:t") return getTextContent(node);
+        return elChildren(node).map(nonDeletedVisibleText).join("");
+    };
+
+    const rewrite = (parentKids: XNode[]): XNode[] => {
+        const out: XNode[] = [];
+        const dropPreviousClauseMarkerOnly = (reason: string): void => {
+            const previous = out[out.length - 1];
+            if (!previous || elName(previous) !== "w:p") return;
+            const previousText = visibleText(previous);
+            if (!isOnlyClauseMarker(previousText)) return;
+            out.pop();
+            touched = true;
+        };
+
+        for (const n of parentKids) {
+            const name = elName(n);
+            if (!name) {
+                out.push(n);
+                continue;
+            }
+
+            const originalVisibleText = name === "w:p" ? visibleText(n) : "";
+            const originalNonDeletedText =
+                name === "w:p" ? nonDeletedVisibleText(n) : "";
+            const originalLeadingMarker =
+                mode === "accept" && name === "w:p"
+                    ? leadingClauseMarker(originalVisibleText)
+                    : null;
+            const wasAlreadyClauseMarkerOnly =
+                mode === "accept" &&
+                name === "w:p" &&
+                originalLeadingMarker !== null &&
+                normalizeVisibleMarkerText(originalNonDeletedText) ===
+                    originalLeadingMarker;
+            const hadMatchingTrackedChange =
+                name === "w:p" ? containsMatchingTrackedChange(n) : false;
+
+            if (
+                mode === "reject" &&
+                name === "w:p" &&
+                hasMatchingParagraphInsertionMarker(n)
+            ) {
+                touched = true;
+                dropPreviousClauseMarkerOnly("removed empty paragraph after reject");
+                continue;
+            }
+
+            // Recurse first so nested tables/sdts get processed
+            const kids = elChildren(n);
+            if (kids.length) {
+                const newKids = rewrite(kids);
+                if (newKids !== kids) setChildren(n, newKids);
+            }
+
+            if (name === "w:ins" || name === "w:del") {
+                const a = elAttrs(n);
+                const wId = String(a["@_w:id"] ?? "");
+                if (ids.has(wId)) {
+                    touched = true;
+                    if (
+                        (name === "w:ins" && mode === "accept") ||
+                        (name === "w:del" && mode === "reject")
+                    ) {
+                        // Keep children, drop wrapper. For w:del rejected, we
+                        // also need to convert inner w:delText → w:t so the
+                        // text reverts to normal body content.
+                        const inner =
+                            name === "w:del"
+                                ? (elChildren(n) as XNode[]).map(unwrapDelText)
+                                : (elChildren(n) as XNode[]);
+                        for (const c of inner) out.push(c);
+                        continue;
+                    } else {
+                        // accept-del / reject-ins → drop the wrapper and its
+                        // inner runs entirely.
+                        if (mode === "accept" && name === "w:del") {
+                            dropPreviousClauseMarkerOnly("accepted deletion wrapper");
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            if (
+                mode === "accept" &&
+                name === "w:p" &&
+                paragraphHasNumbering(n) &&
+                normalizeVisibleMarkerText(visibleText(n)).length === 0
+            ) {
+                touched = true;
+                continue;
+            }
+
+            if (
+                mode === "accept" &&
+                name === "w:p" &&
+                (hadMatchingTrackedChange || wasAlreadyClauseMarkerOnly) &&
+                (isOnlyClauseMarker(visibleText(n)) ||
+                    (originalLeadingMarker !== null &&
+                        normalizeVisibleMarkerText(visibleText(n)) ===
+                            originalLeadingMarker))
+            ) {
+                touched = true;
+                dropPreviousClauseMarkerOnly("removed current marker-only paragraph");
+                continue;
+            }
+
+            if (
+                mode === "reject" &&
+                name === "w:p" &&
+                hadMatchingTrackedChange &&
+                visibleText(n).trim().length === 0
+            ) {
+                touched = true;
+                continue;
+            }
+
+            out.push(n);
+        }
+        return out;
+    };
+
+    for (const top of doc) {
+        if (elName(top) !== "w:document") continue;
+        const docKids = elChildren(top);
+        setChildren(top, rewrite(docKids));
+    }
+
+    return { found: touched };
+}
+
+function unwrapDelText(n: XNode): XNode {
+    const name = elName(n);
+    if (!name) return n;
+    if (name === "w:r") {
+        const kids = elChildren(n).map(unwrapDelText);
+        setChildren(n, kids);
+        return n;
+    }
+    if (name === "w:delText") {
+        const attrs = elAttrs(n);
+        return {
+            "w:t": elChildren(n),
+            ...(Object.keys(attrs).length ? { [ATTR_KEY]: attrs } : {}),
+        };
+    }
+    return n;
+}
+
+export async function resolveTrackedChange(
+    bytes: Buffer,
+    changeIds: string[],
+    mode: "accept" | "reject",
+): Promise<{ bytes: Buffer; found: boolean }> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) throw new Error("document.xml missing from docx");
+    const docXmlRaw = await docXmlFile.async("string");
+
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+
+    const { found } = resolveInTree(tree, changeIds, mode);
+
+    const builder = createBuilder();
+    const rebuilt = ensureXmlDeclaration(builder.build(tree));
+    setZipEntry(zip, "word/document.xml", rebuilt);
+    const out = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+    });
+    return { bytes: out, found };
+}
+
+// ---------------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------------
+
+function ensureXmlDeclaration(xml: string): string {
+    if (xml.startsWith("<?xml")) return xml;
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${xml}`;
+}
+
+function truncate(s: string, n: number): string {
+    if (!s) return "";
+    return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+// Lightweight guards used elsewhere; exported for tests.
+export const _internal = {
+    flattenParagraph,
+    collapseDiff,
+    indexAll,
+};
+
+// Silence unused import if fastDiff is ever reintroduced for ranged matching.
+// kept available in the file because the plan references it for future work.
+export const _fastDiff = fastDiff;
+
+// Suppress unused warning for W_NS_ATTRS (kept for potential future use when
+// emitting standalone w:ins/w:del into parts without a namespace inheritance).
+export const _nsAttrs = W_NS_ATTRS;

@@ -1,0 +1,472 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import type { FlowConfig, FlowStep, MikeProject } from "@/app/components/shared/types";
+import { FileDirectory } from "@/app/components/shared/FileDirectory";
+import { useDirectoryData } from "@/app/components/shared/useDirectoryData";
+import { ModelToggle, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
+import { useI18n } from "@/app/i18n/I18nProvider";
+import { useUserProfile } from "@/contexts/UserProfileContext";
+import {
+    createWorkflowRun,
+    updateWorkflowRunInputs,
+    streamWorkflowRunExecute,
+    updateWorkflow,
+} from "@/app/lib/mikeApi";
+
+type StepId = 1 | 2 | 3;
+
+function firstStep<T extends FlowStep["type"]>(
+    flow: FlowConfig,
+    type: T,
+): Extract<FlowStep, { type: T }> | null {
+    return (flow.steps.find((s) => s.type === type) as Extract<
+        FlowStep,
+        { type: T }
+    >) ?? null;
+}
+
+function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string {
+    const steps = flow.steps ?? [];
+    if (!steps.length) return "";
+    const byId = new Map(steps.map((s) => [s.id, s]));
+    const vars: Record<string, string> = {};
+    const firstSelection = steps.find((s) => s.type === "selection");
+    if (firstSelection?.type === "selection") {
+        const key = (firstSelection.config?.var ?? "").trim();
+        if (key) vars[key] = selectionValue;
+    }
+
+    const branchChildIds = new Set<string>();
+    for (const s of steps) {
+        if (s.type !== "condition") continue;
+        const t = s.config?.if_true_step_id?.trim();
+        const f = s.config?.if_false_step_id?.trim();
+        if (t) branchChildIds.add(t);
+        if (f) branchChildIds.add(f);
+    }
+
+    const nextLinear = (id: string) => {
+        const idx = steps.findIndex((s) => s.id === id);
+        return idx >= 0 ? steps[idx + 1]?.id ?? null : null;
+    };
+    const render = (text: string) =>
+        text.replace(/{{\s*([A-Za-z0-9_-]{1,64})\s*}}/g, (_m, name) => vars[name] ?? "");
+
+    let cursorId: string | null = steps[0]?.id ?? null;
+    const visited = new Set<string>();
+    for (let guard = 0; guard < steps.length * 3 && cursorId; guard++) {
+        const step = byId.get(cursorId);
+        if (!step || visited.has(step.id)) break;
+        visited.add(step.id);
+
+        if (step.type === "prompt") return render(step.config?.prompt_md ?? "");
+        if (step.type === "condition") {
+            const varName = (step.config?.var ?? "").trim();
+            const expected = (step.config?.equals ?? "").trim();
+            const actual = vars[varName] ?? "";
+            const routed = actual === expected ? step.config?.if_true_step_id : step.config?.if_false_step_id;
+            cursorId = routed?.trim() || nextLinear(step.id);
+            continue;
+        }
+
+        const explicit = "next_step_id" in step ? step.next_step_id?.trim() : "";
+        if (explicit) {
+            cursorId = explicit;
+        } else if (branchChildIds.has(step.id)) {
+            cursorId = null;
+        } else {
+            cursorId = nextLinear(step.id);
+        }
+    }
+    return (steps.find((s) => s.type === "prompt" && (s.config?.prompt_md ?? "").trim()) as Extract<
+        FlowStep,
+        { type: "prompt" }
+    > | null)?.config?.prompt_md ?? "";
+}
+
+interface Props {
+    open: boolean;
+    onClose: () => void;
+    workflowId: string;
+    flow: FlowConfig;
+    onRunSaved?: () => void;
+}
+
+export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: Props) {
+    const { t } = useI18n();
+    const { profile } = useUserProfile();
+    const [step, setStep] = useState<StepId>(1);
+    const { loading, projects } = useDirectoryData(open);
+
+    const selection = useMemo(() => firstStep(flow, "selection"), [flow]);
+    const promptStep = useMemo(() => firstStep(flow, "prompt"), [flow]);
+    const responseStep = useMemo(() => firstStep(flow, "response"), [flow]);
+
+    const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+    const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
+    const [noDocMode, setNoDocMode] = useState(false);
+    const [choice, setChoice] = useState<string>("");
+    const [model, setModel] = useState<string>(DEFAULT_MODEL_ID);
+    const [running, setRunning] = useState(false);
+    const [error, setError] = useState("");
+    const [output, setOutput] = useState("");
+    const [showFullResult, setShowFullResult] = useState(false);
+
+    const abortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        if (!open) return;
+        setStep(1);
+        setSelectedProjectId(null);
+        setSelectedDocIds(new Set());
+        setNoDocMode(false);
+        setChoice("");
+        setModel(DEFAULT_MODEL_ID);
+        setRunning(false);
+        setError("");
+        setOutput("");
+        setShowFullResult(false);
+        abortRef.current?.abort();
+        abortRef.current = null;
+    }, [open]);
+
+    if (!open) return null;
+
+    const project = projects.find((p) => p.id === selectedProjectId) ?? null;
+    const directoryProjects = project ? [project] : [];
+
+    const choices = selection?.config?.choices ?? [];
+    const selectionPrompt = selection?.config?.prompt ?? "Select an option.";
+    const selectionVar = (selection?.config?.var ?? "").trim();
+    const responseVar = (responseStep?.config?.source_var ?? "final").trim() || "final";
+    const requiresDocuments = flow.steps.some((s) => s.type === "documents");
+
+    const canNext1 = !requiresDocuments || noDocMode || (!!selectedProjectId && selectedDocIds.size > 0);
+    const canNext2 = !selectionVar || !!choice;
+    const canRun = canNext1 && canNext2 && !!model && !running;
+
+    function close() {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        onClose();
+    }
+
+    async function run() {
+        if (!noDocMode && requiresDocuments && (!project || selectedDocIds.size === 0)) return;
+        setError("");
+        setRunning(true);
+        setOutput("");
+        const controller = new AbortController();
+        abortRef.current = controller;
+
+        try {
+            // 0) Persist latest flow config so execution uses current canvas state.
+            await updateWorkflow(workflowId, { flow_config: flow });
+
+            // 1) Create run
+            const runRow = await createWorkflowRun({
+                workflowId,
+                project_id: project?.id ?? null,
+                document_ids: Array.from(selectedDocIds),
+            });
+
+            // 2) Store selection answer (inputs)
+            if (selectionVar) {
+                await updateWorkflowRunInputs(runRow.id, {
+                    [selectionVar]: choice,
+                });
+            }
+
+            // 3) Execute run (streaming)
+            const resp = await streamWorkflowRunExecute({
+                runId: runRow.id,
+                model,
+                signal: controller.signal,
+            });
+            if (!resp.ok) {
+                const text = await resp.text();
+                throw new Error(text || `HTTP ${resp.status}`);
+            }
+
+            const reader = resp.body?.getReader();
+            if (!reader) throw new Error("No response body");
+            const decoder = new TextDecoder();
+            let buffer = "";
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split("\n");
+                buffer = lines.pop() || "";
+
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith("data:")) continue;
+                    const payload = trimmed.slice(5).trim();
+                    if (!payload || payload === "[DONE]") continue;
+                    let data: unknown;
+                    try {
+                        data = JSON.parse(payload);
+                    } catch {
+                        continue;
+                    }
+                    const obj = data as { type?: string; text?: string; message?: string };
+                    if (obj.type === "content" && typeof obj.text === "string") {
+                        // Some streams may emit empty content blocks (or deltas). Never
+                        // clear a previously shown result on an empty payload.
+                        if (obj.text.length > 0) setOutput(obj.text);
+                    }
+                    if (obj.type === "error" && typeof obj.message === "string") {
+                        setError(obj.message);
+                    }
+                }
+            }
+
+            onRunSaved?.();
+        } catch (e) {
+            setError((e as Error).message || "Run failed");
+        } finally {
+            setRunning(false);
+            abortRef.current = null;
+        }
+    }
+
+    return (
+        <div className="fixed inset-0 z-101 flex items-center justify-center bg-black/20 backdrop-blur-xs">
+            <div className="w-full max-w-5xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col" style={{ height: 680 }}>
+                <div className="flex items-center justify-between px-6 pt-5 pb-3 shrink-0 border-b border-gray-100">
+                    <div>
+                        <p className="text-xs text-gray-400">Flow run</p>
+                        <p className="text-lg font-medium text-gray-800">
+                            Exécuter le workflow
+                        </p>
+                    </div>
+                    <button
+                        onClick={close}
+                        className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors"
+                    >
+                        <X className="h-4 w-4" />
+                    </button>
+                </div>
+
+                <div className="flex-1 min-h-0 grid grid-cols-12 gap-0">
+                    <div className="col-span-5 border-r border-gray-100 p-5 overflow-y-auto">
+                        <div className="flex items-center justify-between">
+                            <p className="text-sm font-medium text-gray-700">Step {step} of 3</p>
+                            <div className="flex gap-2">
+                                {step > 1 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setStep((s) => (s - 1) as StepId)}
+                                        className="rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                                    >
+                                        Retour
+                                    </button>
+                                )}
+                                {step < 3 && (
+                                    <button
+                                        type="button"
+                                        disabled={(step === 1 && !canNext1) || (step === 2 && !canNext2)}
+                                        onClick={() => setStep((s) => (s + 1) as StepId)}
+                                        className="rounded-md bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                                    >
+                                        Suivant
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {step === 1 && (
+                            <div className="mt-4 space-y-3">
+                                <p className="text-xs text-gray-500">
+                                    Choose a project and select document(s) from it.
+                                </p>
+                                {!requiresDocuments && (
+                                    <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                                        This flow can run without documents.
+                                    </div>
+                                )}
+                                {!requiresDocuments && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setNoDocMode((prev) => {
+                                                const next = !prev;
+                                                if (next) setSelectedDocIds(new Set());
+                                                return next;
+                                            });
+                                        }}
+                                        className={`rounded-md border px-2.5 py-1 text-xs hover:bg-gray-50 ${
+                                            noDocMode
+                                                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                                : "border-gray-200 text-gray-700"
+                                        }`}
+                                    >
+                                        {noDocMode ? "No doc: ON" : "No doc"}
+                                    </button>
+                                )}
+                                <select
+                                    value={selectedProjectId ?? ""}
+                                    onChange={(e) => {
+                                        const v = e.target.value || null;
+                                        setSelectedProjectId(v);
+                                        setSelectedDocIds(new Set());
+                                    }}
+                                    className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700"
+                                >
+                                    <option value="">Select a project…</option>
+                                    {projects.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                            {p.name}
+                                        </option>
+                                    ))}
+                                </select>
+
+                                <FileDirectory
+                                    standaloneDocs={[]}
+                                    directoryProjects={directoryProjects}
+                                    loading={loading}
+                                    selectedIds={selectedDocIds}
+                                    onChange={(next) => {
+                                        setSelectedDocIds(next);
+                                    }}
+                                    allowMultiple
+                                    forceExpanded
+                                    emptyMessage="Aucun document pour l’instant"
+                                    heading="Documents"
+                                />
+                            </div>
+                        )}
+
+                        {step === 2 && (
+                            <div className="mt-4 space-y-3">
+                                <p className="text-xs text-gray-500">{selectionPrompt}</p>
+                                {choices.length === 0 ? (
+                                    <p className="text-sm text-gray-400">
+                                        No choices configured in this workflow.
+                                    </p>
+                                ) : (
+                                    <div className="space-y-2">
+                                        {choices.map((c) => (
+                                            <label key={c} className="flex items-center gap-2 text-sm text-gray-700">
+                                                <input
+                                                    type="radio"
+                                                    name="flow-choice"
+                                                    value={c}
+                                                    checked={choice === c}
+                                                    onChange={() => setChoice(c)}
+                                                />
+                                                {c}
+                                            </label>
+                                        ))}
+                                    </div>
+                                )}
+                                {selectionVar && (
+                                    <p className="text-xs text-gray-400">
+                                        Saved as variable <code>{selectionVar}</code>.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
+                        {step === 3 && (
+                            <div className="mt-4 space-y-3">
+                                <p className="text-xs text-gray-500">
+                                    Choisis un modèle et lance l’analyse.
+                                </p>
+                                <div className="flex items-center gap-2">
+                                    <span className="text-xs text-gray-500">Model</span>
+                                    <ModelToggle
+                                        value={model}
+                                        onChange={setModel}
+                                        apiKeys={profile?.apiKeys}
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => void run()}
+                                    disabled={!canRun}
+                                    className="w-full rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+                                >
+                                    {running ? "Running…" : "Run"}
+                                </button>
+                                {error && <p className="text-sm text-red-600">{error}</p>}
+                                {!error && running && (
+                                    <p className="text-xs text-gray-400">
+                                        The workflow is reading your documents and generating the result…
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="col-span-7 p-5 overflow-y-auto">
+                        <div className="flex items-center justify-between">
+                            <p className="text-sm font-medium text-gray-700">Résultat</p>
+                            <button
+                                type="button"
+                                onClick={() => setShowFullResult(true)}
+                                disabled={!output}
+                                className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                            >
+                                Result complet
+                            </button>
+                        </div>
+                        <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                            {output ? (
+                                <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap text-sm text-gray-800 font-sans">
+                                    {output}
+                                </pre>
+                            ) : (
+                                <p className="text-sm text-gray-400">
+                                    Run the workflow to see output here.
+                                </p>
+                            )}
+                        </div>
+                        {(previewPromptFromFlow(flow, choice || "") || promptStep?.config?.prompt_md) && (
+                            <div className="mt-4">
+                                <p className="text-xs font-medium text-gray-500 mb-1">
+                                    {t("flow.run.prompt_from_workflow")}
+                                </p>
+                                <pre className="whitespace-pre-wrap text-xs text-gray-600 font-mono border border-gray-200 rounded-md p-3 bg-white">
+                                    {previewPromptFromFlow(flow, choice || "") || promptStep?.config?.prompt_md}
+                                </pre>
+                            </div>
+                        )}
+                        {responseVar && (
+                            <p className="mt-2 text-xs text-gray-400">
+                                {t("flow.run.response_shows_variable")}{" "}
+                                <code>{responseVar}</code>.
+                            </p>
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {showFullResult && (
+                <div className="fixed inset-0 z-110 flex items-center justify-center bg-black/35 p-4">
+                    <div className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl overflow-hidden">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                            <p className="text-sm font-medium text-gray-800">Result complet</p>
+                            <button
+                                type="button"
+                                onClick={() => setShowFullResult(false)}
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                        <div className="max-h-[72vh] overflow-auto p-5">
+                            <pre className="whitespace-pre-wrap text-sm text-gray-800 font-sans">
+                                {output || "No output."}
+                            </pre>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
