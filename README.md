@@ -244,7 +244,7 @@ Known V1 limitations:
   - current scope: `insert_after` plus targeted `replace` / deletion ranges;
   - automatic fallback to Michelle's legacy DOCX engine if Safe DOCX fails.
 - Safe DOCX insertion now supports multi-paragraph inserted clauses by grouping multiple Word revision IDs in the existing `ins_w_id` field.
-- Generated DOCX files are post-processed through Safe DOCX normalization before storage, while still using the existing structured generator for initial drafting.
+- Generated DOCX files are post-processed through mandatory Safe DOCX normalization before storage, while still using the existing structured generator for initial drafting.
 - Validated insertion after headings and list-like areas without inherited bold, bullets, or `(e)/(f)` numbering artifacts.
 - Updated accept/reject handling and frontend highlighting for multi-ID tracked insertions.
 - Preserved accept/reject UI for proposed DOCX edits.
