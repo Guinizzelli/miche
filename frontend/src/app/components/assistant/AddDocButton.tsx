@@ -44,7 +44,7 @@ export function AddDocButton({ onSelectDoc, onBrowseAll, selectedDocIds = [] }: 
             <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.doc,.typ,.tex"
+                accept=".pdf,.docx,.doc,.typ"
                 multiple
                 className="hidden"
                 onChange={handleUpload}

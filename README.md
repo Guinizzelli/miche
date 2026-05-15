@@ -2,7 +2,7 @@
 
 Michelle is a work-in-progress fork/customization of the open-source Mike legal AI platform.
 
-It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped LaTeX notes for polished PDF note generation.
+It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped Typst notes for polished PDF note generation.
 
 > Current status: active local development. This README is intended as a future GitHub handoff document when the project is pushed.
 
@@ -34,20 +34,20 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 - Project-level assistant context.
 - Generated documents stored back into the document/version system.
 
-### Project Notes with LaTeX
+### Project Notes with Typst
 
 - Dedicated `Notes` tab inside each project.
 - Generate polished legal notes from a free-form prompt, selected project documents, or both.
-- Optional `Template LaTeX` selector for uploaded `.tex` documents; selected templates drive layout/style and are kept separate from legal source documents.
+- Optional `Template Typst` selector for uploaded `.typ` documents; selected templates drive layout/style and are kept separate from legal source documents.
 - V1 legal note templates:
   - `Mémo juridique`;
   - `Fiche de synthèse`;
   - `Chronologie / procédure`.
-- AI-generated LaTeX source stored per note.
-- Backend LaTeX compilation to PDF through a local engine (`tectonic`, `xelatex`, or `pdflatex`).
-- Editable LaTeX source panel with manual recompile.
+- AI-generated Typst source stored per note.
+- Backend Typst compilation to PDF through `@myriaddreamin/typst-ts-node-compiler`.
+- Editable Typst source panel with manual recompile.
 - PDF preview inside the note detail view.
-- Authenticated downloads for generated `.tex` source and PDF output.
+- Authenticated downloads for generated `.typ` source and PDF output.
 - Notes are project-scoped objects, separate from regular uploaded/generated documents.
 - Generated notes include a simple `Sources` section listing selected documents; V1 does not implement detailed legal citations inside the PDF.
 
@@ -74,16 +74,29 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 ### Canvas / Flow Editor
 
 - Visual workflow map.
-- Steps: documents, selection, condition, prompt, response.
+- Steps: documents, selection, condition, switch, prompt, response.
+- Visual-only annotations: movable notes and arrows stored in `flow_config` and ignored during execution.
 - Branching with true/false condition routes.
-- Linked step creation.
+- Multi-branch routing with `Switch` blocks and labeled case edges for 3+ options.
+- Switch default targets are optional and only used when no case matches.
+- Quick action to create a `Switch` from a multi-choice selection.
+- Linked step creation with clearer menu actions:
+  - add a linear step;
+  - add a binary condition;
+  - add a multi-choice switch;
+  - add a final response;
+  - connect to an existing block.
 - No-doc mode for flows that do not require documents.
-- Editable block modal.
-- Block subtitle/comment support.
+- Right-side block inspector inspired by node editors such as n8n.
+- Inline card title/subtitle editing on the canvas.
+- Block subtitle support.
 - Custom block icon/color support.
+- Disabled `Outil MCP` / legal-source action placeholder for future integrations.
 - Pan/zoom canvas interaction.
+- Movable annotation notes/arrows with simplified styling controls.
 - Compact run-history area with full-history access.
-- Safer route execution so branches do not accidentally fall through.
+- Safer route execution so condition/switch branches do not accidentally fall through.
+- Final workflow output is streamed explicitly for reliable full-result display.
 
 ### Automatisation
 
@@ -238,23 +251,40 @@ Known V1 limitations:
 - Improved generated DOCX download cards and authenticated downloads.
 - Added more robust DOCX automation rendering for Word-split placeholders.
 
-### Flow / Canvas v1.5
+### Flow / Canvas V2
 
 - Added a dedicated **Canvas** navigation entry.
 - Separated Canvas navigation state from regular Workflows.
 - Added flow type support in backend workflow APIs.
-- Added visual `Selection -> Condition -> Branches` execution logic.
+- Added visual `Selection -> Condition/Switch -> Branches` execution logic.
 - Fixed branch execution so true/false routes do not fall through to sibling branches.
+- Added `Switch` flow blocks for exact-match routing to 3+ branches.
+- Added `switch.config.cases[]` and `default_step_id` support in the canvas model and backend runner.
+- Added switch edge labels for each case value and optional default branch rendering.
+- Added a quick action to create a switch from selection choices.
+- Updated the run preview logic so it follows condition and switch routes.
+- Added explicit final-output streaming for workflow runs.
 - Added protection against accidental sibling-branch links.
 - Added canvas actions:
-  - add linked selection;
-  - add linked prompt;
-  - add linked response;
-  - split into two branches;
+  - add linear step;
+  - add condition branch;
+  - add switch branch;
+  - add final response;
+  - connect to an existing block;
   - modify block.
-- Added block modification modal instead of relying only on a right-side inspector.
+- Replaced the old block modal with a right-side node inspector.
+- Added controlled type conversion between block types from the inspector.
+- Added inline title/subtitle editing directly on canvas cards.
 - Added centered canvas reset behavior.
 - Added cleanup for orphaned condition branches when deleting conditions.
+- Added cleanup for switch cases/default targets when deleting linked blocks.
+- Added visual-only note and arrow annotations:
+  - inserted from the canvas toolbar;
+  - movable by dragging;
+  - saved in `flow_config`;
+  - ignored by backend execution;
+  - simplified style controls for note style/size and arrow direction/line style.
+- Kept the workflow JSON format backward-compatible for existing condition-based flows.
 - Improved workflow run wizard:
   - saves flow before running;
   - shows more accurate prompt preview for the selected path;
@@ -268,10 +298,11 @@ Known V1 limitations:
   - subtle borders/shadows;
   - dotted canvas background;
   - clearer orthogonal connectors;
-  - true/false labels;
+  - true/false and switch-case labels;
   - larger map area.
 - Added contextual `...` menus on blocks.
-- Added editable comments/subtitles on blocks.
+- Added direct inline title/subtitle editing on blocks.
+- Added draggable note/arrow annotations for explaining a canvas without affecting runtime.
 - Improved card accessibility labels:
   - `Question posée`;
   - `Analyse IA`;
@@ -282,12 +313,18 @@ Known V1 limitations:
   - `Variable: Selection`;
   - `Sortie: final`;
   - `Affiche: final`.
+- Improved canvas annotation handling:
+  - notes use the same light/dark border language as regular cards;
+  - arrow text stays above the arrow SVG;
+  - drag interactions no longer select text from nearby blocks.
 
 ### Workflow Run UX
 
 - Added a “full result” button for long workflow results.
 - Added run-history compaction and full-history access.
 - Fixed cases where results disappeared too quickly or failed to render visibly.
+- Fixed branch/switch execution so branch-local response blocks stop cleanly instead of falling through into unrelated siblings.
+- Added explicit `final_output` streaming from the backend runner to keep the full-result modal aligned with the actual final variable.
 - Improved model selection for workflow runs.
 - Improved handling of empty model responses and document-heavy prompts.
 
@@ -302,22 +339,41 @@ Known V1 limitations:
 - Added authenticated blob download for generated automation outputs.
 - Added scroll-safe automation pages.
 
-### Project Notes / LaTeX V1
+### Project Notes / Typst V1
 
 - Added backend routes under `/projects/:projectId/notes`.
 - Added a persistent `project_notes` table for project notes.
 - Added `backend/project_notes.sql` as the incremental SQL script for existing Supabase databases.
-- Added storage paths for generated `.tex` and PDF outputs.
-- Added backend PDF compilation using a local LaTeX engine (`tectonic`, `xelatex`, or `pdflatex`).
+- Added storage paths for generated `.typ` and PDF outputs.
+- Added backend PDF compilation using the embedded Typst compiler.
 - Added project-access checks for note listing and creation.
 - Added owner-only update/delete behavior for notes.
-- Added a separate LaTeX template document selector so `.tex` layout files are not treated as legal sources.
+- Added a separate Typst template document selector so `.typ` layout files are not treated as legal sources.
 - Reused existing PDF/DOCX text extraction paths for document-grounded note generation.
 - Reused the frontend model selector and user API-key availability checks for note generation.
 - Added frontend API client helpers for list/create/update/delete note operations.
 - Added a two-pane note UI:
   - note list and generation form on the left;
-  - LaTeX source editor and PDF preview on the right.
+  - Typst source editor and PDF preview on the right.
+
+### Legal Tooling / MCP Exploration
+
+- Canvas currently has a disabled placeholder for future `Outil MCP` / legal tool blocks.
+- Planned legal-tool block behavior:
+  - call an external legal source/tool from a canvas step;
+  - write the result into a workflow variable;
+  - allow later prompt blocks to use that variable.
+- The intended UX is closer to a built-in n8n tool node than to a normal prompt block:
+  - choose provider/tool;
+  - configure query inputs from variables;
+  - produce a named output variable;
+  - reuse that variable in downstream prompts or responses.
+- Candidate providers discussed:
+  - OpenLégi for a fast MCP-like prototype over legal sources;
+  - Judilibre for jurisprudence-focused search;
+  - direct PISTE/Légifrance API for a more official/controlled production path.
+- PISTE OAuth application setup has been started manually, but API subscription/habilitation still needs to be completed before Michelle can call Légifrance/Judilibre directly.
+- No legal-source provider is wired into runtime execution yet.
 
 ### Data / Reliability Fixes
 
@@ -357,14 +413,28 @@ Known V1 limitations:
   - no full “amount/date in words” support yet;
   - no generation history UI yet;
   - no project destination selector yet.
-- LaTeX project notes are V1:
-  - no browser-side live LaTeX preview yet;
+- Typst project notes are V1:
+  - no browser-side live Typst preview yet;
   - no detailed citation system inside generated PDFs yet;
   - no note sharing controls beyond project access and note ownership;
   - generated PDFs are not inserted into the regular document/version system;
-  - generation quality depends on the selected model producing valid LaTeX;
-  - PDF compilation requires a local LaTeX engine installed in the backend `PATH`;
+  - generation quality depends on the selected model producing valid Typst;
+  - PDF compilation uses the backend Typst compiler dependency;
   - existing databases must run `backend/project_notes.sql` before the `Notes` tab can load or generate notes.
+- Canvas / flow runtime is still single-path:
+  - no parallel fan-out/fan-in execution yet;
+  - no built-in meta-analysis block that aggregates multiple branch outputs yet;
+  - switch cases route to one branch, not several branches at once.
+- Canvas annotations are useful but still lightweight:
+  - no resize handles;
+  - no draggable arrow endpoints;
+  - no snap-to-node annotation anchoring;
+  - note and arrow elements are stored in `flow_config`, not in a dedicated annotation table.
+- Legal-source / MCP blocks are not implemented yet:
+  - no OpenLégi, Judilibre, Légifrance, or PISTE runtime adapter yet;
+  - no secure credential UI for those providers yet;
+  - no provider-specific output schemas or source-link rendering yet;
+  - PISTE credentials alone are not enough until the relevant API subscription/habilitation is active.
 - Image/logo asset library is deferred:
   - reusable image assets for templates are not centralized yet;
   - future document templates should be able to reference a project-level image library instead of ad-hoc files.
@@ -388,20 +458,28 @@ Known V1 limitations:
    - Consistent model and prompt settings.
 
 4. **Canvas / Workflow V2**
-   - Better path preview.
-   - More understandable conditions.
-   - More reusable canvas templates.
-   - Stronger debugging of branch outputs.
+   - Better path preview before and after a run.
+   - More reusable canvas templates for legal use cases.
+   - Stronger debugging of branch outputs and variable values.
+   - Proper fan-out/fan-in blocks for clause-by-clause analysis followed by a meta-analysis.
+   - Better annotation controls: resize handles, arrow endpoints, and optional node anchoring.
 
-5. **Automatisation V2**
+5. **Legal-source tools**
+   - Implement an `Outil juridique` canvas block.
+   - Start with a provider that is fast to demo, such as OpenLégi or Judilibre depending on access.
+   - Add direct PISTE/Légifrance support once subscription/habilitation is confirmed.
+   - Store provider credentials safely through environment variables or a dedicated secrets UI.
+   - Return structured outputs with source titles, dates, URLs, and snippets where available.
+
+6. **Automatisation V2**
    - Wizard: upload -> variables -> form -> generate.
    - Required-field validation.
    - Generation history.
    - Project destination selector.
    - Preview of variables and conditional blocks in the template.
 
-6. **LaTeX Notes V2**
-   - Browser-side live LaTeX preview.
+7. **Typst Notes V2**
+   - Browser-side live Typst preview.
    - Better generated note templates.
    - Optional conversion of generated PDFs into project documents.
    - More robust compile-error display and recovery.
@@ -409,7 +487,7 @@ Known V1 limitations:
    - Note history/versioning.
    - Project-level image/template asset library.
 
-7. **Production packaging**
+8. **Production packaging**
    - Supabase migrations.
    - Seed data.
    - Local setup scripts.

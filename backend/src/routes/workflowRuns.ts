@@ -37,6 +37,7 @@ type FlowConfigV1 = {
 
 type FlowStepV1 =
   | { id: string; type: "documents"; title?: string; next_step_id?: string; config?: Record<string, unknown> }
+  | { id: string; type: "note"; title?: string; config?: { text?: string; shape?: "note" | "arrow"; angle?: number } & Record<string, unknown> }
   | {
       id: string;
       type: "selection";
@@ -57,6 +58,16 @@ type FlowStepV1 =
         equals?: string;
         if_true_step_id?: string;
         if_false_step_id?: string;
+      };
+    }
+  | {
+      id: string;
+      type: "switch";
+      title?: string;
+      config?: {
+        var?: string;
+        cases?: { value?: string; step_id?: string }[];
+        default_step_id?: string;
       };
     }
   | {
@@ -126,7 +137,7 @@ function substituteTemplate(
 function nextStepIdLinear(steps: FlowStepV1[], currentId: string): string | null {
   const index = steps.findIndex((s) => s.id === currentId);
   if (index < 0) return null;
-  return steps[index + 1]?.id ?? null;
+  return steps.slice(index + 1).find((s) => s.type !== "note")?.id ?? null;
 }
 
 async function loadWorkflowOr404(
@@ -406,18 +417,55 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
     }
     vars.documents = docParts.join("\n\n");
 
-    // Execute steps (v1.5: supports linear + condition branches).
+    // Execute steps (v1.6: supports linear + condition/switch branches).
     let lastOutputVar = "final";
     let lastOutputText = "";
     let promptStepCount = 0;
     const stepById = new Map<string, FlowStepV1>(flowConfigRaw.steps.map((s) => [s.id, s]));
-    const branchChildIds = new Set<string>();
+    const branchScopedIds = new Set<string>();
+    const markBranchPath = (rootId?: string) => {
+      if (!rootId) return;
+      const stack = [rootId];
+      while (stack.length) {
+        const id = stack.pop();
+        if (!id || branchScopedIds.has(id)) continue;
+        const current = stepById.get(id);
+        if (!current) continue;
+        branchScopedIds.add(id);
+
+        const explicitNext = (current as { next_step_id?: string }).next_step_id?.trim();
+        if (explicitNext) stack.push(explicitNext);
+        if (current.type === "condition") {
+          const t = current.config?.if_true_step_id?.trim();
+          const f = current.config?.if_false_step_id?.trim();
+          if (t) stack.push(t);
+          if (f) stack.push(f);
+        }
+        if (current.type === "switch") {
+          for (const c of current.config?.cases ?? []) {
+            const target = c.step_id?.trim();
+            if (target) stack.push(target);
+          }
+          const defaultTarget = current.config?.default_step_id?.trim();
+          if (defaultTarget) stack.push(defaultTarget);
+        }
+      }
+    };
     for (const s of flowConfigRaw.steps) {
-      if (s.type !== "condition") continue;
-      const t = s.config?.if_true_step_id?.trim();
-      const f = s.config?.if_false_step_id?.trim();
-      if (t) branchChildIds.add(t);
-      if (f) branchChildIds.add(f);
+      if (s.type === "condition") {
+        const t = s.config?.if_true_step_id?.trim();
+        const f = s.config?.if_false_step_id?.trim();
+        markBranchPath(t);
+        markBranchPath(f);
+      }
+      if (s.type === "switch") {
+        for (const c of s.config?.cases ?? []) {
+          const target = c.step_id?.trim();
+          markBranchPath(target);
+        }
+        const defaultTarget = s.config?.default_step_id?.trim();
+        markBranchPath(defaultTarget);
+      }
     }
     let responseVarFromPath: string | null = null;
     const visited = new Set<string>();
@@ -468,12 +516,26 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         sendEvent({ type: "content", text: fullText });
       }
 
+      if (step.type === "note") {
+        cursorId = nextStepIdLinear(flowConfigRaw.steps, step.id);
+        continue;
+      }
+
       if (step.type === "condition") {
         const varName = normalizeVarName(step.config?.var);
         const expected = (step.config?.equals ?? "").trim();
         const actual = varName ? (vars[varName] ?? "") : "";
         const isTrue = expected.length > 0 && actual.trim() === expected;
         const routedId = isTrue ? step.config?.if_true_step_id : step.config?.if_false_step_id;
+        cursorId = typeof routedId === "string" && routedId.trim() ? routedId : nextStepIdLinear(flowConfigRaw.steps, step.id);
+        continue;
+      }
+
+      if (step.type === "switch") {
+        const varName = normalizeVarName(step.config?.var);
+        const actual = varName ? (vars[varName] ?? "") : "";
+        const match = (step.config?.cases ?? []).find((c) => (c.value ?? "").trim() === actual.trim());
+        const routedId = match?.step_id ?? step.config?.default_step_id;
         cursorId = typeof routedId === "string" && routedId.trim() ? routedId : nextStepIdLinear(flowConfigRaw.steps, step.id);
         continue;
       }
@@ -485,7 +547,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       const explicitNext = (step as { next_step_id?: string }).next_step_id;
       if (typeof explicitNext === "string" && explicitNext.trim()) {
         cursorId = explicitNext;
-      } else if (branchChildIds.has(step.id)) {
+      } else if (branchScopedIds.has(step.id)) {
         // Branch prompt/step should not auto-fallthrough to sibling by list order.
         cursorId = null;
       } else {
@@ -514,6 +576,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       .eq("id", runId)
       .eq("user_id", userId);
 
+    sendEvent({ type: "final_output", text: finalText });
     sendEvent({ type: "workflow_run_completed", run_id: runId });
     write("data: [DONE]\n\n");
   } catch (err) {

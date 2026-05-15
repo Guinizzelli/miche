@@ -217,14 +217,6 @@ export function projectNoteTypstKey(
   return `project-notes/${userId}/${projectId}/${noteId}/note.typ`;
 }
 
-export function projectNoteTexKey(
-  userId: string,
-  projectId: string,
-  noteId: string,
-): string {
-  return `project-notes/${userId}/${projectId}/${noteId}/note.tex`;
-}
-
 export function projectNotePdfKey(
   userId: string,
   projectId: string,

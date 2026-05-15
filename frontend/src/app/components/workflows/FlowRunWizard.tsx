@@ -38,18 +38,54 @@ function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string
         if (key) vars[key] = selectionValue;
     }
 
-    const branchChildIds = new Set<string>();
+    const branchScopedIds = new Set<string>();
+    const markBranchPath = (rootId?: string) => {
+        if (!rootId) return;
+        const stack = [rootId];
+        while (stack.length) {
+            const id = stack.pop();
+            if (!id || branchScopedIds.has(id)) continue;
+            const current = byId.get(id);
+            if (!current) continue;
+            branchScopedIds.add(id);
+            const explicit = "next_step_id" in current ? current.next_step_id?.trim() : "";
+            if (explicit) stack.push(explicit);
+            if (current.type === "condition") {
+                const t = current.config?.if_true_step_id?.trim();
+                const f = current.config?.if_false_step_id?.trim();
+                if (t) stack.push(t);
+                if (f) stack.push(f);
+            }
+            if (current.type === "switch") {
+                for (const c of current.config?.cases ?? []) {
+                    const target = c.step_id?.trim();
+                    if (target) stack.push(target);
+                }
+                const defaultTarget = current.config?.default_step_id?.trim();
+                if (defaultTarget) stack.push(defaultTarget);
+            }
+        }
+    };
     for (const s of steps) {
-        if (s.type !== "condition") continue;
-        const t = s.config?.if_true_step_id?.trim();
-        const f = s.config?.if_false_step_id?.trim();
-        if (t) branchChildIds.add(t);
-        if (f) branchChildIds.add(f);
+        if (s.type === "condition") {
+            const t = s.config?.if_true_step_id?.trim();
+            const f = s.config?.if_false_step_id?.trim();
+            markBranchPath(t);
+            markBranchPath(f);
+        }
+        if (s.type === "switch") {
+            for (const c of s.config?.cases ?? []) {
+                const target = c.step_id?.trim();
+                markBranchPath(target);
+            }
+            const defaultTarget = s.config?.default_step_id?.trim();
+            markBranchPath(defaultTarget);
+        }
     }
 
     const nextLinear = (id: string) => {
         const idx = steps.findIndex((s) => s.id === id);
-        return idx >= 0 ? steps[idx + 1]?.id ?? null : null;
+        return idx >= 0 ? steps.slice(idx + 1).find((s) => s.type !== "note")?.id ?? null : null;
     };
     const render = (text: string) =>
         text.replace(/{{\s*([A-Za-z0-9_-]{1,64})\s*}}/g, (_m, name) => vars[name] ?? "");
@@ -61,6 +97,10 @@ function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string
         if (!step || visited.has(step.id)) break;
         visited.add(step.id);
 
+        if (step.type === "note") {
+            cursorId = nextLinear(step.id);
+            continue;
+        }
         if (step.type === "prompt") return render(step.config?.prompt_md ?? "");
         if (step.type === "condition") {
             const varName = (step.config?.var ?? "").trim();
@@ -70,11 +110,18 @@ function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string
             cursorId = routed?.trim() || nextLinear(step.id);
             continue;
         }
+        if (step.type === "switch") {
+            const varName = (step.config?.var ?? "").trim();
+            const actual = vars[varName] ?? "";
+            const match = (step.config?.cases ?? []).find((c) => (c.value ?? "").trim() === actual.trim());
+            cursorId = match?.step_id?.trim() || step.config?.default_step_id?.trim() || nextLinear(step.id);
+            continue;
+        }
 
         const explicit = "next_step_id" in step ? step.next_step_id?.trim() : "";
         if (explicit) {
             cursorId = explicit;
-        } else if (branchChildIds.has(step.id)) {
+        } else if (branchScopedIds.has(step.id)) {
             cursorId = null;
         } else {
             cursorId = nextLinear(step.id);
@@ -218,6 +265,9 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         // Some streams may emit empty content blocks (or deltas). Never
                         // clear a previously shown result on an empty payload.
                         if (obj.text.length > 0) setOutput(obj.text);
+                    }
+                    if (obj.type === "final_output" && typeof obj.text === "string") {
+                        setOutput(obj.text);
                     }
                     if (obj.type === "error" && typeof obj.message === "string") {
                         setError(obj.message);

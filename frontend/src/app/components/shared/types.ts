@@ -290,7 +290,7 @@ export interface MikeWorkflow {
 
 // Flow Workflows (visual / step-based)
 
-export type FlowStepType = "documents" | "selection" | "condition" | "prompt" | "response";
+export type FlowStepType = "documents" | "selection" | "condition" | "switch" | "prompt" | "response" | "note";
 
 export interface FlowStepVisualConfig {
     subtitle?: string;
@@ -320,12 +320,40 @@ export type FlowStep =
     }
   | {
         id: string;
+        type: "switch";
+        title?: string;
+        config?: {
+            var?: string;
+            cases?: { value: string; step_id?: string }[];
+            default_step_id?: string;
+        } & FlowStepVisualConfig;
+    }
+  | {
+        id: string;
         type: "prompt";
         title?: string;
         next_step_id?: string;
         config?: { prompt_md?: string; output_var?: string } & FlowStepVisualConfig;
     }
-  | { id: string; type: "response"; title?: string; next_step_id?: string; config?: { source_var?: string } & FlowStepVisualConfig };
+  | { id: string; type: "response"; title?: string; next_step_id?: string; config?: { source_var?: string } & FlowStepVisualConfig }
+  | {
+        id: string;
+        type: "note";
+        title?: string;
+        config?: {
+            text?: string;
+            shape?: "note" | "arrow";
+            canvas_x?: number;
+            canvas_y?: number;
+            angle?: number;
+            width?: number;
+            font_size?: number;
+            align?: "left" | "center" | "right";
+            variant?: "plain" | "boxed" | "callout";
+            stroke_width?: number;
+            stroke_style?: "solid" | "dashed" | "dotted";
+        } & FlowStepVisualConfig;
+    };
 
 export interface FlowConfig {
     version: 1;
@@ -394,16 +422,12 @@ export interface ProjectNote {
   source_document_ids: string[];
   typst_template_document_id: string | null;
   typst_source: string;
-  latex_template_document_id?: string | null;
-  latex_source?: string;
   pdf_storage_path: string | null;
   typ_storage_path: string | null;
-  tex_storage_path?: string | null;
   model: string | null;
   created_at: string;
   updated_at: string;
   pdf_url?: string | null;
   pdf_download_url?: string | null;
   typ_url?: string | null;
-  tex_url?: string | null;
 }

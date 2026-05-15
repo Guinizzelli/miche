@@ -13,6 +13,12 @@ import { useI18n } from "@/app/i18n/I18nProvider";
 
 const ACCENTS: Array<{ value: ThemeAccent; label: string; className: string }> = [
     { value: "blue", label: "Blue", className: "bg-blue-500" },
+    {
+        value: "tricolor",
+        label: "Bleu blanc rouge",
+        className:
+            "border border-gray-300 bg-[linear-gradient(90deg,#0055a4_0_33%,#ffffff_33%_66%,#ef4135_66%_100%)]",
+    },
     { value: "emerald", label: "Emerald", className: "bg-emerald-500" },
     { value: "violet", label: "Violet", className: "bg-violet-500" },
     { value: "rose", label: "Rose", className: "bg-rose-500" },

@@ -101,6 +101,11 @@
     --color-azure: 0, 136, 255;
 }
 
+:root[data-accent="tricolor"] {
+    --color-azure: 0, 85, 164;
+    --color-accent-red: 239, 65, 53;
+}
+
 :root[data-accent="emerald"] {
     --color-azure: 16, 185, 129;
 }
@@ -119,6 +124,11 @@
 
 .dark[data-accent="blue"] {
     --color-azure: 96, 165, 250;
+}
+
+.dark[data-accent="tricolor"] {
+    --color-azure: 96, 165, 250;
+    --color-accent-red: 248, 113, 113;
 }
 
 .dark[data-accent="emerald"] {
@@ -313,6 +323,103 @@
 
 .dark .bg-blue-50 {
     background-color: rgba(var(--color-azure), 0.14) !important;
+}
+
+.dark .flow-block-editor {
+    background: #1b1b1a !important;
+    border-color: rgba(255, 255, 255, 0.1) !important;
+    color: #f5f5f4 !important;
+}
+
+.dark .flow-block-editor .bg-gray-50\/60,
+.dark .flow-block-editor .bg-gray-50\/70,
+.dark .flow-block-editor .bg-white {
+    background: #20201f !important;
+}
+
+.dark .flow-block-editor section {
+    border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.dark .flow-block-editor input,
+.dark .flow-block-editor textarea,
+.dark .flow-block-editor select {
+    background: #1b1b1a !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+    color: #f5f5f4 !important;
+}
+
+.dark .flow-block-editor input:focus,
+.dark .flow-block-editor textarea:focus,
+.dark .flow-block-editor select:focus {
+    border-color: rgba(255, 255, 255, 0.34) !important;
+}
+
+.dark .flow-block-editor label,
+.dark .flow-block-editor .text-gray-400,
+.dark .flow-block-editor .text-gray-500 {
+    color: #a8a29e !important;
+}
+
+.dark .flow-block-editor .text-gray-800,
+.dark .flow-block-editor .text-gray-700 {
+    color: #f5f5f4 !important;
+}
+
+.dark .flow-block-editor button:disabled {
+    color: #78716c !important;
+}
+
+.flow-canvas {
+    --flow-canvas-bg: #ffffff;
+    user-select: none;
+}
+
+.flow-canvas input,
+.flow-canvas textarea {
+    user-select: text;
+}
+
+.flow-canvas .flow-note-card {
+    border-color: rgb(229 231 235);
+}
+
+.flow-canvas .flow-note-callout {
+    border-left-color: rgb(55 65 81);
+}
+
+.dark .flow-canvas {
+    --flow-canvas-bg: #1b1b1a;
+}
+
+.dark .flow-canvas .flow-note-card {
+    background: #20201f !important;
+    border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.dark .flow-canvas .flow-note-callout {
+    border-left-color: #a8a29e !important;
+}
+
+.dark .flow-canvas .flow-note-text {
+    color: #f5f5f4 !important;
+}
+
+.dark .flow-canvas input,
+.dark .flow-canvas textarea {
+    color: #f5f5f4 !important;
+}
+
+.dark .flow-canvas input:hover,
+.dark .flow-canvas input:focus,
+.dark .flow-canvas textarea:hover,
+.dark .flow-canvas textarea:focus {
+    background: #20201f !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+.dark .flow-canvas textarea::placeholder {
+    color: #78716c !important;
 }
 
 .dark .text-blue-600 {
