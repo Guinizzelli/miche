@@ -16,6 +16,3 @@ next-env.d.ts
 .DS_Store
 .vercel
 coverage
-
-# Local LaTeX runtime binary
-backend/tectonic.exe

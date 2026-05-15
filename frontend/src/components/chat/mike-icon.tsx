@@ -66,32 +66,32 @@ function Blades({
             {DEGREES.map((deg, index) => {
                 const accent =
                     index < 4
-                        ? "#0055a4"
+                        ? "#ef4135"
                         : index === 4
-                          ? "#bfdbfe"
+                          ? "#fecaca"
                           : index === 5
-                            ? "#dbeafe"
+                            ? "#fee2e2"
                           : index === 6
-                            ? "#ffffff"
+                            ? "#0055a4"
                             : index === 7
-                              ? "#fee2e2"
+                              ? "#bfdbfe"
                               : index === 8
-                              ? "#fecaca"
-                              : "#ef4135";
+                                ? "#bfdbfe"
+                                : "#ffffff";
                 const baseFill =
                     index < 4
-                        ? "#eff6ff"
+                        ? "#fff0f0"
                         : index === 4
-                          ? "#eef6ff"
+                          ? "#fff8f8"
                           : index === 5
-                            ? "#f8fbff"
+                          ? "#fffafa"
                           : index === 6
-                            ? "#ffffff"
+                            ? "#dbeafe"
                             : index === 7
-                              ? "#fff8f8"
+                              ? "#eef6ff"
                               : index === 8
-                              ? "#fff0f0"
-                              : "#fee2e2";
+                                ? "#eef6ff"
+                                : "#ffffff";
                 const accentOpacity =
                     index < 4
                         ? 0.66
@@ -100,12 +100,12 @@ function Blades({
                           : index === 5
                             ? 0.24
                           : index === 6
-                            ? 0.08
+                            ? 0.58
                             : index === 7
-                              ? 0.28
+                              ? 0.34
                               : index === 8
-                              ? 0.42
-                              : 0.72;
+                                ? 0.34
+                                : 0.72;
 
                 return (
                     <g
@@ -129,18 +129,18 @@ function Blades({
                                 href={`#${ids.blade}`}
                                 fill={
                                     index < 4
-                                        ? "#dbeafe"
+                                        ? "#fee2e2"
                                         : index === 4
-                                          ? "#93c5fd"
+                                          ? "#fca5a5"
                                           : index === 5
-                                            ? "#bfdbfe"
+                                            ? "#fecaca"
                                           : index === 6
-                                            ? "#ffffff"
+                                            ? "#60a5fa"
                                             : index === 7
-                                              ? "#fecaca"
+                                              ? "#bfdbfe"
                                               : index === 8
-                                                ? "#fca5a5"
-                                              : "#fee2e2"
+                                                ? "#bfdbfe"
+                                                : "#ffffff"
                                 }
                                 fillOpacity={
                                     index < 4
@@ -150,12 +150,12 @@ function Blades({
                                           : index === 5
                                             ? 0.14
                                           : index === 6
-                                            ? 0.02
+                                            ? 0.22
                                             : index === 7
                                               ? 0.16
                                               : index === 8
-                                                ? 0.24
-                                              : 0.2
+                                                ? 0.16
+                                                : 0.2
                                 }
                             />
                         ) : null}
@@ -204,30 +204,6 @@ export function MikeIcon({
           ? DONE_PALETTE
           : DEFAULT_PALETTE;
     const tricolor = !error && !done;
-
-    if (tricolor) {
-        return (
-            <span
-                className="shrink-0 inline-block animate-[spin_3s_linear_infinite]"
-                style={{
-                    width: size,
-                    height: size,
-                    animationPlayState: spin ? "running" : "paused",
-                    ...style,
-                }}
-            >
-                <img
-                    src="/icon.svg"
-                    alt=""
-                    aria-hidden="true"
-                    width={size}
-                    height={size}
-                    className="block h-full w-full"
-                    draggable={false}
-                />
-            </span>
-        );
-    }
 
     const m = {
         shadow: `${id}-m-shadow`,

@@ -19,6 +19,7 @@ import type {
 import {
     createProjectNote,
     deleteProjectNote,
+    fetchProjectNotePdfBlob,
     listProjectNotes,
     updateProjectNote,
 } from "@/app/lib/mikeApi";
@@ -78,6 +79,9 @@ export function ProjectNotesView({
     const [prompt, setPrompt] = useState("");
     const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
     const [draftSource, setDraftSource] = useState("");
+    const [pdfObjectUrl, setPdfObjectUrl] = useState<string | null>(null);
+    const [pdfLoading, setPdfLoading] = useState(false);
+    const [pdfError, setPdfError] = useState<string | null>(null);
     const [model, setModel] = useSelectedModel();
     const { profile } = useUserProfile();
     const apiKeys = profile?.apiKeys;
@@ -88,12 +92,12 @@ export function ProjectNotesView({
         () => documents.filter((d) => d.status === "ready"),
         [documents],
     );
-    const latexTemplateDocs = useMemo(
+    const typstTemplateDocs = useMemo(
         () =>
             readyDocs.filter(
                 (d) =>
-                    d.file_type === "tex" ||
-                    d.filename.toLowerCase().endsWith(".tex"),
+                    d.file_type === "typ" ||
+                    d.filename.toLowerCase().endsWith(".typ"),
             ),
         [readyDocs],
     );
@@ -129,9 +133,38 @@ export function ProjectNotesView({
             setDraftSource("");
             return;
         }
-        setDraftSource(activeNote.latex_source ?? activeNote.typst_source);
+        setDraftSource(activeNote.typst_source);
         setCompileError(null);
-    }, [activeNote?.id, activeNote?.latex_source, activeNote?.typst_source]);
+    }, [activeNote?.id, activeNote?.typst_source]);
+
+    useEffect(() => {
+        let alive = true;
+        let objectUrl: string | null = null;
+        setPdfObjectUrl(null);
+        setPdfError(null);
+        if (!activeNote?.pdf_storage_path) {
+            setPdfLoading(false);
+            return;
+        }
+        setPdfLoading(true);
+        fetchProjectNotePdfBlob({ projectId, noteId: activeNote.id })
+            .then((blob) => {
+                if (!alive) return;
+                objectUrl = URL.createObjectURL(blob);
+                setPdfObjectUrl(objectUrl);
+            })
+            .catch((e) => {
+                if (!alive) return;
+                setPdfError(e instanceof Error ? e.message : "Impossible de charger le PDF");
+            })
+            .finally(() => {
+                if (alive) setPdfLoading(false);
+            });
+        return () => {
+            alive = false;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [projectId, activeNote?.id, activeNote?.updated_at, activeNote?.pdf_storage_path]);
 
     const toggleDoc = (docId: string) => {
         setSelectedDocIds((prev) =>
@@ -164,12 +197,12 @@ export function ProjectNotesView({
                 template,
                 prompt,
                 source_document_ids: selectedDocIds,
-                latex_template_document_id: selectedTemplateDocId,
+                typst_template_document_id: selectedTemplateDocId,
                 model,
             });
             setNotes((prev) => [result.note, ...prev]);
             setActiveNoteId(result.note.id);
-            setDraftSource(result.note.latex_source ?? result.note.typst_source);
+            setDraftSource(result.note.typst_source);
             setCompileError(result.compile_error);
         } catch (e) {
             setError(e instanceof Error ? e.message : "Failed to generate note");
@@ -187,7 +220,7 @@ export function ProjectNotesView({
             const result = await updateProjectNote({
                 projectId,
                 noteId: activeNote.id,
-                latex_source: draftSource,
+                typst_source: draftSource,
             });
             setNotes((prev) =>
                 prev.map((n) => (n.id === result.note.id ? result.note : n)),
@@ -281,10 +314,10 @@ export function ProjectNotesView({
                                     handleTemplateDocChange(e.target.value)
                                 }
                                 className="h-8 min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-2 text-sm outline-none focus:border-gray-400"
-                                title="Template LaTeX"
+                                title="Template Typst"
                             >
-                                <option value="">Aucun template LaTeX</option>
-                                {latexTemplateDocs.map((doc) => (
+                                <option value="">Aucun template Typst</option>
+                                {typstTemplateDocs.map((doc) => (
                                     <option key={doc.id} value={doc.id}>
                                         {doc.filename}
                                     </option>
@@ -399,7 +432,7 @@ export function ProjectNotesView({
                                         onClick={handleSave}
                                         disabled={
                                             saving ||
-                                            draftSource === (activeNote.latex_source ?? activeNote.typst_source)
+                                            draftSource === activeNote.typst_source
                                         }
                                         className="flex h-7 w-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:text-gray-300"
                                         title="Recompiler"
@@ -446,13 +479,13 @@ export function ProjectNotesView({
                                     PDF
                                 </p>
                                 <div className="flex items-center gap-1">
-                                    {(activeNote.tex_url ?? activeNote.typ_url) && (
+                                    {activeNote.typ_url && (
                                         <a
-                                            href={activeNote.tex_url ?? activeNote.typ_url ?? undefined}
+                                            href={activeNote.typ_url}
                                             className="flex h-7 items-center gap-1 rounded-md px-2 text-xs text-gray-500 hover:bg-gray-100 hover:text-gray-900"
                                         >
                                             <Download className="h-3.5 w-3.5" />
-                                            .tex
+                                            .typ
                                         </a>
                                     )}
                                     {(activeNote.pdf_download_url ||
@@ -471,17 +504,23 @@ export function ProjectNotesView({
                                     )}
                                 </div>
                             </div>
-                            {activeNote.pdf_url ? (
+                            {pdfLoading ? (
+                                <div className="flex flex-1 items-center justify-center gap-2 p-8 text-center text-sm text-gray-400">
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                    Chargement du PDF…
+                                </div>
+                            ) : pdfObjectUrl ? (
                                 <iframe
-                                    key={activeNote.pdf_url}
-                                    src={activeNote.pdf_url}
+                                    key={pdfObjectUrl}
+                                    src={pdfObjectUrl}
                                     className="min-h-0 flex-1"
                                     title={activeNote.title}
                                 />
                             ) : (
                                 <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-gray-400">
-                                    Aucun PDF disponible. Corrige le LaTeX puis
-                                    recompile.
+                                    {pdfError
+                                        ? `Impossible d’afficher le PDF : ${pdfError}`
+                                        : "Aucun PDF disponible. Corrige le Typst puis recompile."}
                                 </div>
                             )}
                         </section>

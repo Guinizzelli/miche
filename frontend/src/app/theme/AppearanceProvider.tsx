@@ -9,7 +9,7 @@ import {
     useState,
 } from "react";
 
-export type ThemeAccent = "blue" | "emerald" | "violet" | "rose" | "amber";
+export type ThemeAccent = "blue" | "emerald" | "violet" | "rose" | "amber" | "tricolor";
 export type ThemeMode = "light" | "dark";
 export type ContrastMode = "normal" | "high";
 export type EmphasisMode = "subtle" | "strong";

@@ -55,8 +55,8 @@ export function UploadNewVersionModal({ open, onClose, doc, onSubmit }: Props) {
     const accept =
         doc.file_type === "pdf"
             ? ".pdf"
-            : doc.file_type === "typ" || doc.file_type === "tex"
-              ? ".typ,.tex"
+            : doc.file_type === "typ"
+              ? ".typ"
               : ".docx,.doc";
 
     function handleFilePick(e: React.ChangeEvent<HTMLInputElement>) {

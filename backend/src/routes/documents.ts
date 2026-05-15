@@ -25,7 +25,7 @@ import { ensureDocAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
 
 export const documentsRouter = Router();
-const ALLOWED_TYPES = new Set(["pdf", "docx", "doc", "typ", "tex"]);
+const ALLOWED_TYPES = new Set(["pdf", "docx", "doc", "typ"]);
 
 // GET /single-documents
 documentsRouter.get("/", requireAuth, async (req, res) => {
@@ -138,7 +138,7 @@ documentsRouter.get("/:documentId/display", requireAuth, async (req, res) => {
       buildContentDisposition("inline", doc.filename as string),
     );
     res.send(Buffer.from(raw));
-  } else if (fileType === "typ" || fileType === "tex") {
+  } else if (fileType === "typ") {
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader(
       "Content-Disposition",
@@ -431,7 +431,7 @@ documentsRouter.post(
     const contentType =
       suffix === "pdf"
         ? "application/pdf"
-        : suffix === "typ" || suffix === "tex"
+        : suffix === "typ"
           ? "text/plain; charset=utf-8"
         : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     try {
@@ -862,7 +862,7 @@ async function handleDocumentUpload(
     return void res
       .status(400)
       .json({
-        detail: `Unsupported file type: ${suffix}. Allowed: pdf, docx, doc, typ, tex`,
+        detail: `Unsupported file type: ${suffix}. Allowed: pdf, docx, doc, typ`,
       });
 
   const content = file.buffer;
@@ -889,7 +889,7 @@ async function handleDocumentUpload(
     const contentType =
       suffix === "pdf"
         ? "application/pdf"
-        : suffix === "typ" || suffix === "tex"
+        : suffix === "typ"
           ? "text/plain; charset=utf-8"
         : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     await uploadFile(
@@ -1037,10 +1037,8 @@ async function extractStructureTree(
         page_number: i + 1,
         children: [],
       }));
-    } else if (fileType === "typ" || fileType === "tex") {
-      const headingPattern = fileType === "tex"
-        ? /^\\(section|subsection|subsubsection)\*?\{(.+)\}/
-        : /^={1,3}\s+/;
+    } else if (fileType === "typ") {
+      const headingPattern = /^={1,3}\s+/;
       const lines = Buffer.from(content)
         .toString("utf8")
         .split("\n")
@@ -1048,12 +1046,8 @@ async function extractStructureTree(
         .filter((line) => headingPattern.test(line));
       const nodes = lines.slice(0, 30).map((line, i) => ({
         id: `h1-${i}`,
-        title: fileType === "tex"
-          ? line.replace(/^\\(?:section|subsection|subsubsection)\*?\{(.+)\}/, "$1").slice(0, 100)
-          : line.replace(/^={1,3}\s+/, "").slice(0, 100),
-        level: fileType === "tex"
-          ? line.startsWith("\\subsubsection") ? 3 : line.startsWith("\\subsection") ? 2 : 1
-          : Math.min(3, line.match(/^=+/)?.[0].length ?? 1),
+        title: line.replace(/^={1,3}\s+/, "").slice(0, 100),
+        level: Math.min(3, line.match(/^=+/)?.[0].length ?? 1),
         page_number: null,
         children: [],
       }));

@@ -267,6 +267,24 @@ create table if not exists public.project_notes (
   updated_at timestamptz not null default now()
 );
 
+alter table public.project_notes
+  add column if not exists typst_template_document_id uuid references public.documents(id) on delete set null;
+
+alter table public.project_notes
+  add column if not exists typst_source text not null default '';
+
+alter table public.project_notes
+  add column if not exists typ_storage_path text;
+
+alter table public.project_notes
+  add column if not exists pdf_storage_path text;
+
+alter table public.project_notes
+  add column if not exists model text;
+
+alter table public.project_notes
+  add column if not exists source_document_ids jsonb not null default '[]'::jsonb;
+
 create index if not exists idx_project_notes_project
   on public.project_notes(project_id, updated_at desc);
 

@@ -12,7 +12,7 @@ function contentTypeFor(filename: string): string {
     if (lower.endsWith(".docx"))
         return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     if (lower.endsWith(".pdf")) return "application/pdf";
-    if (lower.endsWith(".typ") || lower.endsWith(".tex")) return "text/plain; charset=utf-8";
+    if (lower.endsWith(".typ")) return "text/plain; charset=utf-8";
     if (lower.endsWith(".xlsx"))
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     return "application/octet-stream";

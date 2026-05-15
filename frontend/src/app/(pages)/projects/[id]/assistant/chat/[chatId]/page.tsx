@@ -46,6 +46,7 @@ import { MikeIcon } from "@/components/chat/mike-icon";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserProfile } from "@/contexts/UserProfileContext";
 import { useSidebar } from "@/app/contexts/SidebarContext";
+import { useI18n } from "@/app/i18n/I18nProvider";
 import type {
     CitationQuote,
     MikeCitationAnnotation,
@@ -92,6 +93,7 @@ const CHAT_MIN = 320;
 const CHAT_DEFAULT = 420;
 
 function AssistantGreeting({ username }: { username: string }) {
+    const { locale } = useI18n();
     const [loaded, setLoaded] = useState(false);
     const [iconOffset, setIconOffset] = useState(0);
     const [textOffset, setTextOffset] = useState(0);
@@ -102,7 +104,7 @@ function AssistantGreeting({ username }: { username: string }) {
         const h1Width = textRef.current.offsetWidth;
         setIconOffset((h1Width + GAP) / 2);
         setTextOffset((ICON_SIZE + GAP) / 2);
-    }, [username]);
+    }, [username, locale]);
 
     useEffect(() => {
         if (!iconOffset) return;
@@ -139,7 +141,7 @@ function AssistantGreeting({ username }: { username: string }) {
                             "transform 900ms cubic-bezier(0.25, 0.46, 0.45, 0.94), opacity 800ms ease-in-out 300ms",
                     }}
                 >
-                    Hi, {username}
+                    {locale === "fr" ? "Bonjour" : "Hi"}, {username}
                 </h1>
             </div>
         </div>
@@ -863,7 +865,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                                     <input
                                         ref={fileInputRef}
                                         type="file"
-                                        accept=".pdf,.docx,.doc,.typ,.tex"
+                                        accept=".pdf,.docx,.doc,.typ"
                                         multiple
                                         className="hidden"
                                         onChange={(e) =>

@@ -217,7 +217,6 @@ export async function createProjectNote(payload: {
     template: ProjectNoteTemplate;
     prompt: string;
     source_document_ids: string[];
-    latex_template_document_id?: string | null;
     typst_template_document_id?: string | null;
     model?: string;
 }): Promise<{ note: ProjectNote; compile_error: string | null }> {
@@ -233,7 +232,6 @@ export async function updateProjectNote(payload: {
     projectId: string;
     noteId: string;
     title?: string;
-    latex_source?: string;
     typst_source?: string;
 }): Promise<{ note: ProjectNote; compile_error: string | null }> {
     const { projectId, noteId, ...body } = payload;
@@ -242,6 +240,27 @@ export async function updateProjectNote(payload: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
     });
+}
+
+export async function fetchProjectNotePdfBlob(payload: {
+    projectId: string;
+    noteId: string;
+}): Promise<Blob> {
+    const authHeaders = await getAuthHeader();
+    const response = await fetch(
+        `${API_BASE}/projects/${payload.projectId}/notes/${payload.noteId}/pdf`,
+        {
+            cache: "no-store",
+            headers: {
+                ...authHeaders,
+            },
+        },
+    );
+    if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(detail || `API error: ${response.status}`);
+    }
+    return response.blob();
 }
 
 export async function deleteProjectNote(
