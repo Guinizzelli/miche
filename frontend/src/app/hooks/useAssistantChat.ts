@@ -40,7 +40,7 @@ export function useAssistantChat({
         setNewChatMessages,
     } = useChatHistoryContext();
     const { systemPromptLocale } = useI18n();
-    const { docxMode } = useAppearance();
+    const { docxMode, docxEditMode, docxTechnicalPrompt } = useAppearance();
     const { generate: generateTitle } = useGenerateChatTitle();
 
     const [messages, setMessages] = useState<MikeMessage[]>(initialMessages);
@@ -370,6 +370,11 @@ export function useAssistantChat({
                            attachedDocs.length > 0 ? attachedDocs : undefined,
                        system_prompt_language: systemPromptLocale,
                        structured_docx: docxMode === "structured",
+                       docx_edit_mode: docxEditMode,
+                       docx_technical_prompt:
+                           docxEditMode === "two_pass"
+                               ? docxTechnicalPrompt
+                               : undefined,
                        signal: controller.signal,
                    })
                 : streamChat({
@@ -378,6 +383,11 @@ export function useAssistantChat({
                       model,
                       system_prompt_language: systemPromptLocale,
                       structured_docx: docxMode === "structured",
+                      docx_edit_mode: docxEditMode,
+                      docx_technical_prompt:
+                          docxEditMode === "two_pass"
+                              ? docxTechnicalPrompt
+                              : undefined,
                       signal: controller.signal,
                   }));
 
@@ -780,6 +790,27 @@ export function useAssistantChat({
                                                   label: string;
                                                   reason?: string;
                                               })
+                                            : undefined,
+                                    edit_strategy:
+                                        typeof data.edit_strategy === "string"
+                                            ? (data.edit_strategy as string)
+                                            : undefined,
+                                    planner_decision:
+                                        typeof data.planner_decision === "string"
+                                            ? (data.planner_decision as string)
+                                            : undefined,
+                                    redline_stats:
+                                        data.redline_stats &&
+                                        typeof data.redline_stats === "object"
+                                            ? (data.redline_stats as {
+                                                  insertions: number;
+                                                  deletions: number;
+                                                  modifications: number;
+                                              })
+                                            : undefined,
+                                    blocked_reason:
+                                        typeof data.blocked_reason === "string"
+                                            ? (data.blocked_reason as string)
                                             : undefined,
                                     error:
                                         typeof data.error === "string"

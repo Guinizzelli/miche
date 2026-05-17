@@ -28,6 +28,13 @@ export type I18nKey =
     | "account.personalization.docx_mode.help"
     | "account.personalization.docx_mode.structured"
     | "account.personalization.docx_mode.ai"
+    | "account.personalization.docx_edit_mode"
+    | "account.personalization.docx_edit_mode.help"
+    | "account.personalization.docx_edit_mode.standard"
+    | "account.personalization.docx_edit_mode.two_pass"
+    | "account.personalization.docx_technical_prompt"
+    | "account.personalization.docx_technical_prompt.help"
+    | "account.personalization.docx_technical_prompt.reset"
     | "account.personalization.contrast.normal"
     | "account.personalization.contrast.high"
     | "account.personalization.emphasis.subtle"
@@ -171,6 +178,15 @@ export const DICTS: Record<Locale, Dict> = {
             "Choose whether Michelle applies deterministic DOCX improvements, such as backend-owned contract signature blocks, or lets the AI draft the whole document.",
         "account.personalization.docx_mode.structured": "Structured",
         "account.personalization.docx_mode.ai": "AI freeform",
+        "account.personalization.docx_edit_mode": "Advanced DOCX editing",
+        "account.personalization.docx_edit_mode.help":
+            "Choose whether DOCX edits use the standard single model pass or a second technical planning pass before applying changes.",
+        "account.personalization.docx_edit_mode.standard": "Standard",
+        "account.personalization.docx_edit_mode.two_pass": "Two-pass",
+        "account.personalization.docx_technical_prompt": "DOCX technical prompt",
+        "account.personalization.docx_technical_prompt.help":
+            "Customize the second pass that converts the legal intent into a strict DOCX operation.",
+        "account.personalization.docx_technical_prompt.reset": "Reset",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "High",
         "account.personalization.emphasis.subtle": "Subtle",
@@ -315,6 +331,15 @@ export const DICTS: Record<Locale, Dict> = {
             "Choisis si Michelle applique des améliorations DOCX déterministes, comme le bloc signature contractuel côté backend, ou laisse l'IA rédiger tout le document.",
         "account.personalization.docx_mode.structured": "Structurée",
         "account.personalization.docx_mode.ai": "IA libre",
+        "account.personalization.docx_edit_mode": "Edition DOCX avancee",
+        "account.personalization.docx_edit_mode.help":
+            "Choisis si les modifications DOCX utilisent le passage standard ou un deuxieme appel technique avant application.",
+        "account.personalization.docx_edit_mode.standard": "Standard",
+        "account.personalization.docx_edit_mode.two_pass": "Deux passes",
+        "account.personalization.docx_technical_prompt": "Prompt technique DOCX",
+        "account.personalization.docx_technical_prompt.help":
+            "Personnalise le deuxieme appel qui transforme l'intention juridique en operation DOCX stricte.",
+        "account.personalization.docx_technical_prompt.reset": "Reinitialiser",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "Élevé",
         "account.personalization.emphasis.subtle": "Discrète",

@@ -142,6 +142,14 @@ export type AssistantEvent =
             label: string;
             reason?: string;
         };
+        edit_strategy?: string;
+        planner_decision?: string;
+        redline_stats?: {
+            insertions: number;
+            deletions: number;
+            modifications: number;
+        };
+        blocked_reason?: string;
         error?: string;
         isStreaming?: boolean;
     }

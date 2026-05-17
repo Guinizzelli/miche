@@ -88,6 +88,30 @@ function Get-LatestLogPath($Name, $Stream) {
     return $null
 }
 
+function Read-LogTail($Path, $Tail = 80) {
+    try {
+        $share = [System.IO.FileShare]([int][System.IO.FileShare]::ReadWrite -bor [int][System.IO.FileShare]::Delete)
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        try {
+            $reader = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            try {
+                $content = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+        } finally {
+            $fs.Dispose()
+        }
+        if (-not $content) {
+            return @()
+        }
+        $lines = $content -split "`r?`n"
+        return @($lines | Select-Object -Last $Tail)
+    } catch {
+        return @("Impossible de lire le log: $($_.Exception.Message)")
+    }
+}
+
 function Test-PortOpen($Port) {
     try {
         $client = [System.Net.Sockets.TcpClient]::new()
@@ -302,7 +326,7 @@ function Show-Logs($Name) {
     Write-Host "$($service.Label) logs - stdout" -ForegroundColor Cyan
     if ($outLog -and (Test-Path $outLog)) {
         Write-Host $outLog -ForegroundColor DarkGray
-        Get-Content -LiteralPath $outLog -Tail 40
+        Read-LogTail $outLog 120 | ForEach-Object { Write-Host $_ }
     } else {
         Write-Host "Aucun log stdout." -ForegroundColor DarkGray
     }
@@ -311,7 +335,7 @@ function Show-Logs($Name) {
     Write-Host "$($service.Label) logs - stderr" -ForegroundColor Cyan
     if ($errLog -and (Test-Path $errLog)) {
         Write-Host $errLog -ForegroundColor DarkGray
-        Get-Content -LiteralPath $errLog -Tail 40
+        Read-LogTail $errLog 80 | ForEach-Object { Write-Host $_ }
     } else {
         Write-Host "Aucun log stderr." -ForegroundColor DarkGray
     }

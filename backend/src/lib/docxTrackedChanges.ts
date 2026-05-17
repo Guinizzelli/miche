@@ -55,7 +55,13 @@ function setZipEntry(
 // ---------------------------------------------------------------------------
 
 export interface EditInput {
-    operation?: "replace" | "insert_after" | "replace_signature_block";
+    operation?:
+        | "replace"
+        | "insert_after"
+        | "insert_list_item_after"
+        | "replace_signature_block"
+        | "replace_clause_block"
+        | "update_table_cells";
     find?: string;
     replace?: string;
     insert_text?: string;
@@ -88,6 +94,10 @@ export interface ApplyTrackedEditsResult {
     changes: AppliedChange[];
     errors: EditError[];
     structuralChange?: StructuralChange;
+    editStrategy?: EditStrategy;
+    plannerDecision?: string;
+    redlineStats?: { insertions: number; deletions: number; modifications: number };
+    blockedReason?: string;
 }
 
 export interface StructuralChange {
@@ -95,7 +105,7 @@ export interface StructuralChange {
     label: string;
     reason?: string;
     details: {
-        operation: "replace_signature_block";
+        operation: "replace_signature_block" | "replace_clause_block";
         language: "fr" | "en";
         parties: string[];
         fields: string[];
@@ -104,7 +114,39 @@ export interface StructuralChange {
     };
 }
 
+export type EditStrategy =
+    | "tracked_text_edit"
+    | "tracked_insert_after"
+    | "structural_block_edit"
+    | "unsupported_or_ambiguous";
+
+export type DocxStructuralPreview = {
+    paragraphs: Array<{
+        id: string;
+        bodyIndex: number;
+        text: string;
+        numberingLevel: number | null;
+        manualMarker: string | null;
+        hasChildren: boolean;
+    }>;
+    tables: Array<{
+        id: string;
+        bodyIndex: number;
+        tableIndex: number;
+        text: string;
+    }>;
+};
+
 type SafeDocxCore = {
+    compareDocuments?(
+        original: Buffer,
+        revised: Buffer,
+        options?: { author?: string; engine?: "auto" | "atomizer" | "wmlcomparer" },
+    ): Promise<{
+        document: Buffer;
+        stats: { insertions: number; deletions: number; modifications: number };
+        engine: "atomizer" | "wmlcomparer";
+    }>;
     DocxDocument: {
         load(bytes: Buffer): Promise<any>;
     };
@@ -862,6 +904,351 @@ function normalizedNodeText(node: unknown): string {
     return normalizeWs(nodeTextContent(node)).norm.trim();
 }
 
+type MinimalParagraphView = {
+    bodyIndex: number;
+    text: string;
+    numberingLevel: number | null;
+    manualMarker: string | null;
+    node: XNode;
+};
+
+type MinimalDocxView = {
+    bodyChildren: XNode[];
+    paragraphs: MinimalParagraphView[];
+    tables: { bodyIndex: number; tableIndex: number; text: string }[];
+};
+
+function paragraphNumberingLevel(p: XNode): number | null {
+    const pPr = firstChildByName(elChildren(p), "w:pPr");
+    if (!pPr) return null;
+    const numPr = firstChildByName(elChildren(pPr), "w:numPr");
+    if (!numPr) return null;
+    const ilvl = firstChildByName(elChildren(numPr), "w:ilvl");
+    const val = ilvl ? elAttrs(ilvl)["@_w:val"] : undefined;
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function manualNumberingMarker(text: string): string | null {
+    const trimmed = text.trim();
+    return (
+        trimmed.match(/^(\d+(?:\.\d+)+)\b/)?.[1] ??
+        trimmed.match(/^(\([a-zA-ZivxlcdmIVXLCDM]+\))/)?.[1] ??
+        null
+    );
+}
+
+function buildMinimalDocxView(bodyChildren: XNode[]): MinimalDocxView {
+    const paragraphs: MinimalParagraphView[] = [];
+    const tables: MinimalDocxView["tables"] = [];
+    let tableIndex = 0;
+    for (let bodyIndex = 0; bodyIndex < bodyChildren.length; bodyIndex++) {
+        const node = bodyChildren[bodyIndex];
+        const name = elName(node);
+        if (name === "w:p") {
+            const text = normalizedNodeText(node);
+            if (text) {
+                paragraphs.push({
+                    bodyIndex,
+                    text,
+                    numberingLevel: paragraphNumberingLevel(node),
+                    manualMarker: manualNumberingMarker(text),
+                    node,
+                });
+            }
+        } else if (name === "w:tbl") {
+            tables.push({
+                bodyIndex,
+                tableIndex: tableIndex++,
+                text: normalizedNodeText(node),
+            });
+        }
+    }
+    return { bodyChildren, paragraphs, tables };
+}
+
+export async function buildDocxStructuralPreview(
+    bytes: Buffer,
+    opts?: { edits?: EditInput[]; maxParagraphs?: number },
+): Promise<DocxStructuralPreview> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) return { paragraphs: [], tables: [] };
+    const parser = createParser();
+    const tree = parser.parse(await docXmlFile.async("string")) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) return { paragraphs: [], tables: [] };
+    const view = buildMinimalDocxView(bodyChildren);
+    const maxParagraphs = opts?.maxParagraphs ?? 80;
+    const needles = (opts?.edits ?? [])
+        .flatMap((edit) => [edit.find, edit.replace, edit.insert_text])
+        .map((value) => String(value ?? "").trim())
+        .filter((value) => value.length >= 12)
+        .slice(0, 12);
+    const selected = new Set<number>();
+    for (const needle of needles) {
+        for (let i = 0; i < view.paragraphs.length; i++) {
+            if (normalizedCount(view.paragraphs[i].text, needle) <= 0) continue;
+            for (
+                let j = Math.max(0, i - 4);
+                j <= Math.min(view.paragraphs.length - 1, i + 8);
+                j++
+            ) {
+                selected.add(j);
+            }
+        }
+    }
+    if (selected.size === 0) {
+        for (let i = 0; i < Math.min(maxParagraphs, view.paragraphs.length); i++) {
+            selected.add(i);
+        }
+    }
+    const paragraphIndexes = [...selected].sort((a, b) => a - b).slice(0, maxParagraphs);
+    return {
+        paragraphs: paragraphIndexes.map((index) => {
+            const paragraph = view.paragraphs[index];
+            return {
+                id: `p${index}`,
+                bodyIndex: paragraph.bodyIndex,
+                text: truncate(paragraph.text, 600),
+                numberingLevel: paragraph.numberingLevel,
+                manualMarker: paragraph.manualMarker,
+                hasChildren: clauseChildRange(view, paragraph).childCount > 0,
+            };
+        }),
+        tables: view.tables.slice(0, 12).map((table) => ({
+            id: `t${table.tableIndex}`,
+            bodyIndex: table.bodyIndex,
+            tableIndex: table.tableIndex,
+            text: truncate(table.text, 600),
+        })),
+    };
+}
+
+function normalizedCount(haystack: string, needle: string): number {
+    const normalizedHaystack = normalizeWs(haystack).norm;
+    const normalizedNeedle = normalizeWs(needle).norm;
+    if (!normalizedNeedle) return 0;
+    return indexAll(normalizedHaystack, normalizedNeedle).length;
+}
+
+function locateParagraphByFind(view: MinimalDocxView, find: string):
+    | { paragraph: MinimalParagraphView }
+    | { error: "none" | "ambiguous" } {
+    const hits = view.paragraphs.filter((p) => normalizedCount(p.text, find) > 0);
+    if (hits.length === 1) return { paragraph: hits[0] };
+    return { error: hits.length === 0 ? "none" : "ambiguous" };
+}
+
+function nextParagraphAfter(view: MinimalDocxView, bodyIndex: number): MinimalParagraphView | null {
+    return (
+        view.paragraphs.find((candidate) => candidate.bodyIndex > bodyIndex) ??
+        null
+    );
+}
+
+function paragraphLooksLikeChildOf(
+    candidate: MinimalParagraphView,
+    parent: MinimalParagraphView,
+): boolean {
+    if (
+        parent.numberingLevel !== null &&
+        candidate.numberingLevel !== null &&
+        candidate.numberingLevel > parent.numberingLevel
+    ) {
+        return true;
+    }
+    const marker = candidate.manualMarker ?? "";
+    return /^\([a-zivxlcdm]+\)$/i.test(marker);
+}
+
+function clauseChildRange(view: MinimalDocxView, parent: MinimalParagraphView): {
+    start: number;
+    endExclusive: number;
+    childCount: number;
+    childPPr: XNode | null;
+} {
+    let endExclusive = parent.bodyIndex + 1;
+    let childCount = 0;
+    let childPPr: XNode | null = null;
+    for (const candidate of view.paragraphs.filter(
+        (p) => p.bodyIndex > parent.bodyIndex,
+    )) {
+        if (!paragraphLooksLikeChildOf(candidate, parent)) break;
+        endExclusive = candidate.bodyIndex + 1;
+        childCount++;
+        if (!childPPr) {
+            childPPr = firstChildByName(elChildren(candidate.node), "w:pPr");
+        }
+    }
+    return { start: parent.bodyIndex, endExclusive, childCount, childPPr };
+}
+
+function replacementHasManualNumbering(text: string): boolean {
+    return /(^|\n)\s*(?:\d+(?:\.\d+)+|\([a-zA-ZivxlcdmIVXLCDM]+\))\s+/.test(
+        text,
+    );
+}
+
+function findLooksLikeListMarker(text: string): boolean {
+    return /^\s*(?:\d+(?:\.\d+)+|\([a-zA-ZivxlcdmIVXLCDM]+\))\s*$/.test(text);
+}
+
+function paragraphLooksLikeListItem(paragraph: MinimalParagraphView): boolean {
+    if (paragraph.numberingLevel !== null) return true;
+    return /^\([a-zivxlcdm]+\)$/i.test(paragraph.manualMarker ?? "");
+}
+
+function listItemSubtreeEnd(
+    view: MinimalDocxView,
+    target: MinimalParagraphView,
+): number {
+    const targetLevel = target.numberingLevel;
+    if (targetLevel === null) return target.bodyIndex + 1;
+    let endExclusive = target.bodyIndex + 1;
+    for (const candidate of view.paragraphs.filter(
+        (p) => p.bodyIndex > target.bodyIndex,
+    )) {
+        if (candidate.numberingLevel === null) break;
+        if (candidate.numberingLevel <= targetLevel) break;
+        endExclusive = candidate.bodyIndex + 1;
+    }
+    return endExclusive;
+}
+
+function hasTopLevelManualNumbering(line: string): boolean {
+    return /^\s*\d+\.?\s+\S+/.test(line) || /^\s*\d+(?:\.\d+)+\s+\S+/.test(line);
+}
+
+function looksLikeArticleHeadingLine(line: string): boolean {
+    const stripped = line
+        .replace(/^\s*\d+\.?\s+/, "")
+        .replace(/^\s*\d+(?:\.\d+)+\s+/, "")
+        .trim();
+    if (!stripped) return false;
+    if (stripped.length < 12) return false;
+    const letters = stripped.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, "");
+    if (letters.length < 8) return false;
+    return letters === letters.toUpperCase();
+}
+
+function validateClauseBlockReplacement(lines: string[]): string | null {
+    for (const line of lines) {
+        if (hasTopLevelManualNumbering(line)) {
+            return "The replacement text contains top-level manual numbering. For replace_clause_block, send only the clause body and child markers such as (a), (b); do not include article numbers or headings.";
+        }
+        if (looksLikeArticleHeadingLine(line)) {
+            return "The replacement text appears to include an article heading. replace_clause_block only rewrites the clause body, not the parent article heading.";
+        }
+    }
+    return null;
+}
+
+function wordSet(value: string): Set<string> {
+    return new Set(
+        preNormalize(value)
+            .toLowerCase()
+            .match(/[a-zà-öø-ÿ0-9]{4,}/gi) ?? [],
+    );
+}
+
+function overlapRatio(a: string, b: string): number {
+    const left = wordSet(a);
+    const right = wordSet(b);
+    if (left.size === 0 || right.size === 0) return 0;
+    let overlap = 0;
+    for (const word of left) {
+        if (right.has(word)) overlap++;
+    }
+    return overlap / Math.max(left.size, right.size);
+}
+
+function validateClauseReplacementScope(
+    deletedText: string,
+    insertedText: string,
+    childCount: number,
+): string | null {
+    const ratio = overlapRatio(deletedText, insertedText);
+    const lengthDelta =
+        Math.abs(insertedText.length - deletedText.length) /
+        Math.max(1, deletedText.length);
+    const growsClause = insertedText.length > deletedText.length * 1.15;
+    if (childCount > 0 && growsClause && ratio > 0.25) {
+        return "The replacement looks like the existing clause plus a local addition. The planner blocked a whole-clause redline; use insert_list_item_after for a new sibling subparagraph/list item, or targeted replace edits for local wording changes.";
+    }
+    if (childCount > 0 && ratio > 0.55 && lengthDelta < 0.85) {
+        return "The replacement is too similar to the existing clause block. The planner blocked a whole-clause redline because this looks like a local edit; use targeted replace edits inside the affected paragraphs instead.";
+    }
+    return null;
+}
+
+function replacementHasChildMarkers(text: string): boolean {
+    return /(^|\n)\s*\([a-zA-ZivxlcdmIVXLCDM]+\)\s+/.test(text);
+}
+
+function stripLeadingManualNumbering(text: string): {
+    text: string;
+    marker: string | null;
+} {
+    let remaining = text.trim();
+    let firstMarker: string | null = null;
+    for (let i = 0; i < 3; i++) {
+        const match = remaining.match(
+            /^(\d+(?:\.\d+)+|\([a-zA-ZivxlcdmIVXLCDM]+\))\s+(.+)$/s,
+        );
+        if (!match) break;
+        firstMarker ??= match[1];
+        remaining = match[2].trim();
+    }
+    return { marker: firstMarker, text: remaining };
+}
+
+function buildPlainParagraphWithProps(text: string, pPr: XNode | null): XNode {
+    const children: XNode[] = [];
+    if (pPr) children.push(cloneNode(pPr));
+    children.push(buildRun(null, text, "w:t"));
+    return makeEl("w:p", children);
+}
+
+function firstRunProps(node: XNode): XNode | null {
+    const visit = (current: XNode): XNode | null => {
+        if (elName(current) === "w:r") {
+            return firstChildByName(elChildren(current), "w:rPr");
+        }
+        for (const child of elChildren(current)) {
+            const found = visit(child);
+            if (found) return found;
+        }
+        return null;
+    };
+    return visit(node);
+}
+
+function paragraphProps(node: XNode): XNode | null {
+    return firstChildByName(elChildren(node), "w:pPr");
+}
+
+function buildTrackedParagraph(
+    text: string,
+    pPr: XNode | null,
+    rPr: XNode | null,
+    kind: "ins" | "del",
+    wId: string,
+    now: string,
+    author: string,
+): XNode {
+    const children: XNode[] = [];
+    if (pPr) children.push(cloneNode(pPr));
+    children.push(
+        makeEl(`w:${kind}`, [buildRun(rPr, text, kind === "del" ? "w:delText" : "w:t")], {
+            "w:id": wId,
+            "w:author": author,
+            "w:date": now,
+        }),
+    );
+    return makeEl("w:p", children);
+}
+
 function signatureLanguage(edit: EditInput): "fr" | "en" {
     return edit.signature_language === "en" ? "en" : "fr";
 }
@@ -891,27 +1278,59 @@ function cleanSignatureFields(edit: EditInput): string[] {
     return fields.length > 0 ? fields : defaults;
 }
 
-function buildPlainParagraph(text: string, opts?: { bold?: boolean }): XNode {
-    const rPr = opts?.bold ? makeEl("w:rPr", [makeEl("w:b", [])]) : null;
-    return makeEl("w:p", [buildRun(rPr, text, "w:t")]);
+type SignatureRenderStyle = {
+    pPr: XNode | null;
+    rPr: XNode | null;
+};
+
+function withBold(rPr: XNode | null): XNode {
+    const base = rPr ? cloneNode(rPr) : makeEl("w:rPr", []);
+    const children = elChildren(base);
+    if (!children.some((child) => elName(child) === "w:b")) {
+        children.push(makeEl("w:b", []));
+    }
+    if (!children.some((child) => elName(child) === "w:bCs")) {
+        children.push(makeEl("w:bCs", []));
+    }
+    setChildren(base, children);
+    return base;
 }
 
-function buildSignatureCellParagraph(text: string, opts?: { bold?: boolean }): XNode {
-    const rPr = opts?.bold ? makeEl("w:rPr", [makeEl("w:b", [])]) : null;
-    return makeEl("w:p", [buildRun(rPr, text, "w:t")]);
+function buildStyledPlainParagraph(text: string, style?: SignatureRenderStyle): XNode {
+    const children: XNode[] = [];
+    if (style?.pPr) children.push(cloneNode(style.pPr));
+    children.push(buildRun(style?.rPr ?? null, text, "w:t"));
+    return makeEl("w:p", children);
 }
 
-function buildSignatureCell(lines: string[], width: number, opts?: { header?: boolean }): XNode {
+function buildSignatureCellParagraph(
+    text: string,
+    style?: SignatureRenderStyle,
+    opts?: { bold?: boolean },
+): XNode {
+    const children: XNode[] = [];
+    if (style?.pPr) children.push(cloneNode(style.pPr));
+    const rPr = opts?.bold ? withBold(style?.rPr ?? null) : style?.rPr ?? null;
+    children.push(buildRun(rPr, text, "w:t"));
+    return makeEl("w:p", children);
+}
+
+function buildSignatureCell(
+    lines: string[],
+    width: number,
+    style?: SignatureRenderStyle,
+    opts?: { header?: boolean },
+): XNode {
     const tcPr = makeEl("w:tcPr", [
         makeEl("w:tcW", [], { "w:w": String(width), "w:type": "dxa" }),
     ]);
     const paragraphs = lines.map((line) =>
-        buildSignatureCellParagraph(line, { bold: opts?.header }),
+        buildSignatureCellParagraph(line, style, { bold: opts?.header }),
     );
     return makeEl("w:tc", [tcPr, ...paragraphs]);
 }
 
-function buildSignatureTable(parties: string[], fields: string[]): XNode {
+function buildSignatureTable(parties: string[], fields: string[], style?: SignatureRenderStyle): XNode {
     const width = Math.max(1600, Math.floor(9000 / Math.max(1, parties.length)));
     const borderAttrs = { "w:val": "single", "w:sz": "4", "w:space": "0", "w:color": "BFBFBF" };
     const tblPr = makeEl("w:tblPr", [
@@ -930,23 +1349,49 @@ function buildSignatureTable(parties: string[], fields: string[]): XNode {
     );
     const headerRow = makeEl(
         "w:tr",
-        parties.map((party) => buildSignatureCell([party], width, { header: true })),
+        parties.map((party) => buildSignatureCell([party], width, style, { header: true })),
     );
     const bodyRow = makeEl(
         "w:tr",
-        parties.map(() => buildSignatureCell(fields, width)),
+        parties.map(() => buildSignatureCell(fields, width, style)),
     );
     return makeEl("w:tbl", [tblPr, tblGrid, headerRow, bodyRow]);
 }
 
-function buildSignatureReplacementNodes(parties: string[], fields: string[], language: "fr" | "en"): XNode[] {
+function inferSignatureRenderStyle(nodes: XNode[]): SignatureRenderStyle {
+    for (const node of nodes) {
+        if (elName(node) !== "w:p" && elName(node) !== "w:tbl") continue;
+        const directParagraph =
+            elName(node) === "w:p" ? node : findFirstDescendant(node, "w:p");
+        const pPr = directParagraph ? paragraphPropsForStructuralInsert(paragraphProps(directParagraph)) : null;
+        const rPr = withoutBold(firstRunProps(node));
+        if (pPr || rPr) return { pPr, rPr };
+    }
+    return { pPr: null, rPr: null };
+}
+
+function findFirstDescendant(node: XNode, targetName: string): XNode | null {
+    if (elName(node) === targetName) return node;
+    for (const child of elChildren(node)) {
+        const found = findFirstDescendant(child, targetName);
+        if (found) return found;
+    }
+    return null;
+}
+
+function buildSignatureReplacementNodes(
+    parties: string[],
+    fields: string[],
+    language: "fr" | "en",
+    style?: SignatureRenderStyle,
+): XNode[] {
     const copies =
         language === "en"
             ? `Made in ${parties.length} original copies.`
             : `Fait en ${parties.length} exemplaires originaux.`;
     return [
-        buildSignatureTable(parties, fields),
-        buildPlainParagraph(copies),
+        buildSignatureTable(parties, fields, style),
+        buildStyledPlainParagraph(copies, style),
     ];
 }
 
@@ -1083,7 +1528,9 @@ async function applySignatureBlockReplacement(
         };
     }
 
-    const replacement = buildSignatureReplacementNodes(parties, fields, language);
+    const existingSignatureNodes = bodyChildren.slice(located.start, located.endExclusive);
+    const renderStyle = inferSignatureRenderStyle(existingSignatureNodes);
+    const replacement = buildSignatureReplacementNodes(parties, fields, language, renderStyle);
     bodyChildren.splice(located.start, located.endExclusive - located.start, ...replacement);
     const builder = createBuilder();
     const rebuiltXml = builder.build(tree);
@@ -1101,18 +1548,24 @@ async function applySignatureBlockReplacement(
         });
     }
 
+    const redline = await compareStructuralRevision(bytes, outBuf);
+
     console.info("[edit_document] replace_signature_block applied", {
         blockType: located.blockType,
         removedElements: located.removedElements,
         parties: parties.length,
         fields: fields.length,
         language,
+        redlineStats: redline.redlineStats,
     });
 
     return {
-        bytes: outBuf,
+        bytes: redline.bytes,
         changes: [],
         errors: [],
+        editStrategy: "structural_block_edit",
+        plannerDecision: redline.decision,
+        redlineStats: redline.redlineStats,
         structuralChange: {
             type: "structural_edit",
             label: language === "en" ? "Signature block replaced" : "Bloc signature remplacé",
@@ -1126,6 +1579,490 @@ async function applySignatureBlockReplacement(
                 removedElements: located.removedElements,
             },
         },
+    };
+}
+
+function replacementLines(text: string): string[] {
+    return text
+        .replace(/\r\n/g, "\n")
+        .split(/\n+/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+}
+
+async function applyClauseBlockReplacement(
+    bytes: Buffer,
+    edit: EditInput,
+    editIndex: number,
+): Promise<ApplyTrackedEditsResult> {
+    const find = edit.find ?? "";
+    const replacement = edit.replace ?? edit.insert_text ?? "";
+    if (!find || !replacement.trim()) {
+        return {
+            bytes,
+            changes: [],
+            errors: [
+                {
+                    index: editIndex,
+                    reason:
+                        "replace_clause_block requires a non-empty find anchor and replacement text.",
+                },
+            ],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "replace_clause_block_missing_find_or_replacement",
+            blockedReason:
+                "replace_clause_block requires a non-empty find anchor and replacement text.",
+        };
+    }
+
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) throw new Error("document.xml missing from docx");
+    const docXmlRaw = await docXmlFile.async("string");
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) throw new Error("w:body missing from document.xml");
+    const view = buildMinimalDocxView(bodyChildren);
+    const located = locateParagraphByFind(view, find);
+    if ("error" in located) {
+        const reason =
+            located.error === "ambiguous"
+                ? `Ambiguous clause anchor "${truncate(find, 80)}". The planner will not replace a clause block unless the anchor is unique.`
+                : `Could not locate clause anchor "${truncate(find, 80)}".`;
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "replace_clause_block_anchor_not_unique",
+            blockedReason: reason,
+        };
+    }
+
+    const parent = located.paragraph;
+    const range = clauseChildRange(view, parent);
+    const lines = replacementLines(replacement);
+    const validationError = validateClauseBlockReplacement(lines);
+    if (validationError) {
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason: validationError }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "replace_clause_block_invalid_replacement_shape",
+            blockedReason: validationError,
+        };
+    }
+    const parentPPr = paragraphProps(parent.node);
+    const parentRPr = firstRunProps(parent.node);
+    const childPPr = range.childPPr;
+    const childRPr =
+        view.paragraphs
+            .filter((p) => p.bodyIndex > parent.bodyIndex)
+            .find((p) => paragraphLooksLikeChildOf(p, parent))
+            ?.node
+            ? firstRunProps(
+                  view.paragraphs
+                      .filter((p) => p.bodyIndex > parent.bodyIndex)
+                      .find((p) => paragraphLooksLikeChildOf(p, parent))!.node,
+              )
+            : null;
+    let nextWId = maxTrackedId(tree) + 1;
+    const now = new Date().toISOString();
+    const author = "Michelle";
+    const delIds: string[] = [];
+    const insIds: string[] = [];
+    const deletedTexts = bodyChildren
+        .slice(range.start, range.endExclusive)
+        .map((node) => normalizedNodeText(node))
+        .filter(Boolean);
+    const insertedCleanText = lines
+        .map((line) => stripLeadingManualNumbering(line).text)
+        .join("\n");
+    const scopeError = validateClauseReplacementScope(
+        deletedTexts.join("\n"),
+        insertedCleanText,
+        range.childCount,
+    );
+    if (scopeError) {
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason: scopeError }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "replace_clause_block_too_broad_for_local_edit",
+            blockedReason: scopeError,
+        };
+    }
+    const deletedParagraphs = bodyChildren
+        .slice(range.start, range.endExclusive)
+        .map((node) => {
+            const id = String(nextWId++);
+            delIds.push(id);
+            return buildTrackedParagraph(
+                normalizedNodeText(node),
+                paragraphProps(node) ?? parentPPr,
+                firstRunProps(node) ?? parentRPr,
+                "del",
+                id,
+                now,
+                author,
+            );
+        });
+    const insertedParagraphs = lines.map((line, index) => {
+        const stripped = stripLeadingManualNumbering(line);
+        const useChildProps =
+            index > 0 &&
+            (stripped.marker?.startsWith("(") || replacementHasChildMarkers(line));
+        const id = String(nextWId++);
+        insIds.push(id);
+        return buildTrackedParagraph(
+            stripped.text,
+            useChildProps ? childPPr : parentPPr,
+            useChildProps ? childRPr ?? parentRPr : parentRPr,
+            "ins",
+            id,
+            now,
+            author,
+        );
+    });
+
+    if (insertedParagraphs.length === 0) {
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason: "Replacement text is empty." }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "replace_clause_block_empty_replacement",
+            blockedReason: "Replacement text is empty.",
+        };
+    }
+
+    bodyChildren.splice(
+        range.start,
+        range.endExclusive - range.start,
+        ...deletedParagraphs,
+        ...insertedParagraphs,
+    );
+    const builder = createBuilder();
+    setZipEntry(zip, "word/document.xml", ensureXmlDeclaration(builder.build(tree)));
+    const outBuf = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+    });
+    console.info("[edit_document] replace_clause_block applied", {
+        replacedElements: range.endExclusive - range.start,
+        childCount: range.childCount,
+        delIds: delIds.length,
+        insIds: insIds.length,
+    });
+    return {
+        bytes: outBuf,
+        changes: [
+            {
+                id: `michelle-structural-${editIndex}-${Date.now()}`,
+                delId: delIds.join(","),
+                insId: insIds.join(","),
+                deletedText: deletedTexts.join("\n"),
+                insertedText: insertedCleanText,
+                contextBefore: edit.context_before ?? "",
+                contextAfter: edit.context_after ?? "",
+                reason: edit.reason,
+            },
+        ],
+        errors: [],
+        editStrategy: "structural_block_edit",
+        plannerDecision: "replace_clause_block_local_tracked_redline",
+        structuralChange: {
+            type: "structural_edit",
+            label: "Clause block replaced",
+            reason: edit.reason,
+            details: {
+                operation: "replace_clause_block",
+                language: "fr",
+                parties: [],
+                fields: [],
+                blockType: "paragraphs",
+                removedElements: range.endExclusive - range.start,
+            },
+        },
+    };
+}
+
+async function applyListItemInsertionAfter(
+    bytes: Buffer,
+    edit: EditInput,
+    editIndex: number,
+): Promise<ApplyTrackedEditsResult> {
+    const find = edit.find ?? "";
+    const insertText = edit.insert_text ?? edit.replace ?? "";
+    if (!find.trim() || !insertText.trim()) {
+        const reason =
+            "insert_list_item_after requires a non-empty find anchor and insert_text.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_missing_anchor_or_text",
+            blockedReason: reason,
+        };
+    }
+
+    if (findLooksLikeListMarker(find)) {
+        const reason =
+            "The list marker alone is not a safe anchor because Word numbering labels are often not stored as text. Use distinctive text inside the existing list item as find.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_marker_only_anchor",
+            blockedReason: reason,
+        };
+    }
+
+    const lines = replacementLines(insertText).map((line) => {
+        const stripped = stripLeadingManualNumbering(line);
+        return stripped.text;
+    });
+    if (lines.length === 0) {
+        const reason = "insert_list_item_after received an empty insertion.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_empty_insert",
+            blockedReason: reason,
+        };
+    }
+    if (lines.length > 1) {
+        const reason =
+            "insert_list_item_after V1 inserts one sibling item at a time. Send a single item body without manual numbering.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_multiple_items",
+            blockedReason: reason,
+        };
+    }
+    if (replacementHasManualNumbering(insertText)) {
+        const reason =
+            "The inserted list item must not include manual numbering such as '(b)' or '1.2'. Michelle copies the target item's Word numbering instead.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_manual_numbering",
+            blockedReason: reason,
+        };
+    }
+
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) throw new Error("document.xml missing from docx");
+    const parser = createParser();
+    const tree = parser.parse(await docXmlFile.async("string")) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) throw new Error("w:body missing from document.xml");
+    const view = buildMinimalDocxView(bodyChildren);
+    const located = locateParagraphByFind(view, find);
+    if ("error" in located) {
+        const reason =
+            located.error === "ambiguous"
+                ? `Ambiguous list item anchor "${truncate(find, 80)}". Use more distinctive text from the exact item.`
+                : `Could not locate list item anchor "${truncate(find, 80)}".`;
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_anchor_not_unique",
+            blockedReason: reason,
+        };
+    }
+    const target = located.paragraph;
+    if (!paragraphLooksLikeListItem(target)) {
+        const reason =
+            "The anchor paragraph is not a detected Word list/subparagraph item. Use insert_after for plain paragraphs or replace_clause_block for full clauses.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_anchor_not_list_item",
+            blockedReason: reason,
+        };
+    }
+    const childRange = clauseChildRange(view, target);
+    if (childRange.childCount > 0) {
+        const reason =
+            "The anchor points to a parent clause that already has child subparagraphs. To add a sibling item such as (b), use distinctive text inside the existing child item (a) as the find anchor, not the parent clause text.";
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: "insert_list_item_after_parent_clause_anchor",
+            blockedReason: reason,
+        };
+    }
+
+    const insertionBodyIndex = listItemSubtreeEnd(view, target);
+    const now = new Date().toISOString();
+    const author = "Michelle";
+    const id = String(maxTrackedId(tree) + 1);
+    const insertedText = lines[0];
+    const insertedParagraph = buildTrackedParagraph(
+        insertedText,
+        paragraphProps(target.node),
+        firstRunProps(target.node),
+        "ins",
+        id,
+        now,
+        author,
+    );
+    bodyChildren.splice(insertionBodyIndex, 0, insertedParagraph);
+    const builder = createBuilder();
+    setZipEntry(zip, "word/document.xml", ensureXmlDeclaration(builder.build(tree)));
+    const outBuf = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+    });
+
+    console.info("[edit_document] insert_list_item_after applied", {
+        anchor: truncate(target.text, 80),
+        numberingLevel: target.numberingLevel,
+        insertedAtBodyIndex: insertionBodyIndex,
+    });
+
+    return {
+        bytes: outBuf,
+        changes: [
+            {
+                id: `michelle-list-insert-${editIndex}-${Date.now()}`,
+                insId: id,
+                deletedText: "",
+                insertedText,
+                contextBefore: target.text,
+                contextAfter: edit.context_after ?? "",
+                reason: edit.reason,
+            },
+        ],
+        errors: [],
+        editStrategy: "tracked_insert_after",
+        plannerDecision: "insert_list_item_after_local_tracked",
+    };
+}
+
+async function inspectDocxEditPlan(
+    bytes: Buffer,
+    edits: EditInput[],
+): Promise<
+    | { ok: true; strategy: EditStrategy; decision: string }
+    | { ok: false; reason: string; decision: string }
+> {
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) {
+        return {
+            ok: false,
+            reason: "document.xml missing from docx",
+            decision: "unsupported_or_ambiguous_missing_document_xml",
+        };
+    }
+    const parser = createParser();
+    const tree = parser.parse(await docXmlFile.async("string")) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) {
+        return {
+            ok: false,
+            reason: "w:body missing from document.xml",
+            decision: "unsupported_or_ambiguous_missing_body",
+        };
+    }
+    const view = buildMinimalDocxView(bodyChildren);
+    const fullText = view.paragraphs.map((p) => p.text).join("\n");
+
+    for (let index = 0; index < edits.length; index++) {
+        const edit = edits[index];
+        const operation = edit.operation ?? "replace";
+        if (
+            operation === "replace_signature_block" ||
+            operation === "replace_clause_block"
+        ) {
+            return {
+                ok: true,
+                strategy: "structural_block_edit",
+                decision: `${operation}_explicit`,
+            };
+        }
+        if (operation === "update_table_cells") {
+            return {
+                ok: false,
+                reason:
+                    "Table cell edits are recognized as structural edits, but update_table_cells is not implemented safely in V1. Use a clearer block operation or ask for a clean replacement.",
+                decision: "unsupported_or_ambiguous_table_cells_v1",
+            };
+        }
+        if (operation === "insert_after") {
+            continue;
+        }
+        if (operation === "insert_list_item_after") {
+            return {
+                ok: true,
+                strategy: "tracked_insert_after",
+                decision: "insert_list_item_after_explicit",
+            };
+        }
+        const find = edit.find ?? "";
+        const replace = edit.replace ?? "";
+        if (!find) continue;
+        const matches = normalizedCount(fullText, find);
+        if (matches > 1 && !(edit.context_before || edit.context_after)) {
+            return {
+                ok: false,
+                reason: `Ambiguous edit target "${truncate(find, 80)}" (${matches} matches). The planner blocked this instead of guessing a location.`,
+                decision: "unsupported_or_ambiguous_multiple_matches",
+            };
+        }
+        const located = locateParagraphByFind(view, find);
+        if ("paragraph" in located) {
+            const childRange = clauseChildRange(view, located.paragraph);
+            if (
+                childRange.childCount > 0 &&
+                (replacementHasChildMarkers(replace) ||
+                    replacementHasManualNumbering(replace))
+            ) {
+                return {
+                    ok: false,
+                    reason:
+                        "This edit targets a numbered clause that has child paragraphs. Michelle must replace the whole clause block instead of partially replacing the first paragraph.",
+                    decision: "unsupported_or_ambiguous_partial_clause_with_children",
+                };
+            }
+        }
+        if (replacementHasManualNumbering(replace)) {
+            return {
+                ok: false,
+                reason:
+                    "The replacement contains manual numbering. The planner blocked it to avoid duplicated Word numbering such as '1.1 1.1' or '(a) (b)'.",
+                decision: "unsupported_or_ambiguous_manual_numbering",
+            };
+        }
+    }
+
+    return {
+        ok: true,
+        strategy: edits.every((edit) => edit.operation === "insert_after")
+            ? "tracked_insert_after"
+            : "tracked_text_edit",
+        decision: "tracked_edit_safe",
     };
 }
 
@@ -1251,6 +2188,49 @@ async function loadSafeDocxCore(): Promise<SafeDocxCore> {
         "return import(specifier)",
     ) as (specifier: string) => Promise<SafeDocxCore>;
     return dynamicImport("@usejunior/docx-core");
+}
+
+async function compareStructuralRevision(
+    originalBytes: Buffer,
+    revisedBytes: Buffer,
+): Promise<{
+    bytes: Buffer;
+    redlineStats?: { insertions: number; deletions: number; modifications: number };
+    decision: string;
+}> {
+    if (process.env.DOCX_STRUCTURAL_REDLINE !== "compare") {
+        return {
+            bytes: revisedBytes,
+            decision: "structural_block_edit_clean_only_compare_disabled",
+        };
+    }
+    try {
+        const core = await loadSafeDocxCore();
+        if (!core.compareDocuments) {
+            return {
+                bytes: revisedBytes,
+                decision:
+                    "structural_block_edit_clean_only_compareDocuments_unavailable",
+            };
+        }
+        const compared = await core.compareDocuments(originalBytes, revisedBytes, {
+            author: "Michelle",
+            engine: "auto",
+        });
+        return {
+            bytes: compared.document,
+            redlineStats: compared.stats,
+            decision: `structural_block_edit_redline_compareDocuments_${compared.engine}`,
+        };
+    } catch (error) {
+        console.warn("[edit_document] structural compareDocuments failed", {
+            error: error instanceof Error ? error.message : String(error),
+        });
+        return {
+            bytes: revisedBytes,
+            decision: "structural_block_edit_clean_only_compareDocuments_failed",
+        };
+    }
 }
 
 function insertedParagraphCount(text: string): number {
@@ -1750,19 +2730,68 @@ export async function applyTrackedEdits(
     edits: EditInput[],
     opts?: { author?: string },
 ): Promise<ApplyTrackedEditsResult> {
+    const planned = await inspectDocxEditPlan(bytes, edits);
+    if (!planned.ok) {
+        console.warn("[edit_document] planner blocked edit", {
+            decision: planned.decision,
+            reason: planned.reason,
+        });
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: 0, reason: planned.reason }],
+            editStrategy: "unsupported_or_ambiguous",
+            plannerDecision: planned.decision,
+            blockedReason: planned.reason,
+        };
+    }
+
     const structuralEdits = edits
         .map((edit, index) => ({ edit, index }))
-        .filter(({ edit }) => edit.operation === "replace_signature_block");
+        .filter(
+            ({ edit }) =>
+                edit.operation === "replace_signature_block" ||
+                edit.operation === "replace_clause_block",
+        );
+    const listItemEdits = edits
+        .map((edit, index) => ({ edit, index }))
+        .filter(({ edit }) => edit.operation === "insert_list_item_after");
     console.info("[edit_document] apply edits", {
         requested: edits.length,
         operations: edits.map((edit) => edit.operation ?? "replace"),
         engine:
             structuralEdits.length > 0
                 ? "structural_docx"
+                : listItemEdits.length > 0
+                  ? "docx_list_router"
                 : shouldTrySafeDocxTrackedEdits(edits)
                   ? "safe_docx"
                   : "legacy",
     });
+    if (listItemEdits.length > 0) {
+        if (edits.length !== 1 || listItemEdits.length !== 1) {
+            return {
+                bytes,
+                changes: [],
+                errors: [
+                    {
+                        index: listItemEdits[0]?.index ?? 0,
+                        reason:
+                            "insert_list_item_after must be sent as the only edit in the edit_document call.",
+                    },
+                ],
+                editStrategy: "unsupported_or_ambiguous",
+                plannerDecision: "insert_list_item_after_must_be_single_edit",
+                blockedReason:
+                    "insert_list_item_after must be sent as the only edit in the edit_document call.",
+            };
+        }
+        return applyListItemInsertionAfter(
+            bytes,
+            listItemEdits[0].edit,
+            listItemEdits[0].index,
+        );
+    }
     if (structuralEdits.length > 0) {
         if (edits.length !== 1 || structuralEdits.length !== 1) {
             return {
@@ -1777,11 +2806,17 @@ export async function applyTrackedEdits(
                 ],
             };
         }
-        return applySignatureBlockReplacement(
-            bytes,
-            structuralEdits[0].edit,
-            structuralEdits[0].index,
-        );
+        return structuralEdits[0].edit.operation === "replace_clause_block"
+            ? applyClauseBlockReplacement(
+                  bytes,
+                  structuralEdits[0].edit,
+                  structuralEdits[0].index,
+              )
+            : applySignatureBlockReplacement(
+                  bytes,
+                  structuralEdits[0].edit,
+                  structuralEdits[0].index,
+              );
     }
 
     if (shouldTrySafeDocxTrackedEdits(edits)) {
@@ -1796,7 +2831,13 @@ export async function applyTrackedEdits(
                 applied: safeResult.changes.length,
                 errors: safeResult.errors.length,
             });
-            if (safeResult.changes.length > 0) return safeResult;
+            if (safeResult.changes.length > 0) {
+                return {
+                    ...safeResult,
+                    editStrategy: planned.strategy,
+                    plannerDecision: planned.decision,
+                };
+            }
         } catch (error) {
             console.warn("[safe-docx] tracked edit fallback to legacy engine", {
                 error:
@@ -2118,7 +3159,13 @@ export async function applyTrackedEdits(
         applied: appliedChanges.length,
         errors: errors.length,
     });
-    return { bytes: outBuf, changes: appliedChanges, errors };
+    return {
+        bytes: outBuf,
+        changes: appliedChanges,
+        errors,
+        editStrategy: planned.strategy,
+        plannerDecision: planned.decision,
+    };
 }
 
 // ---------------------------------------------------------------------------
