@@ -15,6 +15,7 @@ import {
 import {
     renderGeneratedDocxWithSafeDocx,
     type GeneratedSection,
+    type SignatureLanguage,
 } from "./docxGeneration";
 import { buildDownloadUrl } from "./downloadTokens";
 import {
@@ -88,8 +89,45 @@ export type GenerateDocxResult =
           download_url: string;
           storage_path: string;
           document_id: string | null;
+          version_id: string | null;
+          version_number: number | null;
       }
     | { error: string };
+
+type GenerateDocxOptions = {
+    landscape?: boolean;
+    projectId?: string | null;
+    signatureRequired?: boolean;
+    signatureLanguage?: SignatureLanguage;
+    signatureParties?: string[];
+};
+
+function normalizeSignatureLanguage(value: unknown): SignatureLanguage {
+    return value === "en" ? "en" : "fr";
+}
+
+function normalizeSignatureParties(value: unknown): string[] | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const parties = value
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .slice(0, 6);
+    return parties.length > 0 ? parties : undefined;
+}
+
+function documentKindUsuallyNeedsSignature(value: unknown): boolean {
+    return (
+        typeof value === "string" &&
+        [
+            "contract",
+            "agreement",
+            "nda",
+            "amendment",
+            "engagement_letter",
+        ].includes(value)
+    );
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -133,10 +171,11 @@ Hiérarchie des titres : utilise toujours Heading 1 avant Heading 2, Heading 2 a
 Numérotation : toute numérotation DOIT commencer à 1, jamais à 0, à tous les niveaux. La numérotation juridique des clauses est appliquée automatiquement par le générateur : les titres opératifs de premier niveau sont rendus en 1., 2., 3. ; la première clause numérotée sous un titre de premier niveau est rendue en 1.1 ; les clauses imbriquées suivantes sont rendues en (a), (b), (c), puis (i), (ii), (iii), puis (A), (B), (C). N'utilise PAS 1.1.1 pour les clauses juridiques lorsque (a) est le niveau attendu. Ne produis jamais 0., 0.1, 1.0, 1.0.1 ou toute autre séquence commençant un niveau par 0.
 Ne duplique jamais le préfixe de numérotation dans le texte d'un titre. Le générateur applique lui-même la numérotation du titre ; le texte du titre doit donc contenir uniquement l'intitulé, sans préfixe "1.", "1.1", "2.", etc. Par exemple, un Heading 1 intitulé "Introduction" doit être transmis comme "Introduction", jamais comme "1. Introduction". Cette règle vaut à tous les niveaux.
 Ne répète pas le titre du document comme première section. Le générateur rend déjà le titre comme paragraphe centré. Place tout préambule directement dans le contenu de la première section, sans titre dupliqué comme "Agreement", "Contract", "Mutual Non-Disclosure Agreement" ou un équivalent raccourci.
-Contrats : lors de la génération d'un contrat ou accord, inclus toujours un bloc de signatures à la toute fin du document, sur sa propre page. Définis pageBreak: true sur cette section finale pour qu'elle commence sur une nouvelle page et inclus une ligne de signature pour chaque partie — généralement le nom de la partie puis les lignes "By:", "Name:", "Title:" et "Date:". Tout le bloc de signatures doit être du texte simple non numéroté : ne numérote PAS le titre des signatures, la phrase introductive, les noms de parties, "By:", "Name:", "Title:" ou "Date:", et ne place PAS le bloc de signatures dans une clause numérotée. Mets le bloc de signatures dans le contenu de la section plutôt que comme titre numéroté.
+Contrats : pour un contrat ou accord devant être signé, ne génère pas toi-même le bloc de signatures dans les sections. Déclare plutôt signature_required=true, signature_language="fr" ou "en", et signature_parties avec les parties à signer. Le backend ajoutera automatiquement un tableau de signatures non numéroté à la fin du document. Ne génère jamais de lignes composées de traits bas/underscores comme "____" sauf si l'utilisateur le demande explicitement.
 Préambules contractuels : le préambule d'un contrat (recitals, parties, clauses "WHEREAS" et toute narration introductive avant la première clause opérative) ne doit PAS être numéroté. Rends-le comme contenu non numéroté (paragraphes simples ou titre non numéroté), puis commence la numérotation uniquement à la première clause/section opérative.
 
 MODIFICATION DE DOCUMENTS :
+Pour modifier ou remplacer un bloc de signatures final dans un DOCX existant, utilise edit_document avec l'operation "replace_signature_block" dans un appel dédié. Ne crée pas un nouveau document avec generate_docx pour ce type de demande. Fournis signature_language, signature_parties et signature_fields si tu connais les lignes à afficher. Exemple : pour ajouter une ligne "Titulaire du droit : X", renvoie toutes les lignes finales souhaitées dans signature_fields, pas seulement la nouvelle ligne. Cette opération garde le tableau de signature compact : une ligne d'en-tête pour les parties, puis une seule grande cellule par partie contenant les champs, sans créer une ligne de tableau par champ.
 Pour une petite correction locale, utilise edit_document avec l'operation "replace" et une substitution minimale. Pour ajouter une clause, un article, une section ou plusieurs paragraphes, utilise edit_document avec l'operation "insert_after" : choisis comme "find" un paragraphe d'ancrage existant apres lequel inserer le nouveau texte, mets le texte complet ajoute dans "insert_text", et ne simule jamais un ajout structurel en remplacant un paragraphe entier par un gros bloc avec retours a la ligne.
 Suppression d'articles/clauses : si l'utilisateur dit "supprime l'article 2.1", "supprime la clause 4", "retire la section X" ou une formulation équivalente, comprends cela comme la suppression de l'unité juridique complète, y compris son numéro, son titre éventuel, son contenu et ses sous-paragraphes. N'efface jamais seulement le texte après le numéro en laissant un paragraphe vide ou un numéro résiduel comme "2.1". Pour une suppression complète, le champ "find" doit couvrir le paragraphe complet à supprimer, pas uniquement les mots après le marqueur de numérotation. Si le numéro est rendu par Word comme numérotation automatique, ancre-toi sur tout le texte visible de la clause et supprime le paragraphe entier correspondant.
 Lorsque tu utilises edit_document, toute modification qui ajoute, supprime ou réordonne une clause numérotée, section, sous-clause, annexe, pièce jointe ou élément de liste décale tous les numéros suivants. Tu DOIS mettre à jour toute la numérotation affectée ET toutes les références croisées à ces numéros dans le même appel edit_document :
@@ -202,9 +241,10 @@ After generate_docx, you MUST call read_document on the returned doc_id before d
 Your prose response MUST include a concise description of the generated document, its structure, and any source documents used. Refer to documents by filename, never by download link.
 When the description makes factual claims about document contents, cite the generated/source documents with [N] markers and a <CITATIONS> block.
 Heading hierarchy must not skip levels. Numbering starts at 1, never 0. Do not duplicate numbering prefixes in heading text because the generator applies numbering automatically.
-Contracts must include an unnumbered signature block at the end on a fresh page. Contract preambles must remain unnumbered.
+For contracts or agreements that should be signed, do not draft the signature block inside sections. Instead set signature_required=true, signature_language="fr" or "en", and signature_parties with the signing parties. The backend will automatically append an unnumbered signature table at the end of the document. Never generate underscore lines such as "____" unless the user explicitly requests them. Contract preambles must remain unnumbered.
 
 DOCUMENT EDITING:
+To modify or replace a final signature block in an existing DOCX, call edit_document with operation "replace_signature_block" as a dedicated one-edit call. Do not create a new document with generate_docx for this kind of request. Provide signature_language, signature_parties, and signature_fields when known. Example: to add a line "Rights holder: X", send all final desired field lines in signature_fields, not only the new line. This keeps the signature table compact: one header row for parties, then one large cell per party containing all fields, not one table row per field.
 For a small local correction, use edit_document with operation "replace" and a minimal substitution. To add a clause, article, section, or multiple paragraphs, use edit_document with operation "insert_after": set "find" to an existing anchor paragraph after which the new text should be inserted, put the full new text in "insert_text", and never simulate a structural insertion by replacing a whole paragraph with a large multi-line block.
 Deleting articles/clauses: if the user says "delete article 2.1", "remove clause 4", "delete section X", or similar, interpret that as deleting the full legal unit, including its number, title if any, body text, and subparagraphs. Never delete only the words after the number while leaving an empty paragraph or residual number such as "2.1". For a full deletion, the "find" field must cover the complete paragraph/section to remove, not just the words after the numbering marker. If Word renders the number as automatic numbering, anchor on the full visible clause text and remove the corresponding paragraph as a whole.
 When using edit_document, any edit that adds, removes, or reorders numbered clauses, sections, schedules, exhibits, or list items shifts downstream numbering. You MUST update affected numbering and cross-references in the same edit_document call.
@@ -226,6 +266,18 @@ GENERAL GUIDANCE:
 
 function systemPromptForLanguage(language: SystemPromptLanguage): string {
     return language === "en" ? SYSTEM_PROMPT_EN : SYSTEM_PROMPT;
+}
+
+function docxGenerationModePrompt(
+    language: SystemPromptLanguage,
+    structuredDocx: boolean,
+): string {
+    if (structuredDocx) return "";
+    return language === "en"
+        ? `DOCX FREEFORM MODE:
+Structured DOCX backend improvements are disabled for this turn. When generating a document, draft the complete document yourself in sections, including any signature block if it is needed. Do not rely on signature_required, signature_language, or signature_parties.`
+        : `MODE DOCX LIBRE :
+Les améliorations DOCX structurées sont désactivées pour ce tour. Lorsque tu génères un document, rédige toi-même le document complet dans les sections, y compris le bloc de signatures s'il est nécessaire. Ne t'appuie pas sur signature_required, signature_language ou signature_parties.`;
 }
 
 export const PROJECT_EXTRA_TOOLS = [
@@ -422,6 +474,39 @@ export const TOOLS = [
                         description:
                             "Set to true for landscape page orientation. Default is portrait.",
                     },
+                    document_kind: {
+                        type: "string",
+                        enum: [
+                            "contract",
+                            "agreement",
+                            "nda",
+                            "amendment",
+                            "engagement_letter",
+                            "memo",
+                            "letter",
+                            "checklist",
+                            "other",
+                        ],
+                        description:
+                            "High-level document type. Use a contract-like value when the document is meant to be signed by parties.",
+                    },
+                    signature_required: {
+                        type: "boolean",
+                        description:
+                            "Set to true for contracts/agreements that should include a signature block. Do not include the signature block in sections; the backend appends it.",
+                    },
+                    signature_language: {
+                        type: "string",
+                        enum: ["fr", "en"],
+                        description:
+                            "Language for the backend-generated signature table.",
+                    },
+                    signature_parties: {
+                        type: "array",
+                        items: { type: "string" },
+                        description:
+                            "Signing party names for the backend-generated signature table. Use placeholders such as [Partie A] or [Party A] if names are unknown.",
+                    },
                     sections: {
                         type: "array",
                         description:
@@ -482,7 +567,7 @@ export const TOOLS = [
         function: {
             name: "edit_document",
             description:
-                "Propose edits to a user-attached .docx as tracked changes. Use operation='replace' for precise, minimal substitutions. Use operation='insert_after' for structural additions such as new clauses, articles, sections, or multi-paragraph insertions; anchor it to an existing paragraph and put the full added text in insert_text. When deleting a numbered article/clause/section, delete the complete legal unit including its number/title/body/subparagraphs; do not leave an empty numbered paragraph. Use read_document first. Returns per-edit annotations the UI will render as Accept/Reject cards and a download link to the edited document.",
+                "Edit a user-attached .docx. Use operation='replace' for precise tracked substitutions. Use operation='insert_after' for tracked structural additions anchored to an existing paragraph. Use operation='replace_signature_block' as a one-edit call to reliably replace a final signature block with a backend-owned signature table; that operation creates a clean new version rather than line-by-line Accept/Reject cards. When deleting a numbered article/clause/section, delete the complete legal unit including its number/title/body/subparagraphs; do not leave an empty numbered paragraph. Use read_document first.",
             parameters: {
                 type: "object",
                 properties: {
@@ -498,9 +583,13 @@ export const TOOLS = [
                             properties: {
                                 operation: {
                                     type: "string",
-                                    enum: ["replace", "insert_after"],
+                                    enum: [
+                                        "replace",
+                                        "insert_after",
+                                        "replace_signature_block",
+                                    ],
                                     description:
-                                        "Default 'replace'. Use 'insert_after' to add a clause/article/section or multiple paragraphs after the anchor paragraph in find.",
+                                        "Default 'replace'. Use 'insert_after' to add text after the anchor paragraph in find. Use 'replace_signature_block' alone to replace the final contract signature block.",
                                 },
                                 find: {
                                     type: "string",
@@ -532,12 +621,25 @@ export const TOOLS = [
                                     description:
                                         "Short explanation shown to the user on the card.",
                                 },
+                                signature_language: {
+                                    type: "string",
+                                    enum: ["fr", "en"],
+                                    description:
+                                        "Language for operation='replace_signature_block'. Defaults to 'fr'.",
+                                },
+                                signature_parties: {
+                                    type: "array",
+                                    items: { type: "string" },
+                                    description:
+                                        "Party labels for operation='replace_signature_block'. Defaults to [Partie A]/[Partie B] or [Party A]/[Party B]. Maximum 6.",
+                                },
+                                signature_fields: {
+                                    type: "array",
+                                    items: { type: "string" },
+                                    description:
+                                        "Field lines for operation='replace_signature_block'. Send the complete final list, e.g. ['Nom du représentant :', 'Qualité du représentant :', 'Date :', 'Titulaire du droit : X']. These are rendered inside one body cell per party, preserving the compact 2-row signature table.",
+                                },
                             },
-                            required: [
-                                "find",
-                                "context_before",
-                                "context_after",
-                            ],
                         },
                     },
                 },
@@ -739,9 +841,17 @@ export function buildMessages(
     systemPromptExtra?: string,
     systemPromptLanguage: SystemPromptLanguage = "fr",
     docIndex?: DocIndex,
+    structuredDocx = true,
 ) {
     const formatted: unknown[] = [];
     let systemContent = systemPromptForLanguage(systemPromptLanguage);
+    const docxModePrompt = docxGenerationModePrompt(
+        systemPromptLanguage,
+        structuredDocx,
+    );
+    if (docxModePrompt) {
+        systemContent += `\n\n${docxModePrompt}`;
+    }
 
     if (systemPromptExtra) {
         systemContent += `\n\n${systemPromptExtra.trim()}`;
@@ -835,7 +945,7 @@ export async function generateDocx(
     sections: unknown[],
     userId: string,
     db: ReturnType<typeof createServerSupabase>,
-    options?: { landscape?: boolean; projectId?: string | null },
+    options?: GenerateDocxOptions,
 ): Promise<GenerateDocxResult> {
     try {
         const normalizedSections: GeneratedSection[] = Array.isArray(sections)
@@ -844,7 +954,14 @@ export async function generateDocx(
         const buf = await renderGeneratedDocxWithSafeDocx(
             title,
             normalizedSections,
-            { landscape: options?.landscape },
+            {
+                landscape: options?.landscape,
+                signatureBlock: {
+                    enabled: options?.signatureRequired,
+                    language: options?.signatureLanguage,
+                    parties: options?.signatureParties,
+                },
+            },
         );
         const zip = await import("jszip");
         const packageZip = await zip.default.loadAsync(buf);
@@ -885,6 +1002,8 @@ export async function generateDocx(
             download_url: downloadUrl,
             storage_path: key,
             document_id: persisted.document_id,
+            version_id: persisted.version_id,
+            version_number: persisted.version_number,
         };
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -899,9 +1018,15 @@ async function persistGeneratedDocForProject(params: {
     filename: string;
     storagePath: string;
     sizeBytes: number;
-}): Promise<{ document_id: string | null } | { error: string }> {
+}): Promise<
+    | {
+          document_id: string;
+          version_id: string;
+          version_number: number;
+      }
+    | { error: string }
+> {
     const { db, projectId, userId, filename, storagePath, sizeBytes } = params;
-    if (!projectId) return { document_id: null };
 
     const { data: insertedDoc, error: insertDocErr } = await db
         .from("documents")
@@ -954,7 +1079,11 @@ async function persistGeneratedDocForProject(params: {
         };
     }
 
-    return { document_id: insertedDoc.id };
+    return {
+        document_id: insertedDoc.id,
+        version_id: insertedVersion.id,
+        version_number: 1,
+    };
 }
 
 export async function loadCurrentVersionBytes(
@@ -999,6 +1128,11 @@ export async function runEditDocument(params: {
           download_url: string;
           annotations: EditAnnotation[];
           errors: { index: number; reason: string }[];
+          structural_edit?: {
+              type: "structural_edit";
+              label: string;
+              reason?: string;
+          };
       }
     | { ok: false; error: string }
 > {
@@ -1014,13 +1148,20 @@ export async function runEditDocument(params: {
     const current = await loadCurrentVersionBytes(documentId, db);
     if (!current) return { ok: false, error: "Could not load document bytes." };
 
+    console.info("[edit_document] run", {
+        documentId,
+        requested: edits.length,
+        operations: edits.map((edit) => edit.operation ?? "replace"),
+    });
+
     const {
         bytes: editedBytes,
         changes,
         errors,
+        structuralChange,
     } = await applyTrackedEdits(current.bytes, edits, { author: "Michelle" });
 
-    if (changes.length === 0) {
+    if (changes.length === 0 && !structuralChange) {
         return {
             ok: false,
             error:
@@ -1107,7 +1248,9 @@ export async function runEditDocument(params: {
         versionRowId = versionRow.id as string;
     }
 
-    // Insert one row per change
+    // Insert one row per tracked change. Structural edits produce a clean
+    // document version directly, so they intentionally have no pending
+    // Accept/Reject rows in document_edits.
     const editRows = changes.map((c) => ({
         document_id: documentId,
         version_id: versionRowId,
@@ -1120,15 +1263,26 @@ export async function runEditDocument(params: {
         context_after: c.contextAfter ?? "",
         status: "pending" as const,
     }));
-    const { data: insertedEdits, error: editsErr } = await db
-        .from("document_edits")
-        .insert(editRows)
-        .select(
-            "id, change_id, del_w_id, ins_w_id, deleted_text, inserted_text, context_before, context_after",
-        );
+    let insertedEdits: {
+        id: string;
+        change_id: string;
+        deleted_text: string;
+        inserted_text: string;
+        context_before: string | null;
+        context_after: string | null;
+    }[] = [];
+    if (editRows.length > 0) {
+        const { data, error: editsErr } = await db
+            .from("document_edits")
+            .insert(editRows)
+            .select(
+                "id, change_id, del_w_id, ins_w_id, deleted_text, inserted_text, context_before, context_after",
+            );
 
-    if (editsErr || !insertedEdits) {
-        return { ok: false, error: "Failed to record edits." };
+        if (editsErr || !data) {
+            return { ok: false, error: "Failed to record edits." };
+        }
+        insertedEdits = data;
     }
 
     await db
@@ -1177,6 +1331,13 @@ export async function runEditDocument(params: {
         download_url: permalink,
         annotations,
         errors,
+        structural_edit: structuralChange
+            ? {
+                  type: "structural_edit",
+                  label: structuralChange.label,
+                  reason: structuralChange.reason,
+              }
+            : undefined,
     };
 }
 
@@ -1517,6 +1678,11 @@ export type DocEditedResult = {
     version_number: number | null;
     download_url: string;
     annotations: EditAnnotation[];
+    structural_edit?: {
+        type: "structural_edit";
+        label: string;
+        reason?: string;
+    };
 };
 
 export type TurnEditState = Map<
@@ -1556,6 +1722,7 @@ export async function runToolCalls(
     docIndex?: DocIndex,
     turnEditState?: TurnEditState,
     projectId?: string | null,
+    structuredDocx = true,
 ): Promise<{
     toolResults: unknown[];
     docsRead: { filename: string; document_id?: string }[];
@@ -1840,6 +2007,8 @@ export async function runToolCalls(
                     operation:
                         e.operation === "insert_after"
                             ? "insert_after"
+                            : e.operation === "replace_signature_block"
+                              ? "replace_signature_block"
                             : "replace",
                     find: String(e.find ?? ""),
                     replace: String(e.replace ?? ""),
@@ -1850,8 +2019,25 @@ export async function runToolCalls(
                     context_before: String(e.context_before ?? ""),
                     context_after: String(e.context_after ?? ""),
                     reason: e.reason ? String(e.reason) : undefined,
+                    signature_language:
+                        e.signature_language === "en" ? "en" : "fr",
+                    signature_parties: Array.isArray(e.signature_parties)
+                        ? (e.signature_parties as unknown[])
+                              .map((party) => String(party ?? "").trim())
+                              .filter(Boolean)
+                        : undefined,
+                    signature_fields: Array.isArray(e.signature_fields)
+                        ? (e.signature_fields as unknown[])
+                              .map((field) => String(field ?? "").trim())
+                              .filter(Boolean)
+                        : undefined,
                 }));
-                const reuseVersion = turnEditState?.get(indexed.document_id);
+                const hasStructuralEdit = edits.some(
+                    (edit) => edit.operation === "replace_signature_block",
+                );
+                const reuseVersion = hasStructuralEdit
+                    ? undefined
+                    : turnEditState?.get(indexed.document_id);
                 const result = await runEditDocument({
                     documentId: indexed.document_id,
                     userId,
@@ -1890,6 +2076,7 @@ export async function runToolCalls(
                         version_number: result.version_number,
                         download_url: result.download_url,
                         annotations: result.annotations,
+                        structural_edit: result.structural_edit,
                     };
                     docsEdited.push(payload);
                     write(
@@ -1908,6 +2095,7 @@ export async function runToolCalls(
                             version_id: result.version_id,
                             version_number: result.version_number,
                             applied: result.annotations.length,
+                            structural_edit: result.structural_edit,
                             errors: result.errors,
                         }),
                     });
@@ -2237,8 +2425,19 @@ export async function runToolCalls(
         } else if (tc.function.name === "generate_docx") {
             const title = args.title as string;
             const landscape = !!args.landscape;
+            const signatureRequired =
+                structuredDocx &&
+                (args.signature_required === true ||
+                    (args.signature_required !== false &&
+                        documentKindUsuallyNeedsSignature(args.document_kind)));
+            const signatureLanguage = normalizeSignatureLanguage(
+                args.signature_language,
+            );
+            const signatureParties = normalizeSignatureParties(
+                args.signature_parties,
+            );
             console.log(
-                `[generate_docx] title="${title}" landscape=${landscape} args.landscape=${args.landscape}`,
+                `[generate_docx] title="${title}" landscape=${landscape} structured_docx=${structuredDocx} signature=${signatureRequired} signature_language=${signatureLanguage} args.landscape=${args.landscape}`,
             );
             const previewFilename = `${
                 title
@@ -2254,7 +2453,13 @@ export async function runToolCalls(
                 args.sections as unknown[],
                 userId,
                 db,
-                { landscape, projectId: projectId ?? null },
+                {
+                    landscape,
+                    projectId: projectId ?? null,
+                    signatureRequired,
+                    signatureLanguage,
+                    signatureParties,
+                },
             );
             let newDocLabel: string | null = null;
             if ("filename" in result && "download_url" in result) {
@@ -2426,6 +2631,11 @@ type AssistantEvent =
           version_number: number | null;
           download_url: string;
           annotations: EditAnnotation[];
+          structural_edit?: {
+              type: "structural_edit";
+              label: string;
+              reason?: string;
+          };
       }
     | { type: "content"; text: string };
 
@@ -2442,6 +2652,7 @@ export async function runLLMStream(params: {
     buildCitations?: (fullText: string) => unknown[];
     model?: string;
     apiKeys?: import("./llm").UserApiKeys;
+    structuredDocx?: boolean;
     /**
      * If set, generate_docx will attach created docs to this project so
      * they appear in the project sidebar. Leave null for general chats —
@@ -2462,6 +2673,7 @@ export async function runLLMStream(params: {
         buildCitations,
         model,
         apiKeys,
+        structuredDocx = true,
         projectId,
     } = params;
     const activeTools = extraTools?.length
@@ -2625,6 +2837,7 @@ export async function runLLMStream(params: {
                 docIndex,
                 turnEditState,
                 projectId,
+                structuredDocx,
             );
             for (const r of docsRead) {
                 events.push({

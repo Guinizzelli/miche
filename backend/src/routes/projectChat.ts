@@ -45,6 +45,7 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
         displayed_doc,
         attached_documents,
         system_prompt_language,
+        structured_docx,
     } = req.body as {
             messages: ChatMessage[];
             chat_id?: string;
@@ -52,9 +53,11 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             displayed_doc?: { filename: string; document_id: string };
             attached_documents?: { filename: string; document_id: string }[];
             system_prompt_language?: unknown;
+            structured_docx?: unknown;
         };
     const systemPromptLanguage =
         normalizeSystemPromptLanguage(system_prompt_language);
+    const structuredDocx = structured_docx !== false;
 
     const db = createServerSupabase();
 
@@ -165,6 +168,8 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
         docAvailability,
         systemPromptExtra,
         systemPromptLanguage,
+        undefined,
+        structuredDocx,
     );
 
     const workflowStore = await buildWorkflowStore(userId, userEmail, db);
@@ -193,6 +198,7 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             workflowStore,
             model,
             apiKeys,
+            structuredDocx,
             projectId,
         });
 

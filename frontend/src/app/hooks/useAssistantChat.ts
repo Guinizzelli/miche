@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { streamChat, streamProjectChat } from "@/app/lib/mikeApi";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { useI18n } from "@/app/i18n/I18nProvider";
+import { useAppearance } from "@/app/theme/AppearanceProvider";
 import { useGenerateChatTitle } from "./useGenerateChatTitle";
 import type {
     AssistantEvent,
@@ -39,6 +40,7 @@ export function useAssistantChat({
         setNewChatMessages,
     } = useChatHistoryContext();
     const { systemPromptLocale } = useI18n();
+    const { docxMode } = useAppearance();
     const { generate: generateTitle } = useGenerateChatTitle();
 
     const [messages, setMessages] = useState<MikeMessage[]>(initialMessages);
@@ -367,6 +369,7 @@ export function useAssistantChat({
                        attached_documents:
                            attachedDocs.length > 0 ? attachedDocs : undefined,
                        system_prompt_language: systemPromptLocale,
+                       structured_docx: docxMode === "structured",
                        signal: controller.signal,
                    })
                 : streamChat({
@@ -374,6 +377,7 @@ export function useAssistantChat({
                       chat_id: chatId,
                       model,
                       system_prompt_language: systemPromptLocale,
+                      structured_docx: docxMode === "structured",
                       signal: controller.signal,
                   }));
 
@@ -768,6 +772,15 @@ export function useAssistantChat({
                                     annotations: Array.isArray(data.annotations)
                                         ? (data.annotations as import("@/app/components/shared/types").MikeEditAnnotation[])
                                         : [],
+                                    structural_edit:
+                                        data.structural_edit &&
+                                        typeof data.structural_edit === "object"
+                                            ? (data.structural_edit as {
+                                                  type: "structural_edit";
+                                                  label: string;
+                                                  reason?: string;
+                                              })
+                                            : undefined,
                                     error:
                                         typeof data.error === "string"
                                             ? (data.error as string)

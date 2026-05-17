@@ -4,15 +4,36 @@ Michelle is a work-in-progress fork/customization of the open-source Mike legal 
 
 It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped Typst notes for polished PDF note generation.
 
-> Current status: active local development. This README is intended as a future GitHub handoff document when the project is pushed.
+> Current status: active local development. The repo now includes Windows helper launchers for local work.
 
 ## Repository Structure
 
 - `frontend/` — Next.js application.
 - `backend/` — Express API, Supabase access, model-provider calls, document processing, and workflow execution.
 - `backend/schema.sql` — Supabase schema for fresh databases.
+- `launcher.bat` / `launcher.ps1` - single-window Windows launcher for backend/frontend start, stop, status, and logs.
+- `start-dev.bat` - quick Windows launcher that opens backend and frontend in two separate terminals.
 
 ## Main Features
+
+### Local Dev Launcher
+
+- Single-window Windows launcher via `launcher.bat`.
+- Start/stop backend and frontend independently.
+- Start backend and frontend together.
+- Restart the full app, or restart only the backend/frontend from the compact main menu.
+- Start the full local stack in one action: Docker engine, MinIO, backend, and frontend.
+- `Stop tout` stops tracked services and also force-stops leftover processes
+  still listening on Michelle's local app ports (`3000` and `3001`).
+- Display current service status and local URLs.
+- Refresh service status automatically after start/stop actions.
+- Show recent stdout/stderr logs for each service.
+- Secondary actions are grouped into `Logs` and `Docker / MinIO` submenus so the main menu stays readable.
+- Check Docker status and try to start Docker in the background for local dependencies.
+- Start/stop the local MinIO container used as S3-compatible object storage
+  (`9000` API, `9001` console).
+- Runtime PID files are stored in `.launcher/`.
+- Service logs are stored in timestamped files under `logs/`.
 
 ### Legal Assistant
 
@@ -70,6 +91,9 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 - Workflow runs with history and details.
 - Full-result view for long outputs.
 - Shared model picker with provider-key availability, cost, and benchmark hints.
+- Flow/canvas prompt blocks can choose their own model; run execution uses the
+  model stored on each prompt block instead of asking for one global model at
+  launch time.
 
 ### Canvas / Flow Editor
 
@@ -97,6 +121,12 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 - Compact run-history area with full-history access.
 - Safer route execution so condition/switch branches do not accidentally fall through.
 - Final workflow output is streamed explicitly for reliable full-result display.
+- Prompt blocks support per-block model selection in the inspector.
+- Prompt cards show a small model tag when a dedicated model is configured.
+- Canvas import supports a GPT-friendly JSON Blueprint format that compiles to
+  internal `flow_config`.
+- Blueprint prompts can write named variables and later prompts can assemble
+  those variables into a final response variable.
 
 ### Automatisation
 
@@ -192,6 +222,9 @@ Known V1 limitations:
 - Added light/dark mode.
 - Added theme accent colors.
 - Added contrast and emphasis preferences.
+- Added a DOCX generation mode preference:
+  - `Structured` enables deterministic backend improvements such as backend-owned contract signature blocks;
+  - `AI freeform` lets the model draft the whole DOCX content itself without activating those hard-coded improvements.
 - Reworked dark mode from near-black to a softer graphite/dark-gray theme.
 - Improved dark-mode compatibility across:
   - sidebar;
@@ -250,6 +283,39 @@ Known V1 limitations:
 - Preserved accept/reject UI for proposed DOCX edits.
 - Improved generated DOCX download cards and authenticated downloads.
 - Added more robust DOCX automation rendering for Word-split placeholders.
+- Refactored generated DOCX rendering into `backend/src/lib/docxGeneration.ts`.
+- Restored generated document persistence metadata so generated DOCX cards keep `document_id`, `version_id`, and `version_number`.
+- Added a per-device DOCX generation mode sent with assistant chat requests:
+  - structured mode sends `structured_docx=true` and allows backend-owned improvements;
+  - AI freeform mode sends `structured_docx=false` and disables the hard-coded signature block path for that turn.
+- Updated contract signature generation guidance:
+  - signatures should be rendered as a table with one cell/column per party;
+  - French labels: `Partie`, `Nom du représentant`, `Qualité du représentant`, `Date`;
+  - English labels: `Party`, `Representative name`, `Representative capacity`, `Date`;
+  - underscore signature lines such as `____` should not be generated unless explicitly requested.
+- Added backend-owned contract signature blocks in structured DOCX mode:
+  - the model declares `signature_required`, `signature_language`, and `signature_parties`;
+  - the renderer appends the final signature table itself;
+  - the same path is ignored when the user selects AI freeform DOCX mode.
+- Fixed inherited numbering for signature sections so a final signature block does not become a numbered clause such as `14.2`.
+- Added a reliable structural edit operation for final signature blocks:
+  - `edit_document` now accepts `operation: "replace_signature_block"`;
+  - the operation replaces the detected final signature block with a backend-owned table;
+  - it supports French and English labels and up to 6 signing parties;
+  - it accepts `signature_fields` so requests such as adding `Titulaire du droit : X` keep the same compact signature table instead of rewriting it as many table rows;
+  - it writes a clean new DOCX version rather than fake line-by-line Word redlines.
+- Structural DOCX edits do not render Accept/Reject cards or a separate green confirmation card, because they are not Word tracked changes. The UI keeps the normal edited-document download/open card.
+- Added structured edit diagnostics in backend logs: operation, engine path, requested/applied counts, errors, fallback reason, and signature-block detection details.
+- Kept the public `generate_docx` interface mono-call for now, but the DOCX helpers are moving toward reusable generated sections so a future multi-prompt contract pipeline can split metadata, plan, clauses, signature, and QA.
+
+### DOCX Findings From Local QA
+
+- Safe DOCX improves DOCX robustness and tracked-change stability, but it does not decide the legal edit strategy by itself.
+- A generated contract can still be legally or structurally weak if the LLM chooses the wrong drafting/editing strategy.
+- Structured DOCX mode reduces repeated layout mistakes for generated contract signatures, but the freeform mode intentionally gives control back to the model.
+- Signature-block edits now use the hybrid reliable path: direct backend-owned block replacement with a clean new document version, not Word redlines.
+- Normal fine edits still use Safe DOCX tracked changes, so Accept/Reject remains available where it makes sense.
+- Mike OSS-style full-block regeneration is still useful as a comparison baseline, but Michelle now preserves the same document/version flow for this repeated legal structure.
 
 ### Flow / Canvas V2
 
@@ -265,6 +331,23 @@ Known V1 limitations:
 - Updated the run preview logic so it follows condition and switch routes.
 - Added explicit final-output streaming for workflow runs.
 - Added protection against accidental sibling-branch links.
+- Added prompt-level model configuration:
+  - prompt blocks store `config.model`;
+  - new prompt blocks default to `gpt-5.5`;
+  - short/cheap tasks can use `gpt-5.4-mini`;
+  - backend execution resolves the model per prompt block;
+  - missing provider keys block the run with the offending block/model/provider.
+- Removed the flow-run global model selector; the run wizard now executes with
+  the models already configured inside prompt blocks.
+- Added JSON Blueprint import from the Canvas page:
+  - `docs/canvas-blueprint-json-guide.md` documents the GPT-facing format;
+  - `docs/canvas-blueprint-test.json` provides a modular analysis example;
+  - the importer creates `type: "flow"` workflows and redirects to the canvas.
+- Added modular variable assembly support in blueprint examples:
+  - specialized prompts produce variables such as `resume_contrat`,
+    `clauses_cles`, `risques_contrat`, and `questions_prioritaires`;
+  - a final prompt assembles those variables into `analyse_finale`;
+  - the response block displays the final assembled variable.
 - Added canvas actions:
   - add linear step;
   - add condition branch;
@@ -325,7 +408,9 @@ Known V1 limitations:
 - Fixed cases where results disappeared too quickly or failed to render visibly.
 - Fixed branch/switch execution so branch-local response blocks stop cleanly instead of falling through into unrelated siblings.
 - Added explicit `final_output` streaming from the backend runner to keep the full-result modal aligned with the actual final variable.
-- Improved model selection for workflow runs.
+- Fixed the full-result modal so it only opens a static snapshot of the final
+  `final_output`, not intermediate prompt outputs from multi-prompt canvas runs.
+- Replaced workflow-run model selection with prompt-block model selection.
 - Improved handling of empty model responses and document-heavy prompts.
 
 ### Automatisation V1
@@ -406,6 +491,10 @@ Known V1 limitations:
   - generated DOCX starts from the existing generator and is normalized by Safe DOCX rather than authored natively by Safe DOCX;
   - multi-paragraph Safe DOCX insertions reuse comma-separated IDs as a compatibility bridge, not a final data model;
   - no complete semantic locator for commands like "delete clause (a)" across all numbering/list variants yet;
+  - `replace_signature_block` exists for final contract signatures, but there is no generic `replace_block` / `replace_range` operation yet for every repeated legal section;
+  - structural DOCX edits currently write a clean replacement version and are therefore not visible as Word markup; only normal tracked edits appear in Accept/Reject review cards;
+  - generated contract signature tables are backend-owned only when structured DOCX mode is enabled; AI freeform mode remains model-authored by design;
+  - generation is still a mono-prompt draft plus deterministic helpers, not yet the future multi-prompt contract pipeline;
   - some Word edge cases may still require manual QA.
 - Automation template rendering is V1:
   - no loops/arrays yet;
@@ -423,7 +512,8 @@ Known V1 limitations:
   - existing databases must run `backend/project_notes.sql` before the `Notes` tab can load or generate notes.
 - Canvas / flow runtime is still single-path:
   - no parallel fan-out/fan-in execution yet;
-  - no built-in meta-analysis block that aggregates multiple branch outputs yet;
+  - no built-in parallel meta-analysis/fan-in block yet, though sequential
+    prompt-variable assembly is supported through normal prompt blocks;
   - switch cases route to one branch, not several branches at once.
 - Canvas annotations are useful but still lightweight:
   - no resize handles;
@@ -447,6 +537,9 @@ Known V1 limitations:
    - Better legal clause insertion.
    - Basic renumbering.
    - Style-safe generated text.
+   - Add guarded block-level edit operations for signatures and other repeated legal structures.
+   - Extend backend-owned components beyond the current structured-mode signature block.
+   - Add richer edit diagnostics/logging for failed matches and fallback attempts.
 
 2. **Project memory**
    - Parties, definitions, negotiation preferences, clause preferences.
@@ -527,6 +620,33 @@ run:
 ```bash
 backend/add_minimax_deepseek_api_keys.sql
 ```
+
+On Windows, the recommended local launcher is:
+
+```bat
+.\launcher.bat
+```
+
+It keeps one menu window open with start/stop/status/log controls for the
+backend and frontend. It can also check Docker status and try to start the
+Docker engine without opening the Docker Desktop UI; if the service alone is
+not enough on the local machine, it falls back to starting Docker Desktop
+minimized. It can also start/stop a local `minio` container on ports `9000`
+and `9001`. Use `Lancer tout (Docker + MinIO + app)` when you want the whole
+local stack ready in one go.
+
+If you prefer two separate terminal windows, use:
+
+```bat
+.\start-dev.bat
+```
+
+The launcher stores runtime PID files in `.launcher/` and writes timestamped
+service logs under `logs/`, for example `logs/backend.20260517-024210.out.log`.
+If port `3001` or `3000` is already in use by a server the launcher did not
+start, the menu reports that instead of launching a duplicate service.
+
+Or start them manually.
 
 Start the backend:
 

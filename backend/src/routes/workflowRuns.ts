@@ -4,8 +4,10 @@ import { createServerSupabase } from "../lib/supabase";
 import { checkProjectAccess } from "../lib/access";
 import {
   DEFAULT_MAIN_MODEL,
+  providerForModel,
   resolveModel,
   streamChatWithTools,
+  type UserApiKeys,
 } from "../lib/llm";
 import {
   extractPdfText,
@@ -29,6 +31,7 @@ const FLOW_SYSTEM_PROMPT =
   "Answer the user's instructions directly using only the provided document text and the user's inputs. " +
   "Do not call any tools or functions. Respond with plain text/markdown only. " +
   "If the document text is missing or empty, say so and ask for a readable PDF/DOCX.";
+const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
 
 type FlowConfigV1 = {
   version: 1;
@@ -78,6 +81,7 @@ type FlowStepV1 =
       config?: {
         prompt_md?: string;
         output_var?: string;
+        model?: string;
       };
     }
   | {
@@ -138,6 +142,24 @@ function nextStepIdLinear(steps: FlowStepV1[], currentId: string): string | null
   const index = steps.findIndex((s) => s.id === currentId);
   if (index < 0) return null;
   return steps.slice(index + 1).find((s) => s.type !== "note")?.id ?? null;
+}
+
+function apiKeyForModel(model: string, apiKeys: UserApiKeys): string | null {
+  const provider = providerForModel(model);
+  if (provider === "claude") return apiKeys.claude?.trim() || null;
+  if (provider === "gemini") return apiKeys.gemini?.trim() || null;
+  if (provider === "openai") return apiKeys.openai?.trim() || null;
+  if (provider === "minimax") return apiKeys.minimax?.trim() || null;
+  return apiKeys.deepseek?.trim() || null;
+}
+
+function providerLabelForModel(model: string): string {
+  const provider = providerForModel(model);
+  if (provider === "claude") return "Anthropic (Claude)";
+  if (provider === "gemini") return "Google (Gemini)";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "minimax") return "MiniMax";
+  return "DeepSeek";
 }
 
 async function loadWorkflowOr404(
@@ -326,8 +348,6 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
   const userEmail = res.locals.userEmail as string | undefined;
   const { runId } = req.params;
   const { model } = req.body as { model?: string };
-  if (typeof model !== "string" || !model.trim())
-    return void res.status(400).json({ detail: "model is required" });
 
   const db = createServerSupabase();
   const run = await loadRunOr404(runId, userId, db);
@@ -341,7 +361,10 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
     return void res.status(400).json({ detail: "Workflow flow_config is missing or invalid" });
   }
 
-  const resolvedModel = resolveModel(model.trim(), DEFAULT_MAIN_MODEL);
+  const resolvedModel = resolveModel(
+    typeof model === "string" && model.trim() ? model.trim() : FLOW_DEFAULT_PROMPT_MODEL,
+    FLOW_DEFAULT_PROMPT_MODEL,
+  );
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
@@ -473,6 +496,20 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
     let cursorId: string | null = flowConfigRaw.steps[0]?.id ?? null;
     const apiKeys = await getUserApiKeys(userId, db);
 
+    for (const step of flowConfigRaw.steps) {
+      if (step.type !== "prompt") continue;
+      const rawModel = step.config?.model?.trim() || FLOW_DEFAULT_PROMPT_MODEL;
+      const stepModel = resolveModel(rawModel, "");
+      if (!stepModel) {
+        throw new Error(`Prompt block "${step.title ?? step.id}" uses an unsupported model: ${rawModel}.`);
+      }
+      if (!apiKeyForModel(stepModel, apiKeys)) {
+        throw new Error(
+          `Prompt block "${step.title ?? step.id}" uses ${stepModel}, but the ${providerLabelForModel(stepModel)} API key is not configured.`,
+        );
+      }
+    }
+
     for (let guard = 0; guard < maxSteps && cursorId; guard++) {
       const step = stepById.get(cursorId);
       if (!step) break;
@@ -485,6 +522,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         promptStepCount++;
         const promptMd = step.config?.prompt_md ?? "";
         const outputVar = normalizeVarName(step.config?.output_var) ?? "final";
+        const stepModel = resolveModel(step.config?.model, resolvedModel);
         lastOutputVar = outputVar;
 
         const compiled = substituteTemplate(promptMd, vars);
@@ -492,7 +530,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
 
         let fullText = "";
         const result = await streamChatWithTools({
-          model: resolvedModel,
+          model: stepModel,
           systemPrompt: FLOW_SYSTEM_PROMPT,
           messages: [{ role: "user", content: compiled }],
           tools: [],
