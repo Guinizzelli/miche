@@ -9,20 +9,20 @@ import {
     useState,
 } from "react";
 
-export type ThemeAccent = "blue" | "emerald" | "violet" | "rose" | "amber" | "tricolor";
 export type ThemeMode = "light" | "dark";
 export type ContrastMode = "normal" | "high";
 export type EmphasisMode = "subtle" | "strong";
+export type DocxGenerationMode = "structured" | "ai";
 
 interface AppearanceContextValue {
     theme: ThemeMode;
-    accent: ThemeAccent;
     contrast: ContrastMode;
     emphasis: EmphasisMode;
+    docxMode: DocxGenerationMode;
     setTheme: (theme: ThemeMode) => void;
-    setAccent: (accent: ThemeAccent) => void;
     setContrast: (contrast: ContrastMode) => void;
     setEmphasis: (emphasis: EmphasisMode) => void;
+    setDocxMode: (mode: DocxGenerationMode) => void;
 }
 
 const STORAGE_KEY = "mike_appearance";
@@ -33,30 +33,30 @@ function readInitialAppearance() {
     if (typeof window === "undefined") {
         return {
             theme: "light" as ThemeMode,
-            accent: "blue" as ThemeAccent,
             contrast: "normal" as ContrastMode,
             emphasis: "subtle" as EmphasisMode,
+            docxMode: "structured" as DocxGenerationMode,
         };
     }
     try {
         const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<{
             theme: ThemeMode;
-            accent: ThemeAccent;
             contrast: ContrastMode;
             emphasis: EmphasisMode;
+            docxMode: DocxGenerationMode;
         }>;
         return {
             theme: parsed.theme ?? "light",
-            accent: parsed.accent ?? "blue",
             contrast: parsed.contrast ?? "normal",
             emphasis: parsed.emphasis ?? "subtle",
+            docxMode: parsed.docxMode ?? "structured",
         };
     } catch {
         return {
             theme: "light" as ThemeMode,
-            accent: "blue" as ThemeAccent,
             contrast: "normal" as ContrastMode,
             emphasis: "subtle" as EmphasisMode,
+            docxMode: "structured" as DocxGenerationMode,
         };
     }
 }
@@ -64,39 +64,40 @@ function readInitialAppearance() {
 export function AppearanceProvider({ children }: { children: React.ReactNode }) {
     const initial = useMemo(() => readInitialAppearance(), []);
     const [theme, setTheme] = useState<ThemeMode>(initial.theme);
-    const [accent, setAccent] = useState<ThemeAccent>(initial.accent);
     const [contrast, setContrast] = useState<ContrastMode>(initial.contrast);
     const [emphasis, setEmphasis] = useState<EmphasisMode>(initial.emphasis);
+    const [docxMode, setDocxMode] = useState<DocxGenerationMode>(
+        initial.docxMode,
+    );
 
     useEffect(() => {
         const root = document.documentElement;
         root.dataset.theme = theme;
-        root.dataset.accent = accent;
         root.dataset.contrast = contrast;
         root.dataset.emphasis = emphasis;
         root.classList.toggle("dark", theme === "dark");
         try {
             window.localStorage.setItem(
                 STORAGE_KEY,
-                JSON.stringify({ theme, accent, contrast, emphasis }),
+                JSON.stringify({ theme, contrast, emphasis, docxMode }),
             );
         } catch {
             // ignore
         }
-    }, [theme, accent, contrast, emphasis]);
+    }, [theme, contrast, emphasis, docxMode]);
 
     const value = useMemo<AppearanceContextValue>(
         () => ({
             theme,
-            accent,
             contrast,
             emphasis,
+            docxMode,
             setTheme,
-            setAccent,
             setContrast,
             setEmphasis,
+            setDocxMode,
         }),
-        [theme, accent, contrast, emphasis],
+        [theme, contrast, emphasis, docxMode],
     );
 
     return (

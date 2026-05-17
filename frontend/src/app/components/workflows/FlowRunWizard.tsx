@@ -5,9 +5,9 @@ import { X } from "lucide-react";
 import type { FlowConfig, FlowStep, MikeProject } from "@/app/components/shared/types";
 import { FileDirectory } from "@/app/components/shared/FileDirectory";
 import { useDirectoryData } from "@/app/components/shared/useDirectoryData";
-import { ModelToggle, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
 import { useI18n } from "@/app/i18n/I18nProvider";
 import { useUserProfile } from "@/contexts/UserProfileContext";
+import { getModelProvider, isModelAvailable, providerLabel } from "@/app/lib/modelAvailability";
 import {
     createWorkflowRun,
     updateWorkflowRunInputs,
@@ -16,6 +16,7 @@ import {
 } from "@/app/lib/mikeApi";
 
 type StepId = 1 | 2 | 3;
+const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
 
 function firstStep<T extends FlowStep["type"]>(
     flow: FlowConfig,
@@ -155,11 +156,11 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
     const [noDocMode, setNoDocMode] = useState(false);
     const [choice, setChoice] = useState<string>("");
-    const [model, setModel] = useState<string>(DEFAULT_MODEL_ID);
     const [running, setRunning] = useState(false);
     const [error, setError] = useState("");
     const [output, setOutput] = useState("");
     const [showFullResult, setShowFullResult] = useState(false);
+    const [fullResultSnapshot, setFullResultSnapshot] = useState("");
 
     const abortRef = useRef<AbortController | null>(null);
 
@@ -170,11 +171,11 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setSelectedDocIds(new Set());
         setNoDocMode(false);
         setChoice("");
-        setModel(DEFAULT_MODEL_ID);
         setRunning(false);
         setError("");
         setOutput("");
         setShowFullResult(false);
+        setFullResultSnapshot("");
         abortRef.current?.abort();
         abortRef.current = null;
     }, [open]);
@@ -192,7 +193,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
     const canNext1 = !requiresDocuments || noDocMode || (!!selectedProjectId && selectedDocIds.size > 0);
     const canNext2 = !selectionVar || !!choice;
-    const canRun = canNext1 && canNext2 && !!model && !running;
+    const canRun = canNext1 && canNext2 && !running;
 
     function close() {
         abortRef.current?.abort();
@@ -203,8 +204,24 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     async function run() {
         if (!noDocMode && requiresDocuments && (!project || selectedDocIds.size === 0)) return;
         setError("");
+
+        if (profile?.apiKeys) {
+            const unavailable = flow.steps
+                .filter((s): s is Extract<FlowStep, { type: "prompt" }> => s.type === "prompt")
+                .map((s) => ({ step: s, model: s.config?.model?.trim() || FLOW_DEFAULT_PROMPT_MODEL }))
+                .find(({ model }) => !isModelAvailable(model, profile.apiKeys));
+            if (unavailable?.model) {
+                const provider = getModelProvider(unavailable.model);
+                setError(
+                    `Le bloc "${unavailable.step.title ?? unavailable.step.id}" utilise ${unavailable.model}, mais la cle ${provider ? providerLabel(provider) : "provider"} n'est pas configuree.`,
+                );
+                return;
+            }
+        }
+
         setRunning(true);
         setOutput("");
+        setFullResultSnapshot("");
         const controller = new AbortController();
         abortRef.current = controller;
 
@@ -229,7 +246,6 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
             // 3) Execute run (streaming)
             const resp = await streamWorkflowRunExecute({
                 runId: runRow.id,
-                model,
                 signal: controller.signal,
             });
             if (!resp.ok) {
@@ -261,11 +277,6 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         continue;
                     }
                     const obj = data as { type?: string; text?: string; message?: string };
-                    if (obj.type === "content" && typeof obj.text === "string") {
-                        // Some streams may emit empty content blocks (or deltas). Never
-                        // clear a previously shown result on an empty payload.
-                        if (obj.text.length > 0) setOutput(obj.text);
-                    }
                     if (obj.type === "final_output" && typeof obj.text === "string") {
                         setOutput(obj.text);
                     }
@@ -425,15 +436,10 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         {step === 3 && (
                             <div className="mt-4 space-y-3">
                                 <p className="text-xs text-gray-500">
-                                    Choisis un modèle et lance l’analyse.
+                                    Lance l'analyse avec les modèles configurés dans les blocs prompt.
                                 </p>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-xs text-gray-500">Model</span>
-                                    <ModelToggle
-                                        value={model}
-                                        onChange={setModel}
-                                        apiKeys={profile?.apiKeys}
-                                    />
+                                <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-500">
+                                    Les prompts sans modèle dédié utilisent GPT-5.5 par défaut.
                                 </div>
                                 <button
                                     type="button"
@@ -458,8 +464,11 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                             <p className="text-sm font-medium text-gray-700">Résultat</p>
                             <button
                                 type="button"
-                                onClick={() => setShowFullResult(true)}
-                                disabled={!output}
+                                onClick={() => {
+                                    setFullResultSnapshot(output);
+                                    setShowFullResult(true);
+                                }}
+                                disabled={!output || running}
                                 className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
                             >
                                 Result complet
@@ -470,6 +479,10 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap text-sm text-gray-800 font-sans">
                                     {output}
                                 </pre>
+                            ) : running ? (
+                                <p className="text-sm text-gray-400">
+                                    Analyse en cours. Le resultat final apparaitra ici a la fin du run.
+                                </p>
                             ) : (
                                 <p className="text-sm text-gray-400">
                                     Run the workflow to see output here.
@@ -511,7 +524,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         </div>
                         <div className="max-h-[72vh] overflow-auto p-5">
                             <pre className="whitespace-pre-wrap text-sm text-gray-800 font-sans">
-                                {output || "No output."}
+                                {fullResultSnapshot || "No output."}
                             </pre>
                         </div>
                     </div>

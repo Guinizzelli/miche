@@ -137,6 +137,11 @@ export type AssistantEvent =
         version_number?: number | null;
         download_url: string;
         annotations: MikeEditAnnotation[];
+        structural_edit?: {
+            type: "structural_edit";
+            label: string;
+            reason?: string;
+        };
         error?: string;
         isStreaming?: boolean;
     }
@@ -333,7 +338,7 @@ export type FlowStep =
         type: "prompt";
         title?: string;
         next_step_id?: string;
-        config?: { prompt_md?: string; output_var?: string } & FlowStepVisualConfig;
+        config?: { prompt_md?: string; output_var?: string; model?: string } & FlowStepVisualConfig;
     }
   | { id: string; type: "response"; title?: string; next_step_id?: string; config?: { source_var?: string } & FlowStepVisualConfig }
   | {

@@ -8,6 +8,19 @@ export type GeneratedSection = {
   table?: { headers: string[]; rows: string[][] };
 };
 
+export type SignatureLanguage = "fr" | "en";
+
+export type SignatureBlockOptions = {
+  enabled?: boolean;
+  language?: SignatureLanguage;
+  parties?: string[];
+};
+
+type RenderGeneratedDocxOptions = {
+  landscape?: boolean;
+  signatureBlock?: SignatureBlockOptions;
+};
+
 type DocxGenerationEngine = "legacy_docx_safe_normalized" | "safe_native_preview";
 
 function resolveDocxGenerationEngine(): DocxGenerationEngine {
@@ -154,6 +167,89 @@ function looksLikeSignatureBlock(value: string): boolean {
   return lines.filter(isSignatureLine).length >= 2;
 }
 
+function looksLikeSignatureTable(table: unknown): boolean {
+  const normalized = normalizeTable(table);
+  if (!normalized) return false;
+  const haystack = [
+    ...normalized.headers,
+    ...normalized.rows.flat(),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return (
+    /\b(partie|party|signature|signataire)\b/.test(haystack) &&
+    /\b(repr[ée]sentant|representative|date)\b/.test(haystack)
+  );
+}
+
+function looksLikeSignatureSection(section: GeneratedSection): boolean {
+  const heading = normalizeHeadingText(section.heading ?? "");
+  const content = normalizeHeadingText(section.content ?? "");
+  return (
+    heading.includes("signature") ||
+    content.includes("fait en deux exemplaires") ||
+    content.includes("signature des parties") ||
+    looksLikeSignatureBlock(section.content ?? "") ||
+    looksLikeSignatureTable(section.table)
+  );
+}
+
+function normalizeSignatureParty(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, 120);
+}
+
+function buildSignatureSection(options?: SignatureBlockOptions): GeneratedSection | null {
+  if (!options?.enabled) return null;
+  const language: SignatureLanguage = options.language === "en" ? "en" : "fr";
+  const defaultParties =
+    language === "en" ? ["[Party A]", "[Party B]"] : ["[Partie A]", "[Partie B]"];
+  const rawParties = Array.isArray(options.parties) && options.parties.length > 0
+    ? options.parties
+    : defaultParties;
+  const parties = rawParties
+    .slice(0, 6)
+    .map((party, index) => normalizeSignatureParty(party, defaultParties[index] ?? `[Partie ${index + 1}]`));
+
+  const labels =
+    language === "en"
+      ? ["Representative name", "Representative capacity", "Date"]
+      : ["Nom du représentant", "Qualité du représentant", "Date"];
+  const copiesSentence =
+    language === "en"
+      ? `Made in ${parties.length} original copies.`
+      : `Fait en ${parties.length} exemplaires originaux.`;
+
+  return {
+    pageBreak: true,
+    content: copiesSentence,
+    table: {
+      headers: parties,
+      rows: [
+        parties.map((party) =>
+          labels
+            .map((label) => `${label} :`)
+            .join("\n\n"),
+        ),
+      ],
+    },
+  };
+}
+
+function prepareSectionsForRendering(
+  sections: GeneratedSection[],
+  options?: RenderGeneratedDocxOptions,
+): GeneratedSection[] {
+  const signatureSection = buildSignatureSection(options?.signatureBlock);
+  if (!signatureSection) return sections;
+  const withoutGeneratedSignatures = sections.filter(
+    (section) => !looksLikeSignatureSection(section),
+  );
+  return [...withoutGeneratedSignatures, signatureSection];
+}
+
 async function renderWithLegacyDocxBuilder(
   title: string,
   sections: GeneratedSection[],
@@ -213,10 +309,11 @@ async function renderWithLegacyDocxBuilder(
   let currentClauseLevel: number | null = null;
   for (const [sectionIndex, section] of sections.entries()) {
     if (section.pageBreak) children.push(new Paragraph({ children: [new PageBreak()] }));
+    const signatureSection = looksLikeSignatureSection(section);
 
     if (section.heading) {
       const stripped = stripManualNumbering(section.heading);
-      const isUnnumbered = isUnnumberedHeading(stripped.text, title, sectionIndex);
+      const isUnnumbered = signatureSection || isUnnumberedHeading(stripped.text, title, sectionIndex);
       const skipHeading = isTitleLikeFirstHeading(stripped.text, title, sectionIndex);
       const idx = Math.min(stripped.levelFromPrefix ?? (section.level ?? 1) - 1, 3);
       currentClauseLevel = isUnnumbered || skipHeading ? null : idx;
@@ -224,6 +321,8 @@ async function renderWithLegacyDocxBuilder(
       if (!skipHeading) {
         children.push(new Paragraph({ heading: headingLevels[idx], numbering: isUnnumbered ? undefined : legalNumbering(idx), spacing: { after: 160 }, children: [new TextRun({ text: headingText, color: "000000", font: FONT, size: SIZE, bold: true })] }));
       }
+    } else if (signatureSection || section.pageBreak || section.table) {
+      currentClauseLevel = null;
     }
 
     const normalizedTable = normalizeTable(section.table);
@@ -240,7 +339,7 @@ async function renderWithLegacyDocxBuilder(
 
     if (section.content) {
       let numberedBodyParagraphs = 0;
-      const contentIsSignatureBlock = section.heading && normalizeHeadingText(section.heading).includes("signature") ? true : looksLikeSignatureBlock(section.content);
+      const contentIsSignatureBlock = signatureSection || looksLikeSignatureBlock(section.content);
       for (const line of section.content.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
@@ -339,9 +438,10 @@ async function renderWithSafeNativePreview(
     if (section.pageBreak) {
       children.push(new Paragraph({ children: [new PageBreak()] }));
     }
+    const signatureSection = looksLikeSignatureSection(section);
     if (section.heading) {
       const strippedHeading = stripManualNumbering(section.heading);
-      const isUnnumbered = isUnnumberedHeading(strippedHeading.text, title, sectionIndex);
+      const isUnnumbered = signatureSection || isUnnumberedHeading(strippedHeading.text, title, sectionIndex);
       const skipHeading = isTitleLikeFirstHeading(strippedHeading.text, title, sectionIndex);
       const headingLevel = Math.max(
         0,
@@ -376,11 +476,12 @@ async function renderWithSafeNativePreview(
           }),
         );
       }
+    } else if (signatureSection || section.pageBreak || section.table) {
+      currentClauseLevel = null;
     }
     if (section.content) {
       const contentLooksLikeSignatureBlock =
-        (section.heading &&
-          normalizeHeadingText(section.heading).includes("signature")) ||
+        signatureSection ||
         looksLikeSignatureBlock(section.content);
       let numberedBodyParagraphs = 0;
       for (const line of section.content.split("\n")) {
@@ -526,9 +627,12 @@ async function renderWithSafeNativePreview(
 export async function renderGeneratedDocxWithSafeDocx(
   title: string,
   sections: GeneratedSection[],
-  options?: { landscape?: boolean },
+  options?: RenderGeneratedDocxOptions,
 ): Promise<Buffer> {
-  const safeSections = sanitizeSections(sections);
+  const safeSections = prepareSectionsForRendering(
+    sanitizeSections(sections),
+    options,
+  );
   const engine = resolveDocxGenerationEngine();
   logEngineSelection(engine);
   const packedBuf =

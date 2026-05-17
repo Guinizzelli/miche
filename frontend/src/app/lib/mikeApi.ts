@@ -564,6 +564,7 @@ export async function streamChat(payload: {
     project_id?: string;
     model?: string;
     system_prompt_language?: "en" | "fr";
+    structured_docx?: boolean;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { signal, ...body } = payload;
@@ -595,6 +596,7 @@ export async function streamProjectChat(payload: {
     displayed_doc?: { filename: string; document_id: string };
     attached_documents?: { filename: string; document_id: string }[];
     system_prompt_language?: "en" | "fr";
+    structured_docx?: boolean;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { projectId, signal, ...body } = payload;
@@ -995,7 +997,7 @@ export async function updateWorkflowRunInputs(runId: string, inputs: Record<stri
 
 export async function streamWorkflowRunExecute(payload: {
     runId: string;
-    model: string;
+    model?: string;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { runId, signal, ...body } = payload;

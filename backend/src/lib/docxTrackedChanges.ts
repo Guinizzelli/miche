@@ -55,13 +55,16 @@ function setZipEntry(
 // ---------------------------------------------------------------------------
 
 export interface EditInput {
-    operation?: "replace" | "insert_after";
-    find: string;
-    replace: string;
+    operation?: "replace" | "insert_after" | "replace_signature_block";
+    find?: string;
+    replace?: string;
     insert_text?: string;
-    context_before: string;
-    context_after: string;
+    context_before?: string;
+    context_after?: string;
     reason?: string;
+    signature_language?: "fr" | "en";
+    signature_parties?: string[];
+    signature_fields?: string[];
 }
 
 export interface AppliedChange {
@@ -84,6 +87,21 @@ export interface ApplyTrackedEditsResult {
     bytes: Buffer;
     changes: AppliedChange[];
     errors: EditError[];
+    structuralChange?: StructuralChange;
+}
+
+export interface StructuralChange {
+    type: "structural_edit";
+    label: string;
+    reason?: string;
+    details: {
+        operation: "replace_signature_block";
+        language: "fr" | "en";
+        parties: string[];
+        fields: string[];
+        blockType: "paragraphs" | "table" | "mixed";
+        removedElements: number;
+    };
 }
 
 type SafeDocxCore = {
@@ -832,6 +850,285 @@ function findBody(doc: XNode[]): XNode[] | null {
     return null;
 }
 
+function nodeTextContent(node: unknown): string {
+    if (isTextNode(node)) return String(node[TEXT_KEY] ?? "");
+    const name = elName(node);
+    if (!name) return "";
+    if (name === "w:br" || name === "w:tab") return " ";
+    return elChildren(node as XNode).map(nodeTextContent).join("");
+}
+
+function normalizedNodeText(node: unknown): string {
+    return normalizeWs(nodeTextContent(node)).norm.trim();
+}
+
+function signatureLanguage(edit: EditInput): "fr" | "en" {
+    return edit.signature_language === "en" ? "en" : "fr";
+}
+
+function cleanSignatureParties(edit: EditInput): string[] {
+    const language = signatureLanguage(edit);
+    const fallback =
+        language === "en" ? ["[Party A]", "[Party B]"] : ["[Partie A]", "[Partie B]"];
+    const parties = (edit.signature_parties ?? [])
+        .map((party) => String(party ?? "").trim())
+        .filter(Boolean)
+        .slice(0, 6);
+    return parties.length > 0 ? parties : fallback;
+}
+
+function cleanSignatureFields(edit: EditInput): string[] {
+    const language = signatureLanguage(edit);
+    const defaults =
+        language === "en"
+            ? ["Representative name:", "Representative capacity:", "Date:"]
+            : ["Nom du représentant :", "Qualité du représentant :", "Date :"];
+    const fields = (edit.signature_fields ?? [])
+        .map((field) => String(field ?? "").trim())
+        .filter(Boolean)
+        .map((field) => (field.includes(":") ? field : `${field} :`))
+        .slice(0, 12);
+    return fields.length > 0 ? fields : defaults;
+}
+
+function buildPlainParagraph(text: string, opts?: { bold?: boolean }): XNode {
+    const rPr = opts?.bold ? makeEl("w:rPr", [makeEl("w:b", [])]) : null;
+    return makeEl("w:p", [buildRun(rPr, text, "w:t")]);
+}
+
+function buildSignatureCellParagraph(text: string, opts?: { bold?: boolean }): XNode {
+    const rPr = opts?.bold ? makeEl("w:rPr", [makeEl("w:b", [])]) : null;
+    return makeEl("w:p", [buildRun(rPr, text, "w:t")]);
+}
+
+function buildSignatureCell(lines: string[], width: number, opts?: { header?: boolean }): XNode {
+    const tcPr = makeEl("w:tcPr", [
+        makeEl("w:tcW", [], { "w:w": String(width), "w:type": "dxa" }),
+    ]);
+    const paragraphs = lines.map((line) =>
+        buildSignatureCellParagraph(line, { bold: opts?.header }),
+    );
+    return makeEl("w:tc", [tcPr, ...paragraphs]);
+}
+
+function buildSignatureTable(parties: string[], fields: string[]): XNode {
+    const width = Math.max(1600, Math.floor(9000 / Math.max(1, parties.length)));
+    const borderAttrs = { "w:val": "single", "w:sz": "4", "w:space": "0", "w:color": "BFBFBF" };
+    const tblPr = makeEl("w:tblPr", [
+        makeEl("w:tblBorders", [
+            makeEl("w:top", [], borderAttrs),
+            makeEl("w:left", [], borderAttrs),
+            makeEl("w:bottom", [], borderAttrs),
+            makeEl("w:right", [], borderAttrs),
+            makeEl("w:insideH", [], borderAttrs),
+            makeEl("w:insideV", [], borderAttrs),
+        ]),
+    ]);
+    const tblGrid = makeEl(
+        "w:tblGrid",
+        parties.map(() => makeEl("w:gridCol", [], { "w:w": String(width) })),
+    );
+    const headerRow = makeEl(
+        "w:tr",
+        parties.map((party) => buildSignatureCell([party], width, { header: true })),
+    );
+    const bodyRow = makeEl(
+        "w:tr",
+        parties.map(() => buildSignatureCell(fields, width)),
+    );
+    return makeEl("w:tbl", [tblPr, tblGrid, headerRow, bodyRow]);
+}
+
+function buildSignatureReplacementNodes(parties: string[], fields: string[], language: "fr" | "en"): XNode[] {
+    const copies =
+        language === "en"
+            ? `Made in ${parties.length} original copies.`
+            : `Fait en ${parties.length} exemplaires originaux.`;
+    return [
+        buildSignatureTable(parties, fields),
+        buildPlainParagraph(copies),
+    ];
+}
+
+function isEmptyTopLevelNode(node: XNode): boolean {
+    const name = elName(node);
+    if (name === "w:sectPr") return true;
+    return normalizedNodeText(node).length === 0;
+}
+
+function signatureTextScore(text: string): number {
+    const lower = preNormalize(text).toLowerCase();
+    let score = 0;
+    if (/\b(pour|for)\s+\[?(partie|party)\s*[a-f]?\]?/.test(lower)) score += 3;
+    if (/\b(signature|signatures?)\b/.test(lower)) score += 3;
+    if (/\b(by|name|title|date)\s*:/.test(lower)) score += 1;
+    if (/\b(nom du représentant|qualité du représentant|representative name|representative capacity)\s*:/.test(lower)) score += 3;
+    if (/\b(partie|party)\s*:/.test(lower)) score += 1;
+    if (/fait en (deux|\d+) exemplaires originaux/.test(lower)) score += 3;
+    if (/made in \d+ original copies/.test(lower)) score += 3;
+    if (/acknowledged and agreed/.test(lower)) score += 2;
+    return score;
+}
+
+function topLevelSignatureScore(node: XNode): number {
+    const name = elName(node);
+    const text = normalizedNodeText(node);
+    if (!text) return 0;
+    const score = signatureTextScore(text);
+    if (name === "w:tbl" && score >= 2) return score + 4;
+    if (name === "w:p") return score;
+    return score >= 4 ? score : 0;
+}
+
+function locateSignatureBlock(bodyChildren: XNode[]):
+    | {
+          start: number;
+          endExclusive: number;
+          blockType: "paragraphs" | "table" | "mixed";
+          removedElements: number;
+      }
+    | { error: string } {
+    let contentEnd = bodyChildren.length;
+    while (contentEnd > 0 && elName(bodyChildren[contentEnd - 1]) === "w:sectPr") {
+        contentEnd--;
+    }
+    while (contentEnd > 0 && isEmptyTopLevelNode(bodyChildren[contentEnd - 1])) {
+        contentEnd--;
+    }
+
+    const windowStart = Math.max(0, contentEnd - 60);
+    let lastCandidate = -1;
+    for (let i = contentEnd - 1; i >= windowStart; i--) {
+        if (topLevelSignatureScore(bodyChildren[i]) > 0) {
+            lastCandidate = i;
+            break;
+        }
+    }
+    if (lastCandidate < 0) {
+        return { error: "Could not locate a signature block near the end of the document." };
+    }
+
+    let start = lastCandidate;
+    let groupScore = 0;
+    let strongHits = 0;
+    let sawTable = false;
+    for (let i = lastCandidate; i >= windowStart; i--) {
+        const node = bodyChildren[i];
+        const score = topLevelSignatureScore(node);
+        const empty = isEmptyTopLevelNode(node);
+        if (score > 0) {
+            start = i;
+            groupScore += score;
+            if (score >= 3) strongHits++;
+            if (elName(node) === "w:tbl") sawTable = true;
+            continue;
+        }
+        if (empty) {
+            start = i;
+            continue;
+        }
+        break;
+    }
+
+    while (start < contentEnd && isEmptyTopLevelNode(bodyChildren[start])) {
+        start++;
+    }
+
+    if (!sawTable && strongHits < 2 && groupScore < 5) {
+        return {
+            error:
+                "Signature hints were too weak or ambiguous. Re-read the document and ask for a targeted edit with clearer signature context.",
+        };
+    }
+
+    let endExclusive = contentEnd;
+    const removed = bodyChildren.slice(start, endExclusive);
+    const hasTable = removed.some((node) => elName(node) === "w:tbl");
+    const hasParagraph = removed.some((node) => elName(node) === "w:p");
+    const blockType = hasTable && hasParagraph ? "mixed" : hasTable ? "table" : "paragraphs";
+    return {
+        start,
+        endExclusive,
+        blockType,
+        removedElements: Math.max(0, endExclusive - start),
+    };
+}
+
+async function applySignatureBlockReplacement(
+    bytes: Buffer,
+    edit: EditInput,
+    editIndex: number,
+): Promise<ApplyTrackedEditsResult> {
+    const language = signatureLanguage(edit);
+    const parties = cleanSignatureParties(edit);
+    const fields = cleanSignatureFields(edit);
+    const zip = await JSZip.loadAsync(bytes);
+    const docXmlFile = getZipEntry(zip, "word/document.xml");
+    if (!docXmlFile) throw new Error("document.xml missing from docx");
+    const docXmlRaw = await docXmlFile.async("string");
+    const parser = createParser();
+    const tree = parser.parse(docXmlRaw) as XNode[];
+    const bodyChildren = findBody(tree);
+    if (!bodyChildren) throw new Error("w:body missing from document.xml");
+
+    const located = locateSignatureBlock(bodyChildren);
+    if ("error" in located) {
+        console.warn("[edit_document] replace_signature_block not applied", {
+            reason: located.error,
+        });
+        return {
+            bytes,
+            changes: [],
+            errors: [{ index: editIndex, reason: located.error }],
+        };
+    }
+
+    const replacement = buildSignatureReplacementNodes(parties, fields, language);
+    bodyChildren.splice(located.start, located.endExclusive - located.start, ...replacement);
+    const builder = createBuilder();
+    const rebuiltXml = builder.build(tree);
+    setZipEntry(zip, "word/document.xml", ensureXmlDeclaration(rebuiltXml));
+    const rawOutBuf = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+    });
+    let outBuf = rawOutBuf;
+    try {
+        outBuf = await normalizeDocxWithSafeDocx(rawOutBuf);
+    } catch (error) {
+        console.warn("[edit_document] replace_signature_block normalization skipped", {
+            error: error instanceof Error ? error.message : String(error),
+        });
+    }
+
+    console.info("[edit_document] replace_signature_block applied", {
+        blockType: located.blockType,
+        removedElements: located.removedElements,
+        parties: parties.length,
+        fields: fields.length,
+        language,
+    });
+
+    return {
+        bytes: outBuf,
+        changes: [],
+        errors: [],
+        structuralChange: {
+            type: "structural_edit",
+            label: language === "en" ? "Signature block replaced" : "Bloc signature remplacé",
+            reason: edit.reason,
+            details: {
+                operation: "replace_signature_block",
+                language,
+                parties,
+                fields,
+                blockType: located.blockType,
+                removedElements: located.removedElements,
+            },
+        },
+    };
+}
+
 function replaceBody(doc: XNode[], bodyChildren: XNode[]): void {
     for (const top of doc) {
         if (elName(top) !== "w:document") continue;
@@ -1453,6 +1750,40 @@ export async function applyTrackedEdits(
     edits: EditInput[],
     opts?: { author?: string },
 ): Promise<ApplyTrackedEditsResult> {
+    const structuralEdits = edits
+        .map((edit, index) => ({ edit, index }))
+        .filter(({ edit }) => edit.operation === "replace_signature_block");
+    console.info("[edit_document] apply edits", {
+        requested: edits.length,
+        operations: edits.map((edit) => edit.operation ?? "replace"),
+        engine:
+            structuralEdits.length > 0
+                ? "structural_docx"
+                : shouldTrySafeDocxTrackedEdits(edits)
+                  ? "safe_docx"
+                  : "legacy",
+    });
+    if (structuralEdits.length > 0) {
+        if (edits.length !== 1 || structuralEdits.length !== 1) {
+            return {
+                bytes,
+                changes: [],
+                errors: [
+                    {
+                        index: structuralEdits[0]?.index ?? 0,
+                        reason:
+                            "replace_signature_block must be sent as the only edit in the edit_document call.",
+                    },
+                ],
+            };
+        }
+        return applySignatureBlockReplacement(
+            bytes,
+            structuralEdits[0].edit,
+            structuralEdits[0].index,
+        );
+    }
+
     if (shouldTrySafeDocxTrackedEdits(edits)) {
         try {
             const safeResult = await applySafeDocxTrackedEdits(
@@ -1460,6 +1791,11 @@ export async function applyTrackedEdits(
                 edits,
                 opts,
             );
+            console.info("[edit_document] safe_docx result", {
+                requested: edits.length,
+                applied: safeResult.changes.length,
+                errors: safeResult.errors.length,
+            });
             if (safeResult.changes.length > 0) return safeResult;
         } catch (error) {
             console.warn("[safe-docx] tracked edit fallback to legacy engine", {
@@ -1776,6 +2112,11 @@ export async function applyTrackedEdits(
     const outBuf = await zip.generateAsync({
         type: "nodebuffer",
         compression: "DEFLATE",
+    });
+    console.info("[edit_document] legacy result", {
+        requested: edits.length,
+        applied: appliedChanges.length,
+        errors: errors.length,
     });
     return { bytes: outBuf, changes: appliedChanges, errors };
 }

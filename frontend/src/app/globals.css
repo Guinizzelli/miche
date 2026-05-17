@@ -97,56 +97,6 @@
     --sidebar-ring: oklch(0.708 0 0);
 }
 
-:root[data-accent="blue"] {
-    --color-azure: 0, 136, 255;
-}
-
-:root[data-accent="tricolor"] {
-    --color-azure: 0, 85, 164;
-    --color-accent-red: 239, 65, 53;
-}
-
-:root[data-accent="emerald"] {
-    --color-azure: 16, 185, 129;
-}
-
-:root[data-accent="violet"] {
-    --color-azure: 124, 58, 237;
-}
-
-:root[data-accent="rose"] {
-    --color-azure: 225, 29, 72;
-}
-
-:root[data-accent="amber"] {
-    --color-azure: 217, 119, 6;
-}
-
-.dark[data-accent="blue"] {
-    --color-azure: 96, 165, 250;
-}
-
-.dark[data-accent="tricolor"] {
-    --color-azure: 96, 165, 250;
-    --color-accent-red: 248, 113, 113;
-}
-
-.dark[data-accent="emerald"] {
-    --color-azure: 52, 211, 153;
-}
-
-.dark[data-accent="violet"] {
-    --color-azure: 167, 139, 250;
-}
-
-.dark[data-accent="rose"] {
-    --color-azure: 251, 113, 133;
-}
-
-.dark[data-accent="amber"] {
-    --color-azure: 251, 191, 36;
-}
-
 :root:not(.dark)[data-contrast="high"] {
     --foreground: oklch(0.08 0 0);
     --muted-foreground: oklch(0.36 0 0);
@@ -164,14 +114,10 @@
     color: #4b5563 !important;
 }
 
-:root[data-emphasis="strong"] button[aria-current="page"] {
-    box-shadow: inset 3px 0 0 rgb(var(--color-azure));
-}
-
 :root[data-emphasis="strong"] input:focus,
 :root[data-emphasis="strong"] select:focus {
-    border-color: rgb(var(--color-azure)) !important;
-    box-shadow: 0 0 0 2px rgba(var(--color-azure), 0.18);
+    border-color: var(--app-border-strong) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-border-strong) 55%, transparent);
 }
 
 .chat-input-textarea,

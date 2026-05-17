@@ -764,11 +764,13 @@ function WorkflowAppliedBlock({
 
 function DocEditedBlock({
     filename,
+    label,
     showConnector,
     isStreaming,
     hasError,
 }: {
     filename: string;
+    label?: string;
     showConnector?: boolean;
     isStreaming?: boolean;
     hasError?: boolean;
@@ -791,7 +793,7 @@ function DocEditedBlock({
                         ? "Editing"
                         : hasError
                           ? "Edit failed"
-                          : "Edited"}
+                          : label ?? "Edited"}
                 </span>{" "}
                 <span>{isStreaming ? `${filename}...` : filename}</span>
             </div>
@@ -1330,6 +1332,7 @@ export function AssistantMessage({
                 <DocEditedBlock
                     key={globalIdx}
                     filename={event.filename}
+                    label={event.structural_edit?.label}
                     isStreaming={event.isStreaming}
                     hasError={!!event.error}
                     showConnector={showConnector}

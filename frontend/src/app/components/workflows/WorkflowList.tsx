@@ -11,6 +11,7 @@ import {
     User,
     ChevronDown,
     Check,
+    Upload,
 } from "lucide-react";
 import { HeaderSearchBtn } from "../shared/HeaderSearchBtn";
 import {
@@ -24,6 +25,7 @@ import type { MikeWorkflow } from "../shared/types";
 import { BUILT_IN_WORKFLOWS, BUILT_IN_IDS } from "./builtinWorkflows";
 import { DisplayWorkflowModal } from "./DisplayWorkflowModal";
 import { NewWorkflowModal } from "./NewWorkflowModal";
+import { ImportCanvasBlueprintModal } from "./ImportCanvasBlueprintModal";
 import { FlowRunWizard } from "./FlowRunWizard";
 import { defaultFlowConfig } from "./FlowEditor";
 import { ToolbarTabs } from "../shared/ToolbarTabs";
@@ -69,6 +71,7 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                   : "all";
     const [activeTab, setActiveTab] = useState<Tab>(initialTab);
     const [newModalOpen, setNewModalOpen] = useState(false);
+    const [importModalOpen, setImportModalOpen] = useState(false);
     const [runningWorkflow, setRunningWorkflow] = useState<MikeWorkflow | null>(null);
     const [hiddenBuiltinIds, setHiddenBuiltinIds] = useState<string[]>([]);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -86,19 +89,20 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
     const typeFilterRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        Promise.all([
-            listWorkflows("assistant"),
-            listWorkflows("tabular"),
-            listWorkflows("flow"),
-            listHiddenWorkflows(),
-        ])
-            .then(([assistant, tabular, flow, hidden]) => {
-                setCustom([...assistant, ...tabular, ...flow]);
+        const workflowRequests = isCanvasPage
+            ? [listWorkflows("flow")]
+            : [listWorkflows("assistant"), listWorkflows("tabular")];
+
+        Promise.all([...workflowRequests, listHiddenWorkflows()])
+            .then((results) => {
+                const hidden = results.at(-1) as string[];
+                const workflows = results.slice(0, -1) as MikeWorkflow[][];
+                setCustom(workflows.flat());
                 setHiddenBuiltinIds(hidden);
             })
             .catch(() => setCustom([]))
             .finally(() => setLoading(false));
-    }, []);
+    }, [isCanvasPage]);
 
     useEffect(() => {
         setActiveTab(initialTab);
@@ -278,7 +282,10 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                         )}
                     </button>
                     <div className="border-t border-gray-100" />
-                    {(["assistant", "tabular", "flow"] as const).map((t) => {
+                    {(isCanvasPage
+                        ? (["flow"] as const)
+                        : (["assistant", "tabular"] as const)
+                    ).map((t) => {
                         const { label, Icon, className } = getTypeMeta(t);
                         return (
                             <button
@@ -415,6 +422,15 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                         onChange={setSearch}
                         placeholder={t("workflows.search")}
                     />
+                    {isCanvasPage && (
+                        <button
+                            onClick={() => setImportModalOpen(true)}
+                            title="Importer un canvas JSON"
+                            className="flex items-center justify-center p-1.5 text-gray-500 hover:text-gray-900 transition-colors"
+                        >
+                            <Upload className="h-4 w-4" />
+                        </button>
+                    )}
                     <button
                         onClick={() => setNewModalOpen(true)}
                         className="flex items-center justify-center p-1.5 text-gray-500 hover:text-gray-900 transition-colors"
@@ -699,6 +715,15 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                     setCustom((prev) => [wf, ...prev]);
                     setNewModalOpen(false);
                     router.push(isCanvasPage ? `/canvas/${wf.id}?focus=first` : `/workflows/${wf.id}`);
+                }}
+            />
+            <ImportCanvasBlueprintModal
+                open={isCanvasPage && importModalOpen}
+                onClose={() => setImportModalOpen(false)}
+                onCreated={(wf) => {
+                    setCustom((prev) => [wf, ...prev]);
+                    setImportModalOpen(false);
+                    router.push(`/canvas/${wf.id}?focus=first`);
                 }}
             />
         </div>

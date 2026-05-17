@@ -22,9 +22,12 @@ export type I18nKey =
     | "account.personalization.theme"
     | "account.personalization.theme.light"
     | "account.personalization.theme.dark"
-    | "account.personalization.accent"
     | "account.personalization.contrast"
     | "account.personalization.emphasis"
+    | "account.personalization.docx_mode"
+    | "account.personalization.docx_mode.help"
+    | "account.personalization.docx_mode.structured"
+    | "account.personalization.docx_mode.ai"
     | "account.personalization.contrast.normal"
     | "account.personalization.contrast.high"
     | "account.personalization.emphasis.subtle"
@@ -161,9 +164,13 @@ export const DICTS: Record<Locale, Dict> = {
         "account.personalization.theme": "Theme",
         "account.personalization.theme.light": "Light",
         "account.personalization.theme.dark": "Dark",
-        "account.personalization.accent": "Theme color",
         "account.personalization.contrast": "Contrast",
         "account.personalization.emphasis": "Emphasis",
+        "account.personalization.docx_mode": "DOCX generation",
+        "account.personalization.docx_mode.help":
+            "Choose whether Michelle applies deterministic DOCX improvements, such as backend-owned contract signature blocks, or lets the AI draft the whole document.",
+        "account.personalization.docx_mode.structured": "Structured",
+        "account.personalization.docx_mode.ai": "AI freeform",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "High",
         "account.personalization.emphasis.subtle": "Subtle",
@@ -301,9 +308,13 @@ export const DICTS: Record<Locale, Dict> = {
         "account.personalization.theme": "Mode",
         "account.personalization.theme.light": "Clair",
         "account.personalization.theme.dark": "Sombre",
-        "account.personalization.accent": "Couleur du thème",
         "account.personalization.contrast": "Contraste",
         "account.personalization.emphasis": "Accentuation",
+        "account.personalization.docx_mode": "Génération DOCX",
+        "account.personalization.docx_mode.help":
+            "Choisis si Michelle applique des améliorations DOCX déterministes, comme le bloc signature contractuel côté backend, ou laisse l'IA rédiger tout le document.",
+        "account.personalization.docx_mode.structured": "Structurée",
+        "account.personalization.docx_mode.ai": "IA libre",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "Élevé",
         "account.personalization.emphasis.subtle": "Discrète",

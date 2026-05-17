@@ -206,9 +206,10 @@ interface Props {
     value: string;
     onChange: (id: string) => void;
     apiKeys?: ApiKeyState;
+    disabled?: boolean;
 }
 
-export function ModelToggle({ value, onChange, apiKeys }: Props) {
+export function ModelToggle({ value, onChange, apiKeys, disabled = false }: Props) {
     const [isOpen, setIsOpen] = useState(false);
     const selected = MODELS.find((m) => m.id === value);
     const selectedLabel = selected?.label ?? "Model";
@@ -221,7 +222,8 @@ export function ModelToggle({ value, onChange, apiKeys }: Props) {
             <DropdownMenuTrigger asChild>
                 <button
                     type="button"
-                    className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors cursor-pointer text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-500 dark:hover:bg-gray-50 dark:hover:text-gray-900 ${isOpen ? "bg-gray-100 text-gray-900 dark:bg-gray-50 dark:text-gray-900" : ""}`}
+                    disabled={disabled}
+                    className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors cursor-pointer text-gray-600 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-500 dark:hover:bg-gray-50 dark:hover:text-gray-900 ${isOpen ? "bg-gray-100 text-gray-900 dark:bg-gray-50 dark:text-gray-900" : ""}`}
                     title={
                         !selectedAvailable
                             ? "API key missing for selected model"
@@ -256,7 +258,9 @@ export function ModelToggle({ value, onChange, apiKeys }: Props) {
                                     <DropdownMenuItem
                                         key={m.id}
                                         className="cursor-pointer"
-                                        onSelect={() => onChange(m.id)}
+                                        onSelect={() => {
+                                            if (!disabled) onChange(m.id);
+                                        }}
                                     >
                                         <span className="min-w-0 flex-1">
                                             <span className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">

@@ -443,12 +443,14 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     const systemPromptLanguage = normalizeSystemPromptLanguage(
         body.system_prompt_language,
     );
+    const structuredDocx = body.structured_docx !== false;
 
     devLog("[chat/stream] incoming request", {
         userId,
         chat_id,
         project_id,
         model,
+        structuredDocx,
         messageCount: messages?.length,
     });
 
@@ -539,6 +541,8 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         docAvailability,
         undefined,
         systemPromptLanguage,
+        undefined,
+        structuredDocx,
     );
 
     const workflowStore = await buildWorkflowStore(userId, userEmail, db);
@@ -572,6 +576,7 @@ chatRouter.post("/", requireAuth, async (req, res) => {
             workflowStore,
             model,
             apiKeys,
+            structuredDocx,
             projectId: resolvedProjectId,
         });
 

@@ -19,6 +19,10 @@ import {
 } from "lucide-react";
 import type { FlowConfig, FlowStep, FlowStepType } from "@/app/components/shared/types";
 import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
+import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
+import { useUserProfile } from "@/contexts/UserProfileContext";
+
+const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
 
 type CanvasNode = {
     id: string;
@@ -238,7 +242,7 @@ function defaultStep(type: FlowStepType): FlowStep {
             id: makeId("prompt"),
             type: "prompt",
             title: tr("flow.step.prompt"),
-            config: { prompt_md: "Write your instructions here.\n\n{{documents}}", output_var: "final" },
+            config: { prompt_md: "Write your instructions here.\n\n{{documents}}", output_var: "final", model: DEFAULT_PROMPT_MODEL_ID },
         };
     if (type === "note")
         return {
@@ -248,6 +252,11 @@ function defaultStep(type: FlowStepType): FlowStep {
             config: { text: "Écrire une note...", shape: "note", angle: 0, width: 280, font_size: 14, align: "left", variant: "boxed", visual_color: "slate", visual_icon: "note" },
         };
     return { id: makeId("response"), type: "response", title: tr("flow.step.response"), config: { source_var: "final" } };
+}
+
+function modelLabel(modelId?: string) {
+    if (!modelId) return null;
+    return MODELS.find((model) => model.id === modelId)?.label ?? modelId;
 }
 
 function explicitNext(step: FlowStep): string | null {
@@ -437,13 +446,13 @@ export function defaultFlowConfig(): FlowConfig {
         id: makeId("prompt"),
         type: "prompt",
         title: "Prompt A",
-        config: { prompt_md: "Write branch A instructions.\n\n{{documents}}", output_var: "branchA" },
+        config: { prompt_md: "Write branch A instructions.\n\n{{documents}}", output_var: "branchA", model: DEFAULT_PROMPT_MODEL_ID },
     };
     const promptB: FlowStep = {
         id: makeId("prompt"),
         type: "prompt",
         title: "Prompt B",
-        config: { prompt_md: "Write branch B instructions.\n\n{{documents}}", output_var: "branchB" },
+        config: { prompt_md: "Write branch B instructions.\n\n{{documents}}", output_var: "branchB", model: DEFAULT_PROMPT_MODEL_ID },
     };
     const responseA: FlowStep = {
         id: makeId("response"),
@@ -475,6 +484,7 @@ interface Props {
 }
 
 export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlockOnMount = false }: Props) {
+    const { profile } = useUserProfile();
     const steps = value.steps ?? [];
     const graph = useMemo(() => buildGraph(steps), [steps]);
     const nodesById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
@@ -805,6 +815,7 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
                     ...visual,
                     prompt_md: current.type === "prompt" ? current.config?.prompt_md ?? "" : "{{documents}}",
                     output_var: current.type === "prompt" ? current.config?.output_var ?? "answer" : "answer",
+                    model: current.type === "prompt" ? current.config?.model ?? DEFAULT_PROMPT_MODEL_ID : DEFAULT_PROMPT_MODEL_ID,
                 },
             };
         } else {
@@ -1363,11 +1374,22 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
                                         <span className="inline-flex rounded-md bg-gray-100 px-2 py-1 text-[12px] font-medium text-gray-700">
                                             {node.intentLabel}
                                         </span>
-                                        {node.technicalTag ? (
-                                            <span className="truncate rounded-md bg-white px-1.5 py-0.5 text-[11px] text-gray-400">
-                                                {node.technicalTag}
-                                            </span>
-                                        ) : null}
+                                        <span className="flex min-w-0 items-center gap-1.5">
+                                            {(() => {
+                                                const step = steps.find((s) => s.id === node.id);
+                                                const label = step?.type === "prompt" ? modelLabel(step.config?.model) : null;
+                                                return label ? (
+                                                    <span className="max-w-[90px] truncate rounded-md border border-gray-100 bg-gray-50 px-1.5 py-0.5 text-[11px] text-gray-500">
+                                                        {label}
+                                                    </span>
+                                                ) : null;
+                                            })()}
+                                            {node.technicalTag ? (
+                                                <span className="truncate rounded-md bg-white px-1.5 py-0.5 text-[11px] text-gray-400">
+                                                    {node.technicalTag}
+                                                </span>
+                                            ) : null}
+                                        </span>
                                     </div>
                                 </div>
                             </div>
@@ -1806,15 +1828,57 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
                                         )}
 
                                         {editing.type === "prompt" && (
-                                            <div>
-                                                <label className="text-xs text-gray-500">Instruction IA</label>
-                                                <textarea
-                                                    disabled={readOnly}
-                                                    value={editing.config?.prompt_md ?? ""}
-                                                    onChange={(e) => setStep({ ...editing, config: { ...(editing.config ?? {}), prompt_md: e.target.value } })}
-                                                    className="mt-1 min-h-[180px] w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm text-gray-800"
-                                                />
-                                            </div>
+                                            <>
+                                                <div>
+                                                    <label className="text-xs text-gray-500">Instruction IA</label>
+                                                    <textarea
+                                                        disabled={readOnly}
+                                                        value={editing.config?.prompt_md ?? ""}
+                                                        onChange={(e) => setStep({ ...editing, config: { ...(editing.config ?? {}), prompt_md: e.target.value } })}
+                                                        className="mt-1 min-h-[180px] w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm text-gray-800"
+                                                    />
+                                                </div>
+                                                <div className="rounded-lg border border-gray-100 bg-gray-50/60 px-3 py-3">
+                                                    <div className="mb-2">
+                                                        <p className="text-xs font-medium text-gray-600">Modèle utilisé par ce bloc</p>
+                                                        <p className="mt-0.5 text-[11px] text-gray-400">
+                                                            GPT-5.5 pour le normal, GPT-5.4 Mini pour les petites tâches.
+                                                        </p>
+                                                    </div>
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <ModelToggle
+                                                            value={editing.config?.model ?? DEFAULT_MODEL_ID}
+                                                            onChange={(model) =>
+                                                                setStep({
+                                                                    ...editing,
+                                                                    config: { ...(editing.config ?? {}), model },
+                                                                })
+                                                            }
+                                                            apiKeys={profile?.apiKeys}
+                                                            disabled={readOnly}
+                                                        />
+                                                        {editing.config?.model && editing.config.model !== DEFAULT_PROMPT_MODEL_ID ? (
+                                                            <button
+                                                                type="button"
+                                                                disabled={readOnly}
+                                                                onClick={() =>
+                                                                    setStep({
+                                                                        ...editing,
+                                                                        config: { ...(editing.config ?? {}), model: DEFAULT_PROMPT_MODEL_ID },
+                                                                    })
+                                                                }
+                                                                className="rounded-md border border-gray-200 px-2.5 py-1.5 text-xs text-gray-600 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+                                                            >
+                                                                GPT-5.5 par défaut
+                                                            </button>
+                                                        ) : (
+                                                            <span className="rounded-md border border-dashed border-gray-200 px-2.5 py-1.5 text-xs text-gray-400">
+                                                                Par défaut
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </>
                                         )}
 
                                         {editing.type === "documents" && (
