@@ -565,6 +565,8 @@ export async function streamChat(payload: {
     model?: string;
     system_prompt_language?: "en" | "fr";
     structured_docx?: boolean;
+    docx_edit_mode?: "standard" | "two_pass";
+    docx_technical_prompt?: string;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { signal, ...body } = payload;
@@ -597,6 +599,8 @@ export async function streamProjectChat(payload: {
     attached_documents?: { filename: string; document_id: string }[];
     system_prompt_language?: "en" | "fr";
     structured_docx?: boolean;
+    docx_edit_mode?: "standard" | "two_pass";
+    docx_technical_prompt?: string;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { projectId, signal, ...body } = payload;

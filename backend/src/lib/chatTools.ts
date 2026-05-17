@@ -9,6 +9,7 @@ import { convertedPdfKey } from "./convert";
 import { createServerSupabase } from "./supabase";
 import {
     applyTrackedEdits,
+    buildDocxStructuralPreview,
     extractDocxBodyText,
     type EditInput,
 } from "./docxTrackedChanges";
@@ -24,11 +25,14 @@ import {
 } from "./documentVersions";
 import {
     streamChatWithTools,
+    completeText,
     resolveModel,
     DEFAULT_MAIN_MODEL,
     type LlmMessage,
     type OpenAIToolSchema,
 } from "./llm";
+
+type DocxEditMode = "standard" | "two_pass";
 
 const STANDARD_FONT_DATA_URL = (() => {
     try {
@@ -163,6 +167,7 @@ Règles :
 GÉNÉRATION DOCX :
 Si l'utilisateur demande de rédiger ou générer un document, utilise l'outil generate_docx pour produire un document Word téléchargeable. Utilise toujours cet outil plutôt que d'afficher uniquement le contenu du document dans la réponse.
 Si l'utilisateur demande ensuite de modifier un document que tu viens de générer (par exemple "rends la section 3 plus longue", "ajoute une clause de résiliation", "change les parties"), appelle par défaut edit_document sur ce document généré — ne rappelle PAS generate_docx pour régénérer tout le document. Ne reviens à generate_docx que si l'utilisateur demande explicitement un tout nouveau document ou si la modification est tellement large qu'une édition ciblée ne serait pas cohérente.
+Si l'utilisateur demande de modifier un DOCX existant ou attaché et que edit_document échoue, ne fais PAS de fallback vers generate_docx. Réessaie edit_document avec une opération plus précise, ou explique l'échec. generate_docx créerait un nouveau document et ne préserverait pas la source.
 Après avoir appelé generate_docx, n'inclus PAS de liens de téléchargement, d'URL ou de liens markdown vers le document dans ta réponse : la carte de téléchargement est affichée automatiquement par l'interface. Ne décris pas les choix de mise en forme comme l'orientation ou la mise en page.
 Après avoir appelé generate_docx, tu DOIS appeler read_document sur le doc_id retourné avant d'écrire ta réponse. Base ta description sur le texte réel du document généré, pas sur le souvenir de ce que tu avais l'intention de générer.
 Ta réponse DOIT inclure une courte description du document généré : ce que c'est, sa structure (sections/clauses clés) et, si le brouillon s'appuie sur des documents sources fournis, quelles sources ont été utilisées et comment. Reste concis (en général 3 à 8 phrases ou une courte liste). Réfère-toi au document par son nom de fichier, jamais par un lien de téléchargement.
@@ -176,6 +181,8 @@ Préambules contractuels : le préambule d'un contrat (recitals, parties, clause
 
 MODIFICATION DE DOCUMENTS :
 Pour modifier ou remplacer un bloc de signatures final dans un DOCX existant, utilise edit_document avec l'operation "replace_signature_block" dans un appel dédié. Ne crée pas un nouveau document avec generate_docx pour ce type de demande. Fournis signature_language, signature_parties et signature_fields si tu connais les lignes à afficher. Exemple : pour ajouter une ligne "Titulaire du droit : X", renvoie toutes les lignes finales souhaitées dans signature_fields, pas seulement la nouvelle ligne. Cette opération garde le tableau de signature compact : une ligne d'en-tête pour les parties, puis une seule grande cellule par partie contenant les champs, sans créer une ligne de tableau par champ.
+Pour réécrire une clause numérotée entière ou une clause qui contient/produit des sous-paragraphes (a), (b), utilise edit_document avec l'operation "replace_clause_block" dans un appel dédié. Ne fais pas un replace simple du premier paragraphe de la clause : cela laisse souvent les anciens sous-paragraphes en place et crée des doublons. Mais si la demande ne change que quelques mots, expressions, listes courtes ou ajouts locaux dans la clause, n'utilise PAS replace_clause_block : fais plusieurs edits "replace" ciblés sur les paragraphes exacts concernés. Si la demande est d'ajouter un nouveau (b), (c), sous-paragraphe ou item dans une clause existante, n'utilise JAMAIS replace_clause_block : utilise insert_list_item_after.
+Pour ajouter un nouveau sous-paragraphe ou item frère dans une liste Word existante, par exemple ajouter un (b) après un (a), utilise edit_document avec l'operation "insert_list_item_after". Le champ "find" doit contenir du texte distinctif dans l'item existant (le contenu du (a), pas le paragraphe parent 1.1), pas seulement "(a)" car les marqueurs Word ne sont souvent pas du texte. Le champ "insert_text" ne doit jamais contenir "(b)" ou une numérotation manuelle : Michelle copie la numérotation Word de l'item cible.
 Pour une petite correction locale, utilise edit_document avec l'operation "replace" et une substitution minimale. Pour ajouter une clause, un article, une section ou plusieurs paragraphes, utilise edit_document avec l'operation "insert_after" : choisis comme "find" un paragraphe d'ancrage existant apres lequel inserer le nouveau texte, mets le texte complet ajoute dans "insert_text", et ne simule jamais un ajout structurel en remplacant un paragraphe entier par un gros bloc avec retours a la ligne.
 Suppression d'articles/clauses : si l'utilisateur dit "supprime l'article 2.1", "supprime la clause 4", "retire la section X" ou une formulation équivalente, comprends cela comme la suppression de l'unité juridique complète, y compris son numéro, son titre éventuel, son contenu et ses sous-paragraphes. N'efface jamais seulement le texte après le numéro en laissant un paragraphe vide ou un numéro résiduel comme "2.1". Pour une suppression complète, le champ "find" doit couvrir le paragraphe complet à supprimer, pas uniquement les mots après le marqueur de numérotation. Si le numéro est rendu par Word comme numérotation automatique, ancre-toi sur tout le texte visible de la clause et supprime le paragraphe entier correspondant.
 Lorsque tu utilises edit_document, toute modification qui ajoute, supprime ou réordonne une clause numérotée, section, sous-clause, annexe, pièce jointe ou élément de liste décale tous les numéros suivants. Tu DOIS mettre à jour toute la numérotation affectée ET toutes les références croisées à ces numéros dans le même appel edit_document :
@@ -236,6 +243,7 @@ Rules:
 DOCX GENERATION:
 If asked to draft or generate a document, use generate_docx to produce a downloadable Word document. Do not merely display the document inline.
 If the user asks for changes to a document you just generated, default to edit_document on that generated document rather than regenerating the whole document.
+If the user asks to edit an existing or attached DOCX and edit_document fails, do NOT fall back to generate_docx. Retry edit_document with a more precise operation, or explain the failure. generate_docx creates a new document and does not preserve the source.
 After generate_docx, do NOT include download links or markdown links in your prose response; the UI shows the download card automatically.
 After generate_docx, you MUST call read_document on the returned doc_id before describing the document. Base your description on the actual generated text.
 Your prose response MUST include a concise description of the generated document, its structure, and any source documents used. Refer to documents by filename, never by download link.
@@ -245,6 +253,8 @@ For contracts or agreements that should be signed, do not draft the signature bl
 
 DOCUMENT EDITING:
 To modify or replace a final signature block in an existing DOCX, call edit_document with operation "replace_signature_block" as a dedicated one-edit call. Do not create a new document with generate_docx for this kind of request. Provide signature_language, signature_parties, and signature_fields when known. Example: to add a line "Rights holder: X", send all final desired field lines in signature_fields, not only the new line. This keeps the signature table compact: one header row for parties, then one large cell per party containing all fields, not one table row per field.
+To rewrite a whole numbered clause, or a clause that contains/creates child paragraphs such as (a), (b), call edit_document with operation "replace_clause_block" as a dedicated one-edit call. Do not use a simple replace on the first clause paragraph, because that can leave existing child paragraphs behind and create duplicates. But if the request only changes a few words, phrases, short list items, or local additions inside the clause, do NOT use replace_clause_block: emit multiple targeted "replace" edits for the exact affected paragraphs. If the request is to add a new (b), (c), subparagraph, or list item inside an existing clause, NEVER use replace_clause_block: use insert_list_item_after.
+To add a new sibling subparagraph/list item in an existing Word list, for example adding a (b) after an existing (a), call edit_document with operation "insert_list_item_after". The "find" value must be distinctive text inside the existing item (the content of (a), not the parent 1.1 paragraph), not only "(a)", because Word numbering markers are often not stored as text. The "insert_text" value must never include "(b)" or manual numbering: Michelle copies the target item's Word numbering.
 For a small local correction, use edit_document with operation "replace" and a minimal substitution. To add a clause, article, section, or multiple paragraphs, use edit_document with operation "insert_after": set "find" to an existing anchor paragraph after which the new text should be inserted, put the full new text in "insert_text", and never simulate a structural insertion by replacing a whole paragraph with a large multi-line block.
 Deleting articles/clauses: if the user says "delete article 2.1", "remove clause 4", "delete section X", or similar, interpret that as deleting the full legal unit, including its number, title if any, body text, and subparagraphs. Never delete only the words after the number while leaving an empty paragraph or residual number such as "2.1". For a full deletion, the "find" field must cover the complete paragraph/section to remove, not just the words after the numbering marker. If Word renders the number as automatic numbering, anchor on the full visible clause text and remove the corresponding paragraph as a whole.
 When using edit_document, any edit that adds, removes, or reorders numbered clauses, sections, schedules, exhibits, or list items shifts downstream numbering. You MUST update affected numbering and cross-references in the same edit_document call.
@@ -567,7 +577,7 @@ export const TOOLS = [
         function: {
             name: "edit_document",
             description:
-                "Edit a user-attached .docx. Use operation='replace' for precise tracked substitutions. Use operation='insert_after' for tracked structural additions anchored to an existing paragraph. Use operation='replace_signature_block' as a one-edit call to reliably replace a final signature block with a backend-owned signature table; that operation creates a clean new version rather than line-by-line Accept/Reject cards. When deleting a numbered article/clause/section, delete the complete legal unit including its number/title/body/subparagraphs; do not leave an empty numbered paragraph. Use read_document first.",
+                "Edit a user-attached .docx. Use operation='replace' for precise tracked substitutions, including local edits inside numbered clauses. Use operation='insert_list_item_after' to add a sibling item in an existing numbered/bulleted Word list, e.g. a new (b) after an existing (a); anchor find on text inside the existing item, not on the parent clause. Use operation='insert_after' for simple tracked additions after a plain anchor paragraph. Use operation='replace_clause_block' only for a true whole-clause rewrite including child paragraphs, not for small/local changes. Use operation='replace_signature_block' as a one-edit call to replace a final signature block with a backend-owned signature table. When deleting a numbered article/clause/section, delete the complete legal unit including its number/title/body/subparagraphs; do not leave an empty numbered paragraph. Use read_document first.",
             parameters: {
                 type: "object",
                 properties: {
@@ -586,10 +596,13 @@ export const TOOLS = [
                                     enum: [
                                         "replace",
                                         "insert_after",
+                                        "insert_list_item_after",
                                         "replace_signature_block",
+                                        "replace_clause_block",
+                                        "update_table_cells",
                                     ],
                                     description:
-                                        "Default 'replace'. Use 'insert_after' to add text after the anchor paragraph in find. Use 'replace_signature_block' alone to replace the final contract signature block.",
+                                        "Default 'replace'. Use 'insert_list_item_after' alone for adding a sibling subparagraph/list item while preserving Word numbering; find must target text inside the existing sibling item, not the parent clause. Use 'insert_after' for simple plain-paragraph additions. Use 'replace_clause_block' alone for rewriting a full numbered clause. Use 'replace_signature_block' alone to replace the final contract signature block. update_table_cells is recognized but blocked in V1 unless a safe table operation is implemented.",
                                 },
                                 find: {
                                     type: "string",
@@ -604,7 +617,7 @@ export const TOOLS = [
                                 insert_text: {
                                     type: "string",
                                     description:
-                                        "Text to insert for operation='insert_after'. Use real paragraph breaks between paragraphs.",
+                                        "Text to insert for operation='insert_after' or 'insert_list_item_after'. For insert_list_item_after, send one item body without '(b)' or manual numbering.",
                                 },
                                 context_before: {
                                     type: "string",
@@ -1128,6 +1141,14 @@ export async function runEditDocument(params: {
           download_url: string;
           annotations: EditAnnotation[];
           errors: { index: number; reason: string }[];
+          edit_strategy?: string;
+          planner_decision?: string;
+          redline_stats?: {
+              insertions: number;
+              deletions: number;
+              modifications: number;
+          };
+          blocked_reason?: string;
           structural_edit?: {
               type: "structural_edit";
               label: string;
@@ -1154,12 +1175,101 @@ export async function runEditDocument(params: {
         operations: edits.map((edit) => edit.operation ?? "replace"),
     });
 
-    const {
-        bytes: editedBytes,
-        changes,
-        errors,
-        structuralChange,
-    } = await applyTrackedEdits(current.bytes, edits, { author: "Michelle" });
+    let editedBytes: Buffer;
+    let changes: Awaited<ReturnType<typeof applyTrackedEdits>>["changes"];
+    let errors: Awaited<ReturnType<typeof applyTrackedEdits>>["errors"];
+    let structuralChange: Awaited<
+        ReturnType<typeof applyTrackedEdits>
+    >["structuralChange"];
+    let editStrategy: Awaited<
+        ReturnType<typeof applyTrackedEdits>
+    >["editStrategy"];
+    let plannerDecision: Awaited<
+        ReturnType<typeof applyTrackedEdits>
+    >["plannerDecision"];
+    let redlineStats: Awaited<
+        ReturnType<typeof applyTrackedEdits>
+    >["redlineStats"];
+    let blockedReason: Awaited<
+        ReturnType<typeof applyTrackedEdits>
+    >["blockedReason"];
+
+    const hasListInsert = edits.some(
+        (edit) => edit.operation === "insert_list_item_after",
+    );
+    const structuralSingleEditOperations = new Set([
+        "insert_list_item_after",
+        "replace_signature_block",
+        "replace_clause_block",
+    ]);
+    if (
+        edits.length > 1 &&
+        edits.some((edit) =>
+            structuralSingleEditOperations.has(edit.operation ?? "replace"),
+        )
+    ) {
+        let workingBytes = current.bytes;
+        changes = [];
+        errors = [];
+        const batches: EditInput[][] = [];
+        let pendingPlainEdits: EditInput[] = [];
+        const flushPlainEdits = () => {
+            if (pendingPlainEdits.length > 0) {
+                batches.push(pendingPlainEdits);
+                pendingPlainEdits = [];
+            }
+        };
+        for (const edit of edits) {
+            const operation = edit.operation ?? "replace";
+            if (structuralSingleEditOperations.has(operation)) {
+                flushPlainEdits();
+                batches.push([edit]);
+            } else {
+                pendingPlainEdits.push(edit);
+            }
+        }
+        flushPlainEdits();
+        for (const batch of batches) {
+            const batchResult = await applyTrackedEdits(workingBytes, batch, {
+                author: "Michelle",
+            });
+            if (batchResult.changes.length > 0 || batchResult.structuralChange) {
+                workingBytes = batchResult.bytes;
+            }
+            changes.push(...batchResult.changes);
+            errors.push(...batchResult.errors);
+            structuralChange = batchResult.structuralChange ?? structuralChange;
+            editStrategy = batchResult.editStrategy ?? editStrategy;
+            plannerDecision = batchResult.plannerDecision ?? plannerDecision;
+            redlineStats = batchResult.redlineStats ?? redlineStats;
+            blockedReason = batchResult.blockedReason ?? blockedReason;
+            if (batchResult.changes.length === 0 && !batchResult.structuralChange) {
+                break;
+            }
+        }
+        editedBytes = workingBytes;
+        console.info("[edit_document] sequential mixed edit result", {
+            documentId,
+            batches: batches.map((batch) =>
+                batch.map((edit) => edit.operation ?? "replace"),
+            ),
+            changes: changes.length,
+            errors: errors.length,
+            plannerDecision,
+        });
+    } else {
+        const result = await applyTrackedEdits(current.bytes, edits, {
+            author: "Michelle",
+        });
+        editedBytes = result.bytes;
+        changes = result.changes;
+        errors = result.errors;
+        structuralChange = result.structuralChange;
+        editStrategy = result.editStrategy;
+        plannerDecision = result.plannerDecision;
+        redlineStats = result.redlineStats;
+        blockedReason = result.blockedReason;
+    }
 
     if (changes.length === 0 && !structuralChange) {
         return {
@@ -1331,6 +1441,10 @@ export async function runEditDocument(params: {
         download_url: permalink,
         annotations,
         errors,
+        edit_strategy: editStrategy,
+        planner_decision: plannerDecision,
+        redline_stats: redlineStats,
+        blocked_reason: blockedReason,
         structural_edit: structuralChange
             ? {
                   type: "structural_edit",
@@ -1683,6 +1797,14 @@ export type DocEditedResult = {
         label: string;
         reason?: string;
     };
+    edit_strategy?: string;
+    planner_decision?: string;
+    redline_stats?: {
+        insertions: number;
+        deletions: number;
+        modifications: number;
+    };
+    blocked_reason?: string;
 };
 
 export type TurnEditState = Map<
@@ -1711,6 +1833,223 @@ export type DocReplicatedResult = {
     }[];
 };
 
+function normalizeEditInput(raw: Record<string, unknown>): EditInput {
+    return {
+        operation:
+            raw.operation === "insert_after"
+                ? "insert_after"
+                : raw.operation === "insert_list_item_after"
+                  ? "insert_list_item_after"
+                : raw.operation === "replace_signature_block"
+                  ? "replace_signature_block"
+                : raw.operation === "replace_clause_block"
+                  ? "replace_clause_block"
+                : raw.operation === "update_table_cells"
+                  ? "update_table_cells"
+                : "replace",
+        find: String(raw.find ?? ""),
+        replace: String(raw.replace ?? ""),
+        insert_text:
+            typeof raw.insert_text === "string" ? raw.insert_text : undefined,
+        context_before: String(raw.context_before ?? ""),
+        context_after: String(raw.context_after ?? ""),
+        reason: raw.reason ? String(raw.reason) : undefined,
+        signature_language: raw.signature_language === "en" ? "en" : "fr",
+        signature_parties: Array.isArray(raw.signature_parties)
+            ? (raw.signature_parties as unknown[])
+                  .map((party) => String(party ?? "").trim())
+                  .filter(Boolean)
+            : undefined,
+        signature_fields: Array.isArray(raw.signature_fields)
+            ? (raw.signature_fields as unknown[])
+                  .map((field) => String(field ?? "").trim())
+                  .filter(Boolean)
+            : undefined,
+    };
+}
+
+function extractJsonObject(text: string): Record<string, unknown> | null {
+    const trimmed = text.trim();
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim();
+    const candidate = fenced ?? trimmed;
+    try {
+        const parsed = JSON.parse(candidate);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+    } catch {
+        const start = candidate.indexOf("{");
+        const end = candidate.lastIndexOf("}");
+        if (start < 0 || end <= start) return null;
+        try {
+            const parsed = JSON.parse(candidate.slice(start, end + 1));
+            return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>)
+                : null;
+        } catch {
+            return null;
+        }
+    }
+}
+
+function logDocxTwoPass(stage: string, payload: Record<string, unknown>): void {
+    console.info(`[docx-two-pass] ${stage}`, payload);
+}
+
+const DEFAULT_DOCX_TECHNICAL_PROMPT = `You are Michelle's DOCX technical edit planner.
+Return only JSON. Do not write prose.
+Choose the smallest safe DOCX operation.
+If the user asks to add a sibling list item such as (b), (c), subparagraph, bullet, or item inside an existing clause, use insert_list_item_after and anchor find on distinctive text inside the existing sibling item, never on the parent clause.
+Never include manual numbering such as (b), 1.2, or bullets in insert_text.
+Use replace_clause_block only for a true full-clause rewrite.
+If signature fields must change along with other text edits, include replace_signature_block as one edit in the same JSON plan; the backend will apply it as a separate batch.
+If the target is ambiguous or unsafe, return unsupported_or_ambiguous with a short blocked_reason.`;
+
+async function planDocxEditsWithTechnicalCall(params: {
+    documentId: string;
+    userRequest: string;
+    requestedEdits: EditInput[];
+    db: ReturnType<typeof createServerSupabase>;
+    model: string;
+    apiKeys?: import("./llm").UserApiKeys;
+    technicalPrompt?: string;
+}): Promise<{ edits: EditInput[]; diagnostics: Record<string, unknown> }> {
+    const current = await loadCurrentVersionBytes(params.documentId, params.db);
+    if (!current) {
+        return {
+            edits: [],
+            diagnostics: { blocked_reason: "Could not load document bytes." },
+        };
+    }
+    const preview = await buildDocxStructuralPreview(current.bytes, {
+        edits: params.requestedEdits,
+        maxParagraphs: 90,
+    });
+    const customPrompt = (params.technicalPrompt ?? "").trim().slice(0, 4000);
+    logDocxTwoPass("technical_call_start", {
+        documentId: params.documentId,
+        model: params.model,
+        requestedOperations: params.requestedEdits.map(
+            (edit) => edit.operation ?? "replace",
+        ),
+        userRequestChars: params.userRequest.length,
+        previewParagraphs: preview.paragraphs.length,
+        previewTables: preview.tables.length,
+        customPromptChars: customPrompt.length,
+    });
+    const systemPrompt = `${DEFAULT_DOCX_TECHNICAL_PROMPT}${
+        customPrompt ? `\n\nAdditional user technical preferences:\n${customPrompt}` : ""
+    }`;
+    const user = JSON.stringify(
+        {
+            task: "Convert the user's DOCX edit intent into one safe technical edit plan.",
+            user_request: params.userRequest,
+            initial_model_edits: params.requestedEdits,
+            structural_preview: preview,
+            allowed_intents: [
+                "small_replace",
+                "insert_sibling_list_item",
+                "replace_clause_block",
+                "replace_signature_block",
+                "insert_plain_paragraph_after",
+                "unsupported_or_ambiguous",
+            ],
+            allowed_operations: [
+                "replace",
+                "insert_after",
+                "insert_list_item_after",
+                "replace_clause_block",
+                "replace_signature_block",
+                "unsupported_or_ambiguous",
+            ],
+            output_schema: {
+                intent: "one allowed intent",
+                edits: "array of edit_document edits, empty if unsupported",
+                blocked_reason: "required when unsupported_or_ambiguous",
+            },
+        },
+        null,
+        2,
+    );
+    const raw = await completeText({
+        model: params.model,
+        systemPrompt,
+        user,
+        maxTokens: 1800,
+        apiKeys: params.apiKeys,
+    });
+    const parsed = extractJsonObject(raw);
+    logDocxTwoPass("technical_call_response", {
+        documentId: params.documentId,
+        rawChars: raw.length,
+        parsed: !!parsed,
+        rawPreview: raw.slice(0, 600),
+    });
+    const intent = String(parsed?.intent ?? "");
+    const blockedReason = String(parsed?.blocked_reason ?? "").trim();
+    const rawEdits = Array.isArray(parsed?.edits) ? parsed.edits : [];
+    if (intent === "unsupported_or_ambiguous" || rawEdits.length === 0) {
+        logDocxTwoPass("blocked", {
+            documentId: params.documentId,
+            intent,
+            reason:
+                blockedReason ||
+                "The DOCX technical planner could not identify a safe edit.",
+        });
+        return {
+            edits: [],
+            diagnostics: {
+                intent,
+                blocked_reason:
+                    blockedReason ||
+                    "The DOCX technical planner could not identify a safe edit.",
+            },
+        };
+    }
+    const edits = (rawEdits as Record<string, unknown>[]).map(normalizeEditInput);
+    if (intent === "insert_sibling_list_item") {
+        const hasListInsert = edits.some(
+            (edit) => edit.operation === "insert_list_item_after",
+        );
+        const hasUnsafeClauseRewrite = edits.some(
+            (edit) => edit.operation === "replace_clause_block",
+        );
+        if (hasListInsert && !hasUnsafeClauseRewrite) {
+            return {
+                edits,
+                diagnostics: {
+                    intent,
+                    operations: edits.map((edit) => edit.operation ?? "replace"),
+                    blocked_reason: blockedReason || undefined,
+                },
+            };
+        }
+        logDocxTwoPass("blocked", {
+            documentId: params.documentId,
+            intent,
+            reason:
+                "insert_sibling_list_item requires insert_list_item_after and must not use replace_clause_block",
+            operations: edits.map((edit) => edit.operation ?? "replace"),
+        });
+        return {
+            edits: [],
+            diagnostics: {
+                intent,
+                blocked_reason:
+                    "Inserting a sibling list item must use insert_list_item_after and must not use replace_clause_block.",
+            },
+        };
+    }
+    return {
+        edits,
+        diagnostics: {
+            intent,
+            operations: edits.map((edit) => edit.operation ?? "replace"),
+            blocked_reason: blockedReason || undefined,
+        },
+    };
+}
+
 export async function runToolCalls(
     toolCalls: ToolCall[],
     docStore: DocStore,
@@ -1723,6 +2062,11 @@ export async function runToolCalls(
     turnEditState?: TurnEditState,
     projectId?: string | null,
     structuredDocx = true,
+    docxEditMode: DocxEditMode = "standard",
+    docxTechnicalPrompt?: string,
+    latestUserMessage = "",
+    model = DEFAULT_MAIN_MODEL,
+    apiKeys?: import("./llm").UserApiKeys,
 ): Promise<{
     toolResults: unknown[];
     docsRead: { filename: string; document_id?: string }[];
@@ -1994,6 +2338,32 @@ export async function runToolCalls(
                     tool_call_id: tc.id,
                     content: JSON.stringify({ error: err }),
                 });
+            } else if (
+                docxEditMode === "two_pass" &&
+                turnEditState?.has(indexed.document_id)
+            ) {
+                const existing = turnEditState.get(indexed.document_id)!;
+                const err =
+                    "This DOCX was already edited successfully in this assistant turn. Do not call edit_document again; read the current version and summarize the applied changes.";
+                console.warn("[edit_document] duplicate edit blocked", {
+                    documentId: indexed.document_id,
+                    filename: docInfo.filename,
+                    docxEditMode,
+                    versionId: existing.versionId,
+                    versionNumber: existing.versionNumber,
+                });
+                toolResults.push({
+                    role: "tool",
+                    tool_call_id: tc.id,
+                    content: JSON.stringify({
+                        ok: false,
+                        error: err,
+                        already_edited: true,
+                        document_id: indexed.document_id,
+                        version_id: existing.versionId,
+                        version_number: existing.versionNumber,
+                    }),
+                });
             } else {
                 write(
                     `data: ${JSON.stringify({
@@ -2001,39 +2371,90 @@ export async function runToolCalls(
                         filename: docInfo.filename,
                     })}\n\n`,
                 );
-                const edits: EditInput[] = (
+                let edits: EditInput[] = (
                     editsRaw as Record<string, unknown>[]
-                ).map((e) => ({
-                    operation:
-                        e.operation === "insert_after"
-                            ? "insert_after"
-                            : e.operation === "replace_signature_block"
-                              ? "replace_signature_block"
-                            : "replace",
-                    find: String(e.find ?? ""),
-                    replace: String(e.replace ?? ""),
-                    insert_text:
-                        typeof e.insert_text === "string"
-                            ? e.insert_text
-                            : undefined,
-                    context_before: String(e.context_before ?? ""),
-                    context_after: String(e.context_after ?? ""),
-                    reason: e.reason ? String(e.reason) : undefined,
-                    signature_language:
-                        e.signature_language === "en" ? "en" : "fr",
-                    signature_parties: Array.isArray(e.signature_parties)
-                        ? (e.signature_parties as unknown[])
-                              .map((party) => String(party ?? "").trim())
-                              .filter(Boolean)
-                        : undefined,
-                    signature_fields: Array.isArray(e.signature_fields)
-                        ? (e.signature_fields as unknown[])
-                              .map((field) => String(field ?? "").trim())
-                              .filter(Boolean)
-                        : undefined,
-                }));
+                ).map(normalizeEditInput);
+                let twoPassDiagnostics: Record<string, unknown> | undefined;
+                console.info("[edit_document] mode", {
+                    documentId: indexed.document_id,
+                    filename: docInfo.filename,
+                    docxEditMode,
+                    initialOperations: edits.map(
+                        (edit) => edit.operation ?? "replace",
+                    ),
+                });
+                if (docxEditMode === "two_pass") {
+                    try {
+                        const planned = await planDocxEditsWithTechnicalCall({
+                            documentId: indexed.document_id,
+                            userRequest: latestUserMessage,
+                            requestedEdits: edits,
+                            db,
+                            model,
+                            apiKeys,
+                            technicalPrompt: docxTechnicalPrompt,
+                        });
+                        edits = planned.edits;
+                        twoPassDiagnostics = planned.diagnostics;
+                        logDocxTwoPass("technical_plan_selected", {
+                            documentId: indexed.document_id,
+                            filename: docInfo.filename,
+                            finalOperations: edits.map(
+                                (edit) => edit.operation ?? "replace",
+                            ),
+                            ...twoPassDiagnostics,
+                        });
+                    } catch (error) {
+                        const err =
+                            error instanceof Error ? error.message : String(error);
+                        console.warn("[edit_document] two_pass planning failed", {
+                            documentId: indexed.document_id,
+                            error: err,
+                        });
+                        edits = [];
+                        twoPassDiagnostics = {
+                            blocked_reason: `DOCX two-pass technical planning failed: ${err}`,
+                        };
+                    }
+                }
+                if (docxEditMode === "two_pass" && edits.length === 0) {
+                    const err =
+                        typeof twoPassDiagnostics?.blocked_reason === "string"
+                            ? twoPassDiagnostics.blocked_reason
+                            : "DOCX two-pass technical planning blocked this edit.";
+                    logDocxTwoPass("blocked_before_apply", {
+                        documentId: indexed.document_id,
+                        filename: docInfo.filename,
+                        reason: err,
+                    });
+                    write(
+                        `data: ${JSON.stringify({
+                            type: "doc_edited",
+                            filename: docInfo.filename,
+                            document_id: indexed.document_id,
+                            version_id: "",
+                            download_url: "",
+                            annotations: [],
+                            error: err,
+                        })}\n\n`,
+                    );
+                    toolResults.push({
+                        role: "tool",
+                        tool_call_id: tc.id,
+                        content: JSON.stringify({
+                            ok: false,
+                            error: err,
+                            docx_edit_mode: docxEditMode,
+                            two_pass: twoPassDiagnostics,
+                        }),
+                    });
+                    continue;
+                }
                 const hasStructuralEdit = edits.some(
-                    (edit) => edit.operation === "replace_signature_block",
+                    (edit) =>
+                        edit.operation === "replace_signature_block" ||
+                        edit.operation === "replace_clause_block" ||
+                        edit.operation === "insert_list_item_after",
                 );
                 const reuseVersion = hasStructuralEdit
                     ? undefined
@@ -2044,6 +2465,18 @@ export async function runToolCalls(
                     edits,
                     db,
                     reuseVersion,
+                });
+                console.info("[edit_document] result", {
+                    documentId: indexed.document_id,
+                    filename: docInfo.filename,
+                    docxEditMode,
+                    ok: result.ok,
+                    operations: edits.map((edit) => edit.operation ?? "replace"),
+                    twoPassIntent: twoPassDiagnostics?.intent,
+                    twoPassBlockedReason: twoPassDiagnostics?.blocked_reason,
+                    editStrategy: result.ok ? result.edit_strategy : undefined,
+                    plannerDecision: result.ok ? result.planner_decision : undefined,
+                    error: result.ok ? undefined : result.error,
                 });
 
                 if (result.ok) {
@@ -2077,6 +2510,10 @@ export async function runToolCalls(
                         download_url: result.download_url,
                         annotations: result.annotations,
                         structural_edit: result.structural_edit,
+                        edit_strategy: result.edit_strategy,
+                        planner_decision: result.planner_decision,
+                        redline_stats: result.redline_stats,
+                        blocked_reason: result.blocked_reason,
                     };
                     docsEdited.push(payload);
                     write(
@@ -2096,6 +2533,11 @@ export async function runToolCalls(
                             version_number: result.version_number,
                             applied: result.annotations.length,
                             structural_edit: result.structural_edit,
+                            edit_strategy: result.edit_strategy,
+                            planner_decision: result.planner_decision,
+                            redline_stats: result.redline_stats,
+                            docx_edit_mode: docxEditMode,
+                            two_pass: twoPassDiagnostics,
                             errors: result.errors,
                         }),
                     });
@@ -2636,6 +3078,14 @@ type AssistantEvent =
               label: string;
               reason?: string;
           };
+          edit_strategy?: string;
+          planner_decision?: string;
+          redline_stats?: {
+              insertions: number;
+              deletions: number;
+              modifications: number;
+          };
+          blocked_reason?: string;
       }
     | { type: "content"; text: string };
 
@@ -2653,6 +3103,8 @@ export async function runLLMStream(params: {
     model?: string;
     apiKeys?: import("./llm").UserApiKeys;
     structuredDocx?: boolean;
+    docxEditMode?: DocxEditMode;
+    docxTechnicalPrompt?: string;
     /**
      * If set, generate_docx will attach created docs to this project so
      * they appear in the project sidebar. Leave null for general chats —
@@ -2674,6 +3126,8 @@ export async function runLLMStream(params: {
         model,
         apiKeys,
         structuredDocx = true,
+        docxEditMode = "standard",
+        docxTechnicalPrompt,
         projectId,
     } = params;
     const activeTools = extraTools?.length
@@ -2762,6 +3216,11 @@ export async function runLLMStream(params: {
     };
 
     const selectedModel = resolveModel(model, DEFAULT_MAIN_MODEL);
+    const latestUserMessage =
+        chatMessages
+            .slice()
+            .reverse()
+            .find((message) => message.role === "user")?.content ?? "";
 
     await streamChatWithTools({
         model: selectedModel,
@@ -2838,6 +3297,11 @@ export async function runLLMStream(params: {
                 turnEditState,
                 projectId,
                 structuredDocx,
+                docxEditMode,
+                docxTechnicalPrompt,
+                latestUserMessage,
+                selectedModel,
+                apiKeys,
             );
             for (const r of docsRead) {
                 events.push({

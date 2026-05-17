@@ -46,6 +46,8 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
         attached_documents,
         system_prompt_language,
         structured_docx,
+        docx_edit_mode,
+        docx_technical_prompt,
     } = req.body as {
             messages: ChatMessage[];
             chat_id?: string;
@@ -54,10 +56,18 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             attached_documents?: { filename: string; document_id: string }[];
             system_prompt_language?: unknown;
             structured_docx?: unknown;
+            docx_edit_mode?: unknown;
+            docx_technical_prompt?: unknown;
         };
     const systemPromptLanguage =
         normalizeSystemPromptLanguage(system_prompt_language);
     const structuredDocx = structured_docx !== false;
+    const docxEditMode =
+        docx_edit_mode === "two_pass" ? "two_pass" : "standard";
+    const docxTechnicalPrompt =
+        typeof docx_technical_prompt === "string"
+            ? docx_technical_prompt
+            : undefined;
 
     const db = createServerSupabase();
 
@@ -199,6 +209,8 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             model,
             apiKeys,
             structuredDocx,
+            docxEditMode,
+            docxTechnicalPrompt,
             projectId,
         });
 

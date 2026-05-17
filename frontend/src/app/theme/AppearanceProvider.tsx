@@ -13,16 +13,24 @@ export type ThemeMode = "light" | "dark";
 export type ContrastMode = "normal" | "high";
 export type EmphasisMode = "subtle" | "strong";
 export type DocxGenerationMode = "structured" | "ai";
+export type DocxEditMode = "standard" | "two_pass";
+
+export const DEFAULT_DOCX_TECHNICAL_PROMPT =
+    "Choisis l'operation DOCX la plus petite et sure. Pour ajouter un nouveau (b), (c), sous-paragraphe ou item dans une liste Word existante, utilise insert_list_item_after avec une ancre dans le texte de l'item precedent, jamais replace_clause_block. N'inclus jamais de numerotation manuelle dans insert_text.";
 
 interface AppearanceContextValue {
     theme: ThemeMode;
     contrast: ContrastMode;
     emphasis: EmphasisMode;
     docxMode: DocxGenerationMode;
+    docxEditMode: DocxEditMode;
+    docxTechnicalPrompt: string;
     setTheme: (theme: ThemeMode) => void;
     setContrast: (contrast: ContrastMode) => void;
     setEmphasis: (emphasis: EmphasisMode) => void;
     setDocxMode: (mode: DocxGenerationMode) => void;
+    setDocxEditMode: (mode: DocxEditMode) => void;
+    setDocxTechnicalPrompt: (prompt: string) => void;
 }
 
 const STORAGE_KEY = "mike_appearance";
@@ -36,6 +44,8 @@ function readInitialAppearance() {
             contrast: "normal" as ContrastMode,
             emphasis: "subtle" as EmphasisMode,
             docxMode: "structured" as DocxGenerationMode,
+            docxEditMode: "standard" as DocxEditMode,
+            docxTechnicalPrompt: DEFAULT_DOCX_TECHNICAL_PROMPT,
         };
     }
     try {
@@ -44,12 +54,17 @@ function readInitialAppearance() {
             contrast: ContrastMode;
             emphasis: EmphasisMode;
             docxMode: DocxGenerationMode;
+            docxEditMode: DocxEditMode;
+            docxTechnicalPrompt: string;
         }>;
         return {
             theme: parsed.theme ?? "light",
             contrast: parsed.contrast ?? "normal",
             emphasis: parsed.emphasis ?? "subtle",
             docxMode: parsed.docxMode ?? "structured",
+            docxEditMode: parsed.docxEditMode ?? "standard",
+            docxTechnicalPrompt:
+                parsed.docxTechnicalPrompt ?? DEFAULT_DOCX_TECHNICAL_PROMPT,
         };
     } catch {
         return {
@@ -57,6 +72,8 @@ function readInitialAppearance() {
             contrast: "normal" as ContrastMode,
             emphasis: "subtle" as EmphasisMode,
             docxMode: "structured" as DocxGenerationMode,
+            docxEditMode: "standard" as DocxEditMode,
+            docxTechnicalPrompt: DEFAULT_DOCX_TECHNICAL_PROMPT,
         };
     }
 }
@@ -69,6 +86,12 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     const [docxMode, setDocxMode] = useState<DocxGenerationMode>(
         initial.docxMode,
     );
+    const [docxEditMode, setDocxEditMode] = useState<DocxEditMode>(
+        initial.docxEditMode,
+    );
+    const [docxTechnicalPrompt, setDocxTechnicalPrompt] = useState(
+        initial.docxTechnicalPrompt,
+    );
 
     useEffect(() => {
         const root = document.documentElement;
@@ -79,12 +102,19 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
         try {
             window.localStorage.setItem(
                 STORAGE_KEY,
-                JSON.stringify({ theme, contrast, emphasis, docxMode }),
+                JSON.stringify({
+                    theme,
+                    contrast,
+                    emphasis,
+                    docxMode,
+                    docxEditMode,
+                    docxTechnicalPrompt,
+                }),
             );
         } catch {
             // ignore
         }
-    }, [theme, contrast, emphasis, docxMode]);
+    }, [theme, contrast, emphasis, docxMode, docxEditMode, docxTechnicalPrompt]);
 
     const value = useMemo<AppearanceContextValue>(
         () => ({
@@ -92,12 +122,16 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
             contrast,
             emphasis,
             docxMode,
+            docxEditMode,
+            docxTechnicalPrompt,
             setTheme,
             setContrast,
             setEmphasis,
             setDocxMode,
+            setDocxEditMode,
+            setDocxTechnicalPrompt,
         }),
-        [theme, contrast, emphasis, docxMode],
+        [theme, contrast, emphasis, docxMode, docxEditMode, docxTechnicalPrompt],
     );
 
     return (

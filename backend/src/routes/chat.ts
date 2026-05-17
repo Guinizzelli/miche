@@ -444,6 +444,12 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         body.system_prompt_language,
     );
     const structuredDocx = body.structured_docx !== false;
+    const docxEditMode =
+        body.docx_edit_mode === "two_pass" ? "two_pass" : "standard";
+    const docxTechnicalPrompt =
+        typeof body.docx_technical_prompt === "string"
+            ? body.docx_technical_prompt
+            : undefined;
 
     devLog("[chat/stream] incoming request", {
         userId,
@@ -451,6 +457,7 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         project_id,
         model,
         structuredDocx,
+        docxEditMode,
         messageCount: messages?.length,
     });
 
@@ -577,6 +584,8 @@ chatRouter.post("/", requireAuth, async (req, res) => {
             model,
             apiKeys,
             structuredDocx,
+            docxEditMode,
+            docxTechnicalPrompt,
             projectId: resolvedProjectId,
         });
 

@@ -288,6 +288,11 @@ Known V1 limitations:
 - Added a per-device DOCX generation mode sent with assistant chat requests:
   - structured mode sends `structured_docx=true` and allows backend-owned improvements;
   - AI freeform mode sends `structured_docx=false` and disables the hard-coded signature block path for that turn.
+- Added a separate per-device DOCX edit mode:
+  - `standard` keeps the previous one-pass editing behavior;
+  - `two_pass` runs a legal/intention pass followed by a smaller technical DOCX planning pass;
+  - the technical prompt is configurable from `Parametres > Personnalisation`;
+  - the second pass receives a compact DOCX structure preview rather than the whole contract, so it can focus on choosing a safe operation.
 - Updated contract signature generation guidance:
   - signatures should be rendered as a table with one cell/column per party;
   - French labels: `Partie`, `Nom du représentant`, `Qualité du représentant`, `Date`;
@@ -303,9 +308,27 @@ Known V1 limitations:
   - the operation replaces the detected final signature block with a backend-owned table;
   - it supports French and English labels and up to 6 signing parties;
   - it accepts `signature_fields` so requests such as adding `Titulaire du droit : X` keep the same compact signature table instead of rewriting it as many table rows;
-  - it writes a clean new DOCX version rather than fake line-by-line Word redlines.
-- Structural DOCX edits do not render Accept/Reject cards or a separate green confirmation card, because they are not Word tracked changes. The UI keeps the normal edited-document download/open card.
-- Added structured edit diagnostics in backend logs: operation, engine path, requested/applied counts, errors, fallback reason, and signature-block detection details.
+  - it preserves the surrounding Word run/paragraph styling when possible, so the generated signature table does not unexpectedly change font;
+  - it creates a clean revised DOCX; Safe DOCX comparison redline is disabled by default after QA showed overbroad redlines on numbered contracts.
+- Added a DOCX edit planner/router in front of the applicator:
+  - safe small edits still go through tracked `replace` / `insert_after`;
+  - adding a new sibling item inside an existing Word list now uses `insert_list_item_after`, which copies the target item's numbering style globally instead of hard-coding a specific clause such as `1.1`;
+  - `insert_list_item_after` requires a distinctive text anchor inside the existing item and rejects marker-only anchors like `(a)`, because Word often stores numbering labels outside paragraph text;
+  - `insert_list_item_after` also rejects parent-clause anchors that already have child subparagraphs, preventing accidental `1.2` insertions when the intended result is a new `(b)`;
+  - explicit clause-block edits now use a local tracked redline for the targeted block, so Michelle can still show one Accept/Reject card without redlining unrelated titles;
+  - clause-block replacement is blocked when it looks like the same clause plus a local addition, so adding a new `(b)` does not redraw the whole article;
+  - final signature blocks use the structural clean-version path;
+  - ambiguous text anchors are blocked instead of guessed;
+  - partial replacement of a numbered clause with child paragraphs is blocked to avoid duplicate `(a)/(b)` children;
+  - manual numbering in replacement text is blocked for normal tracked edits to avoid `1.1 1.1` and `(a) (b)` artifacts.
+- Added two-pass DOCX validation rules:
+  - if the user asks for a new sibling list item, the technical plan must use `insert_list_item_after`;
+  - the planner blocks a whole `replace_clause_block` when the request is clearly a small local addition;
+  - mixed plans are now applied as ordered batches, so a single user request can safely combine `replace`, list insertion, another `replace`, and signature replacement;
+  - once a DOCX has been edited successfully in a turn, duplicate follow-up `edit_document` calls on the same file are blocked to prevent loops and unwanted extra rewrites;
+  - the assistant prompt now explicitly forbids falling back to `generate_docx` when the user asked to modify an existing attached DOCX.
+- Structural DOCX edits do not render Accept/Reject cards or a separate green confirmation card. The UI keeps the normal edited-document download/open card for the generated redline file.
+- Added structured edit diagnostics in backend logs: DOCX edit mode, two-pass intention, technical operation choice, operation batches, engine path, requested/applied counts, errors, fallback reason, duplicate-edit blocks, and signature-block detection details.
 - Kept the public `generate_docx` interface mono-call for now, but the DOCX helpers are moving toward reusable generated sections so a future multi-prompt contract pipeline can split metadata, plan, clauses, signature, and QA.
 
 ### DOCX Findings From Local QA
@@ -313,9 +336,23 @@ Known V1 limitations:
 - Safe DOCX improves DOCX robustness and tracked-change stability, but it does not decide the legal edit strategy by itself.
 - A generated contract can still be legally or structurally weak if the LLM chooses the wrong drafting/editing strategy.
 - Structured DOCX mode reduces repeated layout mistakes for generated contract signatures, but the freeform mode intentionally gives control back to the model.
-- Signature-block edits now use the hybrid reliable path: direct backend-owned block replacement with a clean new document version, not Word redlines.
+- Signature-block edits now use the hybrid reliable path: direct backend-owned block replacement as a clean new document version.
 - Normal fine edits still use Safe DOCX tracked changes, so Accept/Reject remains available where it makes sense.
 - Mike OSS-style full-block regeneration is still useful as a comparison baseline, but Michelle now preserves the same document/version flow for this repeated legal structure.
+- The biggest observed failures before the router/two-pass work were:
+  - the model replaced a whole numbered clause when the request only needed a new `(b)`;
+  - Word numbering was sometimes duplicated as literal text, e.g. `1.1 1.1` or manual `(a)/(b)`;
+  - a target like `Date :` or `Qualite du representant` matched multiple places and caused unsafe retries;
+  - structural signature edits could break the compact 2-column table into many rows;
+  - after a successful edit, the model could keep trying additional edits in the same turn;
+  - Safe DOCX `compareDocuments` over-redlined numbered contracts, including unrelated headings, so comparison redline is disabled by default for structural blocks.
+- The current fix is not a case-by-case patch for one NDA:
+  - the router classifies edit shapes before execution;
+  - list-item insertion copies the target Word numbering and style instead of inventing labels;
+  - ambiguous anchors are refused rather than guessed;
+  - repeated legal blocks such as signatures have backend-owned operations;
+  - two-pass mode separates legal intent from low-level DOCX operation selection.
+- Remaining DOCX caveat: full legal renumbering and a generic semantic `replace_any_block` engine are still future work.
 
 ### Flow / Canvas V2
 
@@ -491,8 +528,12 @@ Known V1 limitations:
   - generated DOCX starts from the existing generator and is normalized by Safe DOCX rather than authored natively by Safe DOCX;
   - multi-paragraph Safe DOCX insertions reuse comma-separated IDs as a compatibility bridge, not a final data model;
   - no complete semantic locator for commands like "delete clause (a)" across all numbering/list variants yet;
-  - `replace_signature_block` exists for final contract signatures, but there is no generic `replace_block` / `replace_range` operation yet for every repeated legal section;
-  - structural DOCX edits currently write a clean replacement version and are therefore not visible as Word markup; only normal tracked edits appear in Accept/Reject review cards;
+  - the DOCX edit planner blocks the most dangerous clause/table ambiguities, but `update_table_cells` is still blocked in V1 unless a safer table-specific operation is added;
+  - `replace_signature_block` and `replace_clause_block` exist for the first repeated legal structures, but there is no generic `replace_block` / `replace_range` operation yet for every section type;
+  - clause-block edits are locally tracked, while signature-block edits still write clean replacement versions by default;
+  - two-pass editing reduces variance, but it is a local browser setting and only applies when the frontend sends `docx_edit_mode=two_pass`;
+  - the technical prompt is configurable, which is useful for QA, but a bad custom prompt can still make the planner refuse edits or choose weaker anchors;
+  - `DOCX_STRUCTURAL_REDLINE=compare` can be used for experiments, but Safe DOCX comparison currently over-redlines some numbered contracts;
   - generated contract signature tables are backend-owned only when structured DOCX mode is enabled; AI freeform mode remains model-authored by design;
   - generation is still a mono-prompt draft plus deterministic helpers, not yet the future multi-prompt contract pipeline;
   - some Word edge cases may still require manual QA.
