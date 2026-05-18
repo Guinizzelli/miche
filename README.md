@@ -19,9 +19,7 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 ### Local Dev Launcher
 
 - Single-window Windows launcher via `launcher.bat`.
-- Start/stop backend and frontend independently.
-- Start backend and frontend together.
-- Restart the full app, or restart only the backend/frontend from the compact main menu.
+- Start, restart, or stop the full local app from a compact main menu.
 - Start the full local stack in one action: Docker engine, MinIO, backend, and frontend.
 - `Stop tout` stops tracked services and also force-stops leftover processes
   still listening on Michelle's local app ports (`3000` and `3001`).
@@ -32,6 +30,9 @@ It is a document-centric legal AI workspace with assistant chat, project documen
 - Check Docker status and try to start Docker in the background for local dependencies.
 - Start/stop the local MinIO container used as S3-compatible object storage
   (`9000` API, `9001` console).
+- Backend/frontend dev services are launched directly through local `tsx` and
+  `next` binaries instead of an extra `npm run dev` process layer, which makes
+  status/stop/restart behavior more reliable on Windows.
 - Runtime PID files are stored in `.launcher/`.
 - Service logs are stored in timestamped files under `logs/`.
 
@@ -329,6 +330,14 @@ Known V1 limitations:
   - the assistant prompt now explicitly forbids falling back to `generate_docx` when the user asked to modify an existing attached DOCX.
 - Structural DOCX edits do not render Accept/Reject cards or a separate green confirmation card. The UI keeps the normal edited-document download/open card for the generated redline file.
 - Added structured edit diagnostics in backend logs: DOCX edit mode, two-pass intention, technical operation choice, operation batches, engine path, requested/applied counts, errors, fallback reason, duplicate-edit blocks, and signature-block detection details.
+- Added token-budget diagnostics in backend logs:
+  - `[token-budget] stream_start` logs system-prompt, message, tool-schema, DOCX mode, and custom technical-prompt character counts;
+  - `[tool-budget] batch_start` and `[tool-budget] batch_result` log tool batches and returned tool-result sizes;
+  - `[tool-budget] read_document_result` and `[tool-budget] find_in_document_result` distinguish full document reads from targeted search snippets;
+  - `[docx-two-pass] technical_call_budget` logs the second-pass prompt/payload/preview sizes.
+- Added same-turn read/edit guards:
+  - once an exact document version has been returned in full, duplicate full reads in the same assistant turn can be suppressed;
+  - once a DOCX has been edited successfully in a turn, duplicate follow-up edits on the same file are blocked to prevent runaway retries.
 - Kept the public `generate_docx` interface mono-call for now, but the DOCX helpers are moving toward reusable generated sections so a future multi-prompt contract pipeline can split metadata, plan, clauses, signature, and QA.
 
 ### DOCX Findings From Local QA
@@ -352,6 +361,15 @@ Known V1 limitations:
   - ambiguous anchors are refused rather than guessed;
   - repeated legal blocks such as signatures have backend-owned operations;
   - two-pass mode separates legal intent from low-level DOCX operation selection.
+- Local usage analysis from minute-level OpenAI usage exports showed the main
+  cost/reliability win came from stopping edit loops:
+  - problematic DOCX runs before the guards used roughly `15-22` model requests,
+    `5-8` edit attempts, and about `75k-91k` input tokens;
+  - later guarded runs used about `7` model requests, `1` edit attempt, and
+    about `33k` input tokens;
+  - this lowers the cost of the complete DOCX run by roughly half or more on
+    the observed NDA tests, even though individual model calls are still fairly
+    heavy because the system prompt and tool schemas remain large.
 - Remaining DOCX caveat: full legal renumbering and a generic semantic `replace_any_block` engine are still future work.
 
 ### Flow / Canvas V2
