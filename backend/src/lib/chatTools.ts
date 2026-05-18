@@ -34,6 +34,18 @@ import {
 
 type DocxEditMode = "standard" | "two_pass";
 
+type TurnReadState = Map<
+    string,
+    {
+        docLabel: string;
+        filename: string;
+        documentId?: string;
+        versionId?: string | null;
+        versionNumber?: number | null;
+        storagePath: string;
+    }
+>;
+
 const STANDARD_FONT_DATA_URL = (() => {
     try {
         const pkgPath = require.resolve("pdfjs-dist/package.json");
@@ -1465,8 +1477,8 @@ async function readDocumentContent(
     write: (s: string) => void,
     docIndex?: DocIndex,
     db?: ReturnType<typeof createServerSupabase>,
-    opts?: { emitEvents?: boolean },
-): Promise<string> {
+    opts?: { emitEvents?: boolean; turnReadState?: TurnReadState },
+): Promise<{ content: string; alreadyRead: boolean }> {
     const emitEvents = opts?.emitEvents ?? true;
     console.log(`[read_document] called with docLabel="${docLabel}"`);
     const docInfo = docStore.get(docLabel);
@@ -1475,7 +1487,7 @@ async function readDocumentContent(
             `[read_document] MISS — docLabel "${docLabel}" not in docStore. Known labels:`,
             Array.from(docStore.keys()),
         );
-        return "Document not found.";
+        return { content: "Document not found.", alreadyRead: false };
     }
     console.log(
         `[read_document] docInfo: filename="${docInfo.filename}", file_type="${docInfo.file_type}", storage_path="${docInfo.storage_path}"`,
@@ -1505,22 +1517,68 @@ async function readDocumentContent(
         // reflects accepted/pending edits rather than the original upload.
         let raw: ArrayBuffer | null = null;
         let sourcePath = docInfo.storage_path;
+        let activeVersion:
+            | Awaited<ReturnType<typeof loadActiveVersion>>
+            | null = null;
         if (documentId && db) {
-            const current = await loadCurrentVersionBytes(documentId, db);
-            if (current) {
-                raw = current.bytes.buffer.slice(
-                    current.bytes.byteOffset,
-                    current.bytes.byteOffset + current.bytes.byteLength,
-                ) as ArrayBuffer;
-                sourcePath = current.storage_path;
+            activeVersion = await loadActiveVersion(documentId, db);
+            if (activeVersion) {
+                sourcePath = activeVersion.storage_path;
+            }
+        }
+
+        const readCacheKey = documentId
+            ? `${documentId}:${activeVersion?.id ?? sourcePath}`
+            : `${docLabel}:${sourcePath}`;
+        if (opts?.turnReadState?.has(readCacheKey)) {
+            const cached = opts.turnReadState.get(readCacheKey)!;
+            console.info("[read_document] duplicate full read suppressed", {
+                docLabel,
+                filename: docInfo.filename,
+                documentId,
+                versionId: cached.versionId,
+                versionNumber: cached.versionNumber,
+                storagePath: cached.storagePath,
+            });
+            if (emitEvents) {
+                write(
+                    `data: ${JSON.stringify({
+                        type: "doc_read",
+                        filename: docInfo.filename,
+                        document_id: documentId,
+                    })}\n\n`,
+                );
+            }
+            return {
+                alreadyRead: true,
+                content: JSON.stringify({
+                    already_read: true,
+                    doc_id: docLabel,
+                    filename: docInfo.filename,
+                    document_id: documentId,
+                    version_id: cached.versionId ?? null,
+                    version_number: cached.versionNumber ?? null,
+                    message:
+                        "This exact document version was already returned in full earlier in this assistant turn. Use that prior tool result already present in context. If you need a precise passage, call find_in_document with a targeted query instead of reading the full document again.",
+                }),
+            };
+        }
+
+        if (activeVersion) {
+            raw = await downloadFile(activeVersion.storage_path);
+            if (raw) {
                 console.log(
                     `[read_document] using current version path="${sourcePath}" (bytes=${raw.byteLength})`,
                 );
             } else {
                 console.log(
-                    `[read_document] loadCurrentVersionBytes returned null for documentId="${documentId}", falling back to original storage_path`,
+                    `[read_document] active version download returned null for documentId="${documentId}", falling back to original storage_path`,
                 );
             }
+        } else if (documentId && db) {
+            console.log(
+                `[read_document] loadActiveVersion returned null for documentId="${documentId}", falling back to original storage_path`,
+            );
         }
         if (!raw) {
             raw = await downloadFile(docInfo.storage_path);
@@ -1535,7 +1593,7 @@ async function readDocumentContent(
                 `[read_document] FAILED to download any bytes for docLabel="${docLabel}" (tried path="${sourcePath}")`,
             );
             emitDocRead();
-            return "Document could not be read.";
+            return { content: "Document could not be read.", alreadyRead: false };
         }
         // Log the first 8 bytes so we can identify real file format regardless
         // of the declared file_type. Valid .docx starts with "PK\x03\x04"
@@ -1596,8 +1654,16 @@ async function readDocumentContent(
         console.log(
             `[read_document] DONE filename="${docInfo.filename}" finalTextLength=${text.length} firstChars=${JSON.stringify(text.slice(0, 120))}`,
         );
+        opts?.turnReadState?.set(readCacheKey, {
+            docLabel,
+            filename: docInfo.filename,
+            documentId,
+            versionId: activeVersion?.id ?? null,
+            versionNumber: activeVersion?.version_number ?? null,
+            storagePath: sourcePath,
+        });
         emitDocRead();
-        return text;
+        return { content: text, alreadyRead: false };
     } catch (err) {
         console.log(
             `[read_document] THREW for docLabel="${docLabel}" filename="${docInfo.filename}":`,
@@ -1607,7 +1673,7 @@ async function readDocumentContent(
             write(
                 `data: ${JSON.stringify({ type: "doc_read", filename: docInfo.filename })}\n\n`,
             );
-        return "Document could not be read.";
+        return { content: "Document could not be read.", alreadyRead: false };
     }
 }
 
@@ -1690,8 +1756,15 @@ async function findInDocumentContent(params: {
             query,
         })}\n\n`,
     );
+    console.info("[tool-budget] find_in_document_internal_scan", {
+        docLabel,
+        filename: docInfo.filename,
+        queryChars: query.length,
+        maxResults,
+        contextChars,
+    });
 
-    const text = await readDocumentContent(
+    const { content: text } = await readDocumentContent(
         docLabel,
         docStore,
         write,
@@ -1896,6 +1969,16 @@ function logDocxTwoPass(stage: string, payload: Record<string, unknown>): void {
     console.info(`[docx-two-pass] ${stage}`, payload);
 }
 
+function roughCharCount(value: unknown): number {
+    if (typeof value === "string") return value.length;
+    if (value == null) return 0;
+    try {
+        return JSON.stringify(value).length;
+    } catch {
+        return String(value).length;
+    }
+}
+
 const DEFAULT_DOCX_TECHNICAL_PROMPT = `You are Michelle's DOCX technical edit planner.
 Return only JSON. Do not write prose.
 Choose the smallest safe DOCX operation.
@@ -1971,6 +2054,13 @@ async function planDocxEditsWithTechnicalCall(params: {
         null,
         2,
     );
+    logDocxTwoPass("technical_call_budget", {
+        documentId: params.documentId,
+        systemPromptChars: systemPrompt.length,
+        userPayloadChars: user.length,
+        initialModelEditsChars: roughCharCount(params.requestedEdits),
+        structuralPreviewChars: roughCharCount(preview),
+    });
     const raw = await completeText({
         model: params.model,
         systemPrompt,
@@ -2060,6 +2150,7 @@ export async function runToolCalls(
     tabularStore?: TabularCellStore,
     docIndex?: DocIndex,
     turnEditState?: TurnEditState,
+    turnReadState?: TurnReadState,
     projectId?: string | null,
     structuredDocx = true,
     docxEditMode: DocxEditMode = "standard",
@@ -2088,6 +2179,15 @@ export async function runToolCalls(
     const workflowsApplied: { workflow_id: string; title: string }[] = [];
     const docsEdited: DocEditedResult[] = [];
 
+    console.info("[tool-budget] batch_start", {
+        calls: toolCalls.map((tc) => tc.function.name),
+        callCount: toolCalls.length,
+        argumentChars: toolCalls.reduce(
+            (sum, tc) => sum + (tc.function.arguments?.length ?? 0),
+            0,
+        ),
+    });
+
     for (const tc of toolCalls) {
         let args: Record<string, unknown> = {};
         try {
@@ -2100,22 +2200,35 @@ export async function runToolCalls(
             const rawDocId = args.doc_id as string;
             const docId =
                 resolveDocLabel(rawDocId, docStore, docIndex) ?? rawDocId;
-            const content = await readDocumentContent(
+            const { content, alreadyRead } = await readDocumentContent(
                 docId,
                 docStore,
                 write,
                 docIndex,
                 db,
+                { turnReadState },
             );
             const filename = docStore.get(docId)?.filename;
             const documentId = docIndex?.[docId]?.document_id;
-            if (filename) docsRead.push({ filename, document_id: documentId });
+            if (filename && !alreadyRead)
+                docsRead.push({ filename, document_id: documentId });
+            const resultContent = filename
+                ? alreadyRead
+                    ? content
+                    : `${citationReminder(docId, filename)}\n\n${content}`
+                : content;
+            console.info("[tool-budget] read_document_result", {
+                docId,
+                filename,
+                documentId,
+                alreadyRead,
+                returnedChars: resultContent.length,
+                rawContentChars: content.length,
+            });
             toolResults.push({
                 role: "tool",
                 tool_call_id: tc.id,
-                content: filename
-                    ? `${citationReminder(docId, filename)}\n\n${content}`
-                    : content,
+                content: resultContent,
             });
         } else if (tc.function.name === "find_in_document") {
             const rawDocId = args.doc_id as string;
@@ -2156,6 +2269,13 @@ export async function runToolCalls(
                     query,
                     total_matches: totalMatches,
                 });
+                console.info("[tool-budget] find_in_document_result", {
+                    docId,
+                    filename,
+                    queryChars: query.length,
+                    totalMatches,
+                    returnedChars: content.length,
+                });
             }
             toolResults.push({ role: "tool", tool_call_id: tc.id, content });
         } else if (tc.function.name === "list_documents") {
@@ -2178,18 +2298,21 @@ export async function runToolCalls(
             );
             const parts: string[] = [];
             for (const docId of docIds) {
-                const content = await readDocumentContent(
+                const { content, alreadyRead } = await readDocumentContent(
                     docId,
                     docStore,
                     write,
                     docIndex,
                     db,
+                    { turnReadState },
                 );
                 const filename = docStore.get(docId)?.filename ?? docId;
                 parts.push(
-                    `--- ${filename} (${docId}) ---\n${citationReminder(docId, filename)}\n\n${content}`,
+                    alreadyRead
+                        ? `--- ${filename} (${docId}) ---\n${content}`
+                        : `--- ${filename} (${docId}) ---\n${citationReminder(docId, filename)}\n\n${content}`,
                 );
-                if (docStore.get(docId)) {
+                if (docStore.get(docId) && !alreadyRead) {
                     const documentId = docIndex?.[docId]?.document_id;
                     docsRead.push({ filename, document_id: documentId });
                 }
@@ -2198,6 +2321,10 @@ export async function runToolCalls(
                 role: "tool",
                 tool_call_id: tc.id,
                 content: parts.join("\n\n"),
+            });
+            console.info("[tool-budget] fetch_documents_result", {
+                requestedDocs: docIds.length,
+                returnedChars: parts.join("\n\n").length,
             });
         } else if (tc.function.name === "list_workflows") {
             const list = workflowStore
@@ -2480,6 +2607,11 @@ export async function runToolCalls(
                 });
 
                 if (result.ok) {
+                    for (const key of Array.from(turnReadState?.keys() ?? [])) {
+                        if (key.startsWith(`${indexed.document_id}:`)) {
+                            turnReadState?.delete(key);
+                        }
+                    }
                     turnEditState?.set(indexed.document_id, {
                         versionId: result.version_id,
                         versionNumber: result.version_number,
@@ -2981,6 +3113,21 @@ export async function runToolCalls(
         }
     }
 
+    console.info("[tool-budget] batch_result", {
+        calls: toolCalls.map((tc) => tc.function.name),
+        resultCount: toolResults.length,
+        returnedChars: toolResults.reduce<number>(
+            (sum, result) =>
+                sum +
+                roughCharCount((result as { content?: unknown }).content ?? ""),
+            0,
+        ),
+        docsRead: docsRead.length,
+        docsFound: docsFound.length,
+        docsEdited: docsEdited.length,
+        docsCreated: docsCreated.length,
+    });
+
     return {
         toolResults,
         docsRead,
@@ -3153,6 +3300,7 @@ export async function runLLMStream(params: {
     // across batches to let subsequent edit_document calls overwrite the
     // turn's existing version instead of creating a new one.
     const turnEditState: TurnEditState = new Map();
+    const turnReadState: TurnReadState = new Map();
     let fullText = "";
     let iterText = "";
     let iterVisibleText = "";
@@ -3221,6 +3369,21 @@ export async function runLLMStream(params: {
             .slice()
             .reverse()
             .find((message) => message.role === "user")?.content ?? "";
+
+    console.info("[token-budget] stream_start", {
+        model: selectedModel,
+        systemPromptChars: systemPrompt.length,
+        messageChars: chatMessages.reduce(
+            (sum, message) => sum + message.content.length,
+            0,
+        ),
+        messageCount: chatMessages.length,
+        toolSchemaChars: roughCharCount(activeTools),
+        toolCount: activeTools.length,
+        structuredDocx,
+        docxEditMode,
+        docxTechnicalPromptChars: (docxTechnicalPrompt ?? "").length,
+    });
 
     await streamChatWithTools({
         model: selectedModel,
@@ -3295,6 +3458,7 @@ export async function runLLMStream(params: {
                 tabularStore,
                 docIndex,
                 turnEditState,
+                turnReadState,
                 projectId,
                 structuredDocx,
                 docxEditMode,

@@ -1,4 +1,18 @@
+param(
+    [ValidateSet("menu", "start-all", "stop-all", "restart-all", "status")]
+    [string]$Command = "menu"
+)
+
 $ErrorActionPreference = "Stop"
+
+# Some shells can inherit both `Path` and `PATH`. PowerShell's Start-Process
+# then fails while building the child environment dictionary. Normalize only
+# this launcher process, leaving the user's machine-wide environment untouched.
+$ProcessPath = [Environment]::GetEnvironmentVariable("Path", "Process")
+if ($ProcessPath) {
+    [Environment]::SetEnvironmentVariable("PATH", $null, "Process")
+    [Environment]::SetEnvironmentVariable("Path", $ProcessPath, "Process")
+}
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $StateDir = Join-Path $Root ".launcher"
@@ -12,11 +26,13 @@ $Services = @{
         Label = "Backend"
         WorkDir = Join-Path $Root "backend"
         Url = "http://localhost:3001"
+        DevCommand = ".\node_modules\.bin\tsx.cmd watch src/index.ts"
     }
     frontend = @{
         Label = "Frontend"
         WorkDir = Join-Path $Root "frontend"
         Url = "http://localhost:3000"
+        DevCommand = ".\node_modules\.bin\next.cmd dev"
     }
 }
 
@@ -167,9 +183,11 @@ function Start-MichelleService($Name) {
     Set-Content -LiteralPath $outLog -Value "[$(Get-Date -Format s)] Starting $($service.Label)..." -Encoding UTF8
     Set-Content -LiteralPath $errLog -Value "" -Encoding UTF8
 
+    $escapedWorkDir = $service.WorkDir -replace "'", "''"
+    $devCommand = "Set-Location -LiteralPath '$escapedWorkDir'; $($service.DevCommand)"
     $proc = Start-Process `
-        -FilePath "npm.cmd" `
-        -ArgumentList @("run", "dev") `
+        -FilePath "powershell.exe" `
+        -ArgumentList @("-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $devCommand) `
         -WorkingDirectory $service.WorkDir `
         -RedirectStandardOutput $outLog `
         -RedirectStandardError $errLog `
@@ -271,16 +289,17 @@ function Stop-AllMichelleServices {
     }
 }
 
-function Restart-MichelleService($Name) {
-    Stop-MichelleService $Name
-    Start-Sleep -Seconds 1
-    Start-MichelleService $Name
+function Start-AllMichelleServices {
+    Start-MichelleService "backend"
+    Start-Sleep -Seconds 2
+    Start-MichelleService "frontend"
 }
 
 function Restart-AllMichelleServices {
-    Restart-MichelleService "backend"
+    Write-Host "Restart complet: stop all puis relance backend + frontend..." -ForegroundColor Cyan
+    Stop-AllMichelleServices
     Start-Sleep -Seconds 2
-    Restart-MichelleService "frontend"
+    Start-AllMichelleServices
 }
 
 function Show-Status {
@@ -612,13 +631,9 @@ function Show-Menu {
     Show-Status
     Write-Host "App"
     Write-Host "  [1] Lancer app"
-    Write-Host "  [2] Restart app"
-    Write-Host "  [3] Stop app"
+    Write-Host "  [2] Restart all"
+    Write-Host "  [3] Stop all"
     Write-Host "  [4] Ouvrir frontend"
-    Write-Host ""
-    Write-Host "Services"
-    Write-Host "  [B] Restart backend"
-    Write-Host "  [F] Restart frontend"
     Write-Host ""
     Write-Host "Secondaire"
     Write-Host "  [L] Logs"
@@ -628,23 +643,25 @@ function Show-Menu {
     Write-Host ""
 }
 
+if ($Command -ne "menu") {
+    switch ($Command) {
+        "start-all" { Start-AllMichelleServices }
+        "stop-all" { Stop-AllMichelleServices }
+        "restart-all" { Restart-AllMichelleServices }
+        "status" { Show-Status }
+    }
+    return
+}
+
 :launcher while ($true) {
     Show-Menu
     $choice = Read-Host "Choix"
     try {
         switch ($choice) {
-            "1" {
-                Start-MichelleService "backend"
-                Start-Sleep -Seconds 2
-                Start-MichelleService "frontend"
-            }
+            "1" { Start-AllMichelleServices }
             "2" { Restart-AllMichelleServices }
             "3" { Stop-AllMichelleServices }
             "4" { Open-Browser $Services.frontend.Url }
-            "b" { Restart-MichelleService "backend" }
-            "B" { Restart-MichelleService "backend" }
-            "f" { Restart-MichelleService "frontend" }
-            "F" { Restart-MichelleService "frontend" }
             "l" { Show-LogsMenu }
             "L" { Show-LogsMenu }
             "d" { Show-InfraMenu }
@@ -658,7 +675,7 @@ function Show-Menu {
         Write-Host "Erreur: $($_.Exception.Message)" -ForegroundColor Red
     }
 
-    if ($choice -notmatch "^(0|1|2|3|4|b|B|f|F|l|L|d|D|r|R)$") {
+    if ($choice -notmatch "^(0|1|2|3|4|l|L|d|D|r|R)$") {
         Write-Host ""
         Read-Host "Entree pour revenir au menu"
     } elseif ($choice -ne "0") {
