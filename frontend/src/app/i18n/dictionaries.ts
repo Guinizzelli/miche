@@ -35,6 +35,16 @@ export type I18nKey =
     | "account.personalization.docx_technical_prompt"
     | "account.personalization.docx_technical_prompt.help"
     | "account.personalization.docx_technical_prompt.reset"
+    | "account.personalization.docx_router"
+    | "account.personalization.docx_router.help"
+    | "account.personalization.docx_router.enabled"
+    | "account.personalization.docx_router.disabled"
+    | "account.personalization.docx_router_limit"
+    | "account.personalization.docx_router_limit.help"
+    | "account.personalization.docx_router_model_mode"
+    | "account.personalization.docx_router_model_mode.same"
+    | "account.personalization.docx_router_model_mode.custom"
+    | "account.personalization.docx_router_model"
     | "account.personalization.contrast.normal"
     | "account.personalization.contrast.high"
     | "account.personalization.emphasis.subtle"
@@ -187,6 +197,18 @@ export const DICTS: Record<Locale, Dict> = {
         "account.personalization.docx_technical_prompt.help":
             "Customize the second pass that converts the legal intent into a strict DOCX operation.",
         "account.personalization.docx_technical_prompt.reset": "Reset",
+        "account.personalization.docx_router": "DOCX pre-router",
+        "account.personalization.docx_router.help":
+            "Use a small routing call before the main answer to send only the DOCX tools needed for this request.",
+        "account.personalization.docx_router.enabled": "Enabled",
+        "account.personalization.docx_router.disabled": "Disabled",
+        "account.personalization.docx_router_limit": "Character limit",
+        "account.personalization.docx_router_limit.help":
+            "If the latest message is longer than this, Michelle skips routing and keeps the current full DOCX toolset.",
+        "account.personalization.docx_router_model_mode": "Router model",
+        "account.personalization.docx_router_model_mode.same": "Same as chat",
+        "account.personalization.docx_router_model_mode.custom": "Dedicated model",
+        "account.personalization.docx_router_model": "Dedicated router model",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "High",
         "account.personalization.emphasis.subtle": "Subtle",
@@ -340,6 +362,18 @@ export const DICTS: Record<Locale, Dict> = {
         "account.personalization.docx_technical_prompt.help":
             "Personnalise le deuxieme appel qui transforme l'intention juridique en operation DOCX stricte.",
         "account.personalization.docx_technical_prompt.reset": "Reinitialiser",
+        "account.personalization.docx_router": "Pre-routeur DOCX",
+        "account.personalization.docx_router.help":
+            "Lance un petit appel de routage avant la reponse principale pour envoyer seulement les outils DOCX utiles.",
+        "account.personalization.docx_router.enabled": "Active",
+        "account.personalization.docx_router.disabled": "Desactive",
+        "account.personalization.docx_router_limit": "Limite de caracteres",
+        "account.personalization.docx_router_limit.help":
+            "Si le dernier message depasse cette limite, Michelle saute le routage et garde le jeu d'outils DOCX complet.",
+        "account.personalization.docx_router_model_mode": "Modele du routeur",
+        "account.personalization.docx_router_model_mode.same": "Meme modele",
+        "account.personalization.docx_router_model_mode.custom": "Modele dedie",
+        "account.personalization.docx_router_model": "Modele dedie au routeur",
         "account.personalization.contrast.normal": "Normal",
         "account.personalization.contrast.high": "Élevé",
         "account.personalization.emphasis.subtle": "Discrète",

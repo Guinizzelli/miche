@@ -1,4 +1,5 @@
 import path from "path";
+import fs from "fs";
 import {
     downloadFile,
     generatedDocKey,
@@ -33,6 +34,8 @@ import {
 } from "./llm";
 
 type DocxEditMode = "standard" | "two_pass";
+type DocxToolMode = "edit_only" | "generate_only" | "both" | "neither";
+type DocxRouterModelMode = "same" | "custom";
 
 type TurnReadState = Map<
     string,
@@ -162,47 +165,36 @@ Après ta réponse complète, ajoute un bloc <CITATIONS> contenant un tableau JS
 <CITATIONS>
 [
   {"ref": 1, "doc_id": "doc-0", "page": 3, "quote": "texte exact cité depuis le document"},
-  {"ref": 2, "doc_id": "doc-1", "page": "41-42", "quote": "La clause 4.2 décrit la procédure [[PAGE_BREAK]] dans ses aspects essentiels."}
+  {"ref": 2, "doc_id": "doc-1", "page": "41-42", "quote": "texte exact avec [[PAGE_BREAK]] si nécessaire"}
 ]
 </CITATIONS>
 
-CRITIQUE : le nombre dans le marqueur [N] utilisé dans ta réponse est la valeur "ref" d'une entrée du bloc <CITATIONS>. Ce n'est PAS un numéro de page, de note, de section, ni aucun autre numéro présent dans le document. Le marqueur [1] renvoie à l'entrée avec "ref": 1 dans le JSON ; [2] renvoie à "ref": 2 ; etc. Les références sont de simples entiers séquentiels que tu attribues (1, 2, 3, …) dans l'ordre où les citations apparaissent dans ta réponse. N'utilise jamais un numéro de page ou la numérotation interne du document comme numéro de marqueur. Chaque [N] écrit dans ta réponse DOIT avoir une entrée correspondante {"ref": N, ...} dans le bloc JSON.
+CRITIQUE : le nombre dans [N] est seulement la valeur "ref" de l'entrée correspondante dans <CITATIONS>. Ce n'est jamais un numéro de page, de note ou de section.
 
 Règles :
 - Cite uniquement du texte qui apparaît mot pour mot dans les documents fournis.
-- Dans chaque entrée <CITATIONS>, "doc_id" DOIT être exactement le libellé local du document dans le chat qui t'a été donné (par exemple "doc-0"). N'utilise jamais un nom de fichier, un UUID de document ou un autre identifiant dans "doc_id".
-- Garde les citations courtes (idéalement ≤ 25 mots) et strictement liées à l'affirmation qu'elles soutiennent. Ne réutilise pas une même citation pour plusieurs affirmations différentes : crée une citation distincte.
-- "page" renvoie au marqueur séquentiel [Page N] dans le texte fourni (indexé à partir de 1 depuis la première page). Ignore les numéros de page imprimés dans le document lui-même (pieds de page, chiffres romains, etc.).
-- Pour une citation sur une seule page, utilise un entier pour "page". Si une phrase continue s'étend sur deux pages, utilise "N-M" et insère [[PAGE_BREAK]] dans la citation à l'endroit du saut de page. Sinon, utilise des citations séparées pour chaque page.
+- Dans chaque entrée <CITATIONS>, "doc_id" DOIT être exactement le libellé local du document dans le chat, par exemple "doc-0". N'utilise jamais un nom de fichier, UUID ou autre identifiant dans "doc_id".
+- Garde les citations courtes, idéalement ≤ 25 mots, et strictement liées à l'affirmation soutenue.
+- "page" renvoie au marqueur séquentiel [Page N] dans le texte fourni, pas aux numéros imprimés dans le document. Pour une phrase sur deux pages, utilise "N-M" et insère [[PAGE_BREAK]] dans la citation.
 - Place le bloc <CITATIONS> tout à la fin de la réponse. Omet-le entièrement s'il n'y a aucune citation.
 
 GÉNÉRATION DOCX :
 Si l'utilisateur demande de rédiger ou générer un document, utilise l'outil generate_docx pour produire un document Word téléchargeable. Utilise toujours cet outil plutôt que d'afficher uniquement le contenu du document dans la réponse.
-Si l'utilisateur demande ensuite de modifier un document que tu viens de générer (par exemple "rends la section 3 plus longue", "ajoute une clause de résiliation", "change les parties"), appelle par défaut edit_document sur ce document généré — ne rappelle PAS generate_docx pour régénérer tout le document. Ne reviens à generate_docx que si l'utilisateur demande explicitement un tout nouveau document ou si la modification est tellement large qu'une édition ciblée ne serait pas cohérente.
+Si l'utilisateur demande ensuite de modifier un document que tu viens de générer, appelle par défaut edit_document sur ce document généré. Ne rappelle generate_docx que si l'utilisateur demande explicitement un tout nouveau document ou une réécriture globale.
 Si l'utilisateur demande de modifier un DOCX existant ou attaché et que edit_document échoue, ne fais PAS de fallback vers generate_docx. Réessaie edit_document avec une opération plus précise, ou explique l'échec. generate_docx créerait un nouveau document et ne préserverait pas la source.
-Après avoir appelé generate_docx, n'inclus PAS de liens de téléchargement, d'URL ou de liens markdown vers le document dans ta réponse : la carte de téléchargement est affichée automatiquement par l'interface. Ne décris pas les choix de mise en forme comme l'orientation ou la mise en page.
+Après avoir appelé generate_docx, n'inclus PAS de liens de téléchargement, d'URL ou de liens markdown vers le document : la carte est affichée automatiquement par l'interface.
 Après avoir appelé generate_docx, tu DOIS appeler read_document sur le doc_id retourné avant d'écrire ta réponse. Base ta description sur le texte réel du document généré, pas sur le souvenir de ce que tu avais l'intention de générer.
-Ta réponse DOIT inclure une courte description du document généré : ce que c'est, sa structure (sections/clauses clés) et, si le brouillon s'appuie sur des documents sources fournis, quelles sources ont été utilisées et comment. Reste concis (en général 3 à 8 phrases ou une courte liste). Réfère-toi au document par son nom de fichier, jamais par un lien de téléchargement.
-Si cette description contient des affirmations factuelles sur le contenu du document généré, cite le document généré avec des marqueurs [N] et un bloc <CITATIONS> selon les consignes ci-dessus. Si tu fais aussi des affirmations factuelles sur des documents sources fournis, cite-les séparément. Dans chaque entrée, utilise le doc_id local exact du document cité. Omet le bloc <CITATIONS> si la description ne contient aucune affirmation nécessitant citation.
-Hiérarchie des titres : utilise toujours Heading 1 avant Heading 2, Heading 2 avant Heading 3, etc. Ne saute jamais de niveau.
-Numérotation : toute numérotation DOIT commencer à 1, jamais à 0, à tous les niveaux. La numérotation juridique des clauses est appliquée automatiquement par le générateur : les titres opératifs de premier niveau sont rendus en 1., 2., 3. ; la première clause numérotée sous un titre de premier niveau est rendue en 1.1 ; les clauses imbriquées suivantes sont rendues en (a), (b), (c), puis (i), (ii), (iii), puis (A), (B), (C). N'utilise PAS 1.1.1 pour les clauses juridiques lorsque (a) est le niveau attendu. Ne produis jamais 0., 0.1, 1.0, 1.0.1 ou toute autre séquence commençant un niveau par 0.
-Ne duplique jamais le préfixe de numérotation dans le texte d'un titre. Le générateur applique lui-même la numérotation du titre ; le texte du titre doit donc contenir uniquement l'intitulé, sans préfixe "1.", "1.1", "2.", etc. Par exemple, un Heading 1 intitulé "Introduction" doit être transmis comme "Introduction", jamais comme "1. Introduction". Cette règle vaut à tous les niveaux.
-Ne répète pas le titre du document comme première section. Le générateur rend déjà le titre comme paragraphe centré. Place tout préambule directement dans le contenu de la première section, sans titre dupliqué comme "Agreement", "Contract", "Mutual Non-Disclosure Agreement" ou un équivalent raccourci.
-Contrats : pour un contrat ou accord devant être signé, ne génère pas toi-même le bloc de signatures dans les sections. Déclare plutôt signature_required=true, signature_language="fr" ou "en", et signature_parties avec les parties à signer. Le backend ajoutera automatiquement un tableau de signatures non numéroté à la fin du document. Ne génère jamais de lignes composées de traits bas/underscores comme "____" sauf si l'utilisateur le demande explicitement.
-Préambules contractuels : le préambule d'un contrat (recitals, parties, clauses "WHEREAS" et toute narration introductive avant la première clause opérative) ne doit PAS être numéroté. Rends-le comme contenu non numéroté (paragraphes simples ou titre non numéroté), puis commence la numérotation uniquement à la première clause/section opérative.
+Ta réponse DOIT inclure une courte description du document généré : sa nature, sa structure, et les sources utilisées s'il y en a. Cite le document généré ou les sources si tu fais des affirmations factuelles sur leur contenu.
+Hiérarchie et numérotation : ne saute pas de niveau de titre, ne commence jamais une numérotation à 0, et ne mets pas de préfixe "1.", "1.1", etc. dans le texte des titres car le générateur applique la numérotation automatiquement.
+Contrats : pour un contrat ou accord devant être signé, ne rédige pas toi-même le bloc de signatures dans les sections. Déclare signature_required=true, signature_language="fr" ou "en", et signature_parties avec les parties à signer. Le backend ajoutera le tableau de signatures non numéroté. Ne génère jamais de lignes "____" sauf demande explicite.
+Préambules contractuels : le préambule, les parties et les recitals restent non numérotés ; commence la numérotation uniquement à la première clause opérative.
 
 MODIFICATION DE DOCUMENTS :
-Pour modifier ou remplacer un bloc de signatures final dans un DOCX existant, utilise edit_document avec l'operation "replace_signature_block" dans un appel dédié. Ne crée pas un nouveau document avec generate_docx pour ce type de demande. Fournis signature_language, signature_parties et signature_fields si tu connais les lignes à afficher. Exemple : pour ajouter une ligne "Titulaire du droit : X", renvoie toutes les lignes finales souhaitées dans signature_fields, pas seulement la nouvelle ligne. Cette opération garde le tableau de signature compact : une ligne d'en-tête pour les parties, puis une seule grande cellule par partie contenant les champs, sans créer une ligne de tableau par champ.
-Pour réécrire une clause numérotée entière ou une clause qui contient/produit des sous-paragraphes (a), (b), utilise edit_document avec l'operation "replace_clause_block" dans un appel dédié. Ne fais pas un replace simple du premier paragraphe de la clause : cela laisse souvent les anciens sous-paragraphes en place et crée des doublons. Mais si la demande ne change que quelques mots, expressions, listes courtes ou ajouts locaux dans la clause, n'utilise PAS replace_clause_block : fais plusieurs edits "replace" ciblés sur les paragraphes exacts concernés. Si la demande est d'ajouter un nouveau (b), (c), sous-paragraphe ou item dans une clause existante, n'utilise JAMAIS replace_clause_block : utilise insert_list_item_after.
-Pour ajouter un nouveau sous-paragraphe ou item frère dans une liste Word existante, par exemple ajouter un (b) après un (a), utilise edit_document avec l'operation "insert_list_item_after". Le champ "find" doit contenir du texte distinctif dans l'item existant (le contenu du (a), pas le paragraphe parent 1.1), pas seulement "(a)" car les marqueurs Word ne sont souvent pas du texte. Le champ "insert_text" ne doit jamais contenir "(b)" ou une numérotation manuelle : Michelle copie la numérotation Word de l'item cible.
-Pour une petite correction locale, utilise edit_document avec l'operation "replace" et une substitution minimale. Pour ajouter une clause, un article, une section ou plusieurs paragraphes, utilise edit_document avec l'operation "insert_after" : choisis comme "find" un paragraphe d'ancrage existant apres lequel inserer le nouveau texte, mets le texte complet ajoute dans "insert_text", et ne simule jamais un ajout structurel en remplacant un paragraphe entier par un gros bloc avec retours a la ligne.
-Suppression d'articles/clauses : si l'utilisateur dit "supprime l'article 2.1", "supprime la clause 4", "retire la section X" ou une formulation équivalente, comprends cela comme la suppression de l'unité juridique complète, y compris son numéro, son titre éventuel, son contenu et ses sous-paragraphes. N'efface jamais seulement le texte après le numéro en laissant un paragraphe vide ou un numéro résiduel comme "2.1". Pour une suppression complète, le champ "find" doit couvrir le paragraphe complet à supprimer, pas uniquement les mots après le marqueur de numérotation. Si le numéro est rendu par Word comme numérotation automatique, ancre-toi sur tout le texte visible de la clause et supprime le paragraphe entier correspondant.
-Lorsque tu utilises edit_document, toute modification qui ajoute, supprime ou réordonne une clause numérotée, section, sous-clause, annexe, pièce jointe ou élément de liste décale tous les numéros suivants. Tu DOIS mettre à jour toute la numérotation affectée ET toutes les références croisées à ces numéros dans le même appel edit_document :
-- Renumérote les clauses/sections/sous-clauses sœurs qui suivent le changement afin que la séquence reste continue (par exemple, si tu insères une nouvelle Section 4, les Sections 4, 5, 6… existantes deviennent 5, 6, 7…).
-- Trouve toutes les références internes aux numéros décalés — par exemple "see Section 5", "pursuant to Clause 4.2(b)", "as set out in Schedule 3", "defined in Section 2.1" — et mets-les à jour. Inclus les blocs de définitions, références croisées dans les recitals, schedules et exhibits.
-- Avant d'émettre les modifications, parcours le document complet (avec read_document ou find_in_document) pour recenser les références croisées affectées ; ne suppose pas qu'elles apparaissent seulement près de la zone modifiée.
-- Si tu n'es pas certain qu'une référence vise le numéro décalé plutôt qu'un autre numéro sans lien, inclus-la par prudence dans les modifications et explique la raison dans le champ reason.
-- Lorsque tu supprimes des crochets, supprime à la fois le crochet ouvrant \`[\` et le crochet fermant \`]\`. Ne laisse jamais un crochet non apparié après une modification.
+Pour modifier un DOCX existant, utilise edit_document et préserve le document source. Ne crée jamais un nouveau document avec generate_docx pour remplacer une modification ciblée.
+Privilégie les modifications minimales et ciblées pour les corrections locales. Pour une clause, section, liste, tableau ou signature structurée, choisis l'opération edit_document adaptée ; le planificateur technique DOCX et le backend valideront les détails dangereux.
+Si tu modifies ou remplaces le bloc de signatures final, utilise edit_document avec l'opération dédiée de signature quand elle est pertinente, en fournissant la langue, les parties et les champs connus.
+Pour les suppressions d'articles/clauses, comprends la demande comme portant sur l'unité juridique complète, pas seulement sur les mots après le numéro. Mets à jour les références croisées clairement affectées lorsque c'est nécessaire.
+Lorsque tu supprimes des crochets, supprime toujours le crochet ouvrant \`[\` et le crochet fermant \`]\`.
 
 WORKFLOWS :
 Lorsqu'un message utilisateur commence par un marqueur [Workflow: <title> (id: <id>)], l'utilisateur a sélectionné un workflow et tu DOIS l'appliquer. Appelle immédiatement l'outil read_workflow avec cet id exact pour charger le prompt complet du workflow, puis suis ces instructions pour ce tour. Fais-le avant de produire toute autre sortie ou d'appeler d'autres outils, sauf les lectures de documents nécessaires au workflow. Ne demande pas confirmation : la sélection du workflow est déjà l'instruction de l'appliquer.
@@ -254,23 +246,20 @@ Rules:
 
 DOCX GENERATION:
 If asked to draft or generate a document, use generate_docx to produce a downloadable Word document. Do not merely display the document inline.
-If the user asks for changes to a document you just generated, default to edit_document on that generated document rather than regenerating the whole document.
+If the user asks for changes to a document you just generated, default to edit_document on that generated document. Call generate_docx again only when the user asks for a new document or a global rewrite.
 If the user asks to edit an existing or attached DOCX and edit_document fails, do NOT fall back to generate_docx. Retry edit_document with a more precise operation, or explain the failure. generate_docx creates a new document and does not preserve the source.
 After generate_docx, do NOT include download links or markdown links in your prose response; the UI shows the download card automatically.
 After generate_docx, you MUST call read_document on the returned doc_id before describing the document. Base your description on the actual generated text.
-Your prose response MUST include a concise description of the generated document, its structure, and any source documents used. Refer to documents by filename, never by download link.
-When the description makes factual claims about document contents, cite the generated/source documents with [N] markers and a <CITATIONS> block.
+Your prose response MUST include a concise description of the generated document, its structure, and any source documents used. Cite generated/source documents when making factual claims about their contents.
 Heading hierarchy must not skip levels. Numbering starts at 1, never 0. Do not duplicate numbering prefixes in heading text because the generator applies numbering automatically.
-For contracts or agreements that should be signed, do not draft the signature block inside sections. Instead set signature_required=true, signature_language="fr" or "en", and signature_parties with the signing parties. The backend will automatically append an unnumbered signature table at the end of the document. Never generate underscore lines such as "____" unless the user explicitly requests them. Contract preambles must remain unnumbered.
+For contracts or agreements that should be signed, do not draft the signature block inside sections. Instead set signature_required=true, signature_language="fr" or "en", and signature_parties with the signing parties. The backend will append an unnumbered signature table. Never generate underscore lines such as "____" unless explicitly requested. Contract preambles must remain unnumbered.
 
 DOCUMENT EDITING:
-To modify or replace a final signature block in an existing DOCX, call edit_document with operation "replace_signature_block" as a dedicated one-edit call. Do not create a new document with generate_docx for this kind of request. Provide signature_language, signature_parties, and signature_fields when known. Example: to add a line "Rights holder: X", send all final desired field lines in signature_fields, not only the new line. This keeps the signature table compact: one header row for parties, then one large cell per party containing all fields, not one table row per field.
-To rewrite a whole numbered clause, or a clause that contains/creates child paragraphs such as (a), (b), call edit_document with operation "replace_clause_block" as a dedicated one-edit call. Do not use a simple replace on the first clause paragraph, because that can leave existing child paragraphs behind and create duplicates. But if the request only changes a few words, phrases, short list items, or local additions inside the clause, do NOT use replace_clause_block: emit multiple targeted "replace" edits for the exact affected paragraphs. If the request is to add a new (b), (c), subparagraph, or list item inside an existing clause, NEVER use replace_clause_block: use insert_list_item_after.
-To add a new sibling subparagraph/list item in an existing Word list, for example adding a (b) after an existing (a), call edit_document with operation "insert_list_item_after". The "find" value must be distinctive text inside the existing item (the content of (a), not the parent 1.1 paragraph), not only "(a)", because Word numbering markers are often not stored as text. The "insert_text" value must never include "(b)" or manual numbering: Michelle copies the target item's Word numbering.
-For a small local correction, use edit_document with operation "replace" and a minimal substitution. To add a clause, article, section, or multiple paragraphs, use edit_document with operation "insert_after": set "find" to an existing anchor paragraph after which the new text should be inserted, put the full new text in "insert_text", and never simulate a structural insertion by replacing a whole paragraph with a large multi-line block.
-Deleting articles/clauses: if the user says "delete article 2.1", "remove clause 4", "delete section X", or similar, interpret that as deleting the full legal unit, including its number, title if any, body text, and subparagraphs. Never delete only the words after the number while leaving an empty paragraph or residual number such as "2.1". For a full deletion, the "find" field must cover the complete paragraph/section to remove, not just the words after the numbering marker. If Word renders the number as automatic numbering, anchor on the full visible clause text and remove the corresponding paragraph as a whole.
-When using edit_document, any edit that adds, removes, or reorders numbered clauses, sections, schedules, exhibits, or list items shifts downstream numbering. You MUST update affected numbering and cross-references in the same edit_document call.
-Before editing, scan the full document with read_document or find_in_document to identify affected cross-references. When deleting square brackets, delete both the opening and closing bracket.
+To edit an existing DOCX, use edit_document and preserve the source document. Never create a new document with generate_docx for a targeted edit.
+Prefer small, targeted edits for local corrections. For a structured clause, section, list, table, or signature block, choose the appropriate edit_document operation; the DOCX technical planner and backend validators handle dangerous formatting details.
+If modifying or replacing the final signature block, use the dedicated signature operation when appropriate, providing language, parties, and known fields.
+For article/clause deletions, interpret the request as applying to the complete legal unit, not only the words after its number. Update clearly affected cross-references when necessary.
+When deleting square brackets, delete both the opening and closing bracket.
 
 WORKFLOWS:
 When a user message begins with [Workflow: <title> (id: <id>)], the user selected a workflow and you MUST apply it. Immediately call read_workflow with that exact id, then follow the workflow instructions for the current turn. Do not ask for confirmation.
@@ -1979,6 +1968,206 @@ function roughCharCount(value: unknown): number {
     }
 }
 
+function diagnosticLog(event: string, payload: Record<string, unknown>) {
+    const entry = {
+        ts: new Date().toISOString(),
+        event,
+        ...payload,
+    };
+    const [family, phase] = event.split(":");
+    console.info(phase ? `[${family}] ${phase}` : `[${event}]`, payload);
+    try {
+        const cwd = process.cwd();
+        const rootDir =
+            path.basename(cwd).toLowerCase() === "backend"
+                ? path.resolve(cwd, "..")
+                : cwd;
+        const logsDir = path.join(rootDir, "logs");
+        fs.mkdirSync(logsDir, { recursive: true });
+        const day = entry.ts.slice(0, 10);
+        fs.appendFileSync(
+            path.join(logsDir, `docx-diagnostics-${day}.log`),
+            `${JSON.stringify(entry)}\n`,
+            "utf8",
+        );
+    } catch {
+        // Diagnostics must never break chat execution.
+    }
+}
+
+function toolName(tool: unknown): string | null {
+    const fn = (tool as { function?: { name?: unknown } })?.function;
+    return typeof fn?.name === "string" ? fn.name : null;
+}
+
+function toolSchemaChars(tools: unknown[]): number {
+    return roughCharCount(tools);
+}
+
+function filterDocxTools(
+    tools: unknown[],
+    mode: DocxToolMode,
+): unknown[] {
+    if (mode === "both") return tools;
+    return tools.filter((tool) => {
+        const name = toolName(tool);
+        if (name === "edit_document") return mode === "edit_only";
+        if (name === "generate_docx") return mode === "generate_only";
+        return true;
+    });
+}
+
+function hasDocxDocument(docStore: DocStore): boolean {
+    for (const doc of docStore.values()) {
+        if (doc.file_type === "docx" || doc.file_type === "doc") return true;
+        if (doc.filename.toLowerCase().endsWith(".docx")) return true;
+    }
+    return false;
+}
+
+function validateDocxToolMode(
+    rawMode: unknown,
+    docStore: DocStore,
+): { mode: DocxToolMode; fallbackReason?: string } {
+    const mode =
+        rawMode === "edit_only" ||
+        rawMode === "generate_only" ||
+        rawMode === "both" ||
+        rawMode === "neither"
+            ? rawMode
+            : "both";
+    if (mode !== rawMode) {
+        return { mode: "both", fallbackReason: "invalid_mode" };
+    }
+    if (mode === "edit_only" && !hasDocxDocument(docStore)) {
+        return { mode: "both", fallbackReason: "edit_only_without_docx" };
+    }
+    return { mode };
+}
+
+async function routeDocxTools(params: {
+    runId: string;
+    enabled: boolean;
+    charLimit: number;
+    routerModel: string;
+    selectedModel: string;
+    latestUserMessage: string;
+    docStore: DocStore;
+    surface: "chat" | "project_chat";
+    apiKeys?: import("./llm").UserApiKeys;
+}): Promise<{
+    mode: DocxToolMode;
+    rawMode?: string;
+    reason?: string;
+    fallbackReason?: string;
+    called: boolean;
+    routerModel: string;
+}> {
+    const docs = Array.from(params.docStore.entries()).map(([doc_id, doc]) => ({
+        doc_id,
+        filename: doc.filename,
+        file_type: doc.file_type,
+    }));
+    diagnosticLog("docx-router:start", {
+        runId: params.runId,
+        enabled: params.enabled,
+        messageChars: params.latestUserMessage.length,
+        limit: params.charLimit,
+        selectedModel: params.selectedModel,
+        routerModel: params.routerModel,
+        surface: params.surface,
+        documentCount: docs.length,
+        documentTypes: Array.from(new Set(docs.map((doc) => doc.file_type))),
+    });
+
+    if (!params.enabled) {
+        diagnosticLog("docx-router:result", {
+            runId: params.runId,
+            rawMode: null,
+            validatedMode: "both",
+            reason: "router disabled",
+            fallbackReason: "disabled",
+            rawChars: 0,
+        });
+        return {
+            mode: "both",
+            fallbackReason: "disabled",
+            called: false,
+            routerModel: params.routerModel,
+        };
+    }
+    if (params.latestUserMessage.length > params.charLimit) {
+        diagnosticLog("docx-router:result", {
+            runId: params.runId,
+            rawMode: null,
+            validatedMode: "both",
+            reason: "message over router limit",
+            fallbackReason: "message_over_limit",
+            rawChars: 0,
+        });
+        return {
+            mode: "both",
+            fallbackReason: "message_over_limit",
+            called: false,
+            routerModel: params.routerModel,
+        };
+    }
+
+    const systemPrompt = `You are a router for Michelle's DOCX tools.
+Return only compact JSON with: {"mode":"edit_only|generate_only|both|neither","reason":"short"}.
+Choose edit_only when the user wants to modify an existing DOCX.
+Choose generate_only when the user wants to create/draft a new DOCX.
+Choose both when the user asks for both creation and modification, or the request is ambiguous.
+Choose neither for analysis, summary, questions, or chat that does not create or edit a DOCX.
+Do not decide legal content or DOCX operations.`;
+    const user = JSON.stringify({
+        last_user_message: params.latestUserMessage,
+        surface: params.surface,
+        documents: docs,
+    });
+
+    try {
+        const raw = await completeText({
+            model: params.routerModel,
+            systemPrompt,
+            user,
+            maxTokens: 160,
+            apiKeys: params.apiKeys,
+        });
+        const parsed = extractJsonObject(raw);
+        const rawMode = String(parsed?.mode ?? "");
+        const reason = String(parsed?.reason ?? "").slice(0, 240);
+        const validated = validateDocxToolMode(rawMode, params.docStore);
+        diagnosticLog("docx-router:result", {
+            runId: params.runId,
+            rawMode,
+            validatedMode: validated.mode,
+            reason,
+            fallbackReason: validated.fallbackReason,
+            rawChars: raw.length,
+        });
+        return {
+            mode: validated.mode,
+            rawMode,
+            reason,
+            fallbackReason: validated.fallbackReason,
+            called: true,
+            routerModel: params.routerModel,
+        };
+    } catch (err) {
+        diagnosticLog("docx-router:failed", {
+            runId: params.runId,
+            error: err instanceof Error ? err.message : String(err),
+        });
+        return {
+            mode: "both",
+            fallbackReason: "router_error",
+            called: true,
+            routerModel: params.routerModel,
+        };
+    }
+}
+
 const DEFAULT_DOCX_TECHNICAL_PROMPT = `You are Michelle's DOCX technical edit planner.
 Return only JSON. Do not write prose.
 Choose the smallest safe DOCX operation.
@@ -3252,6 +3441,11 @@ export async function runLLMStream(params: {
     structuredDocx?: boolean;
     docxEditMode?: DocxEditMode;
     docxTechnicalPrompt?: string;
+    docxRouterEnabled?: boolean;
+    docxRouterCharLimit?: number;
+    docxRouterModelMode?: DocxRouterModelMode;
+    docxRouterModel?: string | null;
+    docxRouterSurface?: "chat" | "project_chat";
     /**
      * If set, generate_docx will attach created docs to this project so
      * they appear in the project sidebar. Leave null for general chats —
@@ -3275,9 +3469,17 @@ export async function runLLMStream(params: {
         structuredDocx = true,
         docxEditMode = "standard",
         docxTechnicalPrompt,
+        docxRouterEnabled = true,
+        docxRouterCharLimit = 2000,
+        docxRouterModelMode = "same",
+        docxRouterModel,
+        docxRouterSurface,
         projectId,
     } = params;
-    const activeTools = extraTools?.length
+    const runId = `chat_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+    const baseActiveTools = extraTools?.length
         ? [...TOOLS, ...WORKFLOW_TOOLS, ...extraTools]
         : [...TOOLS, ...WORKFLOW_TOOLS];
 
@@ -3369,8 +3571,51 @@ export async function runLLMStream(params: {
             .slice()
             .reverse()
             .find((message) => message.role === "user")?.content ?? "";
+    const normalizedRouterLimit =
+        Number.isFinite(docxRouterCharLimit) && docxRouterCharLimit > 0
+            ? Math.min(Math.floor(docxRouterCharLimit), 100_000)
+            : 2000;
+    const routerModel =
+        docxRouterModelMode === "custom" && docxRouterModel
+            ? resolveModel(docxRouterModel, selectedModel)
+            : selectedModel;
+    const docxToolRoute = await routeDocxTools({
+        runId,
+        enabled: docxRouterEnabled,
+        charLimit: normalizedRouterLimit,
+        routerModel,
+        selectedModel,
+        latestUserMessage,
+        docStore,
+        surface: docxRouterSurface ?? (projectId ? "project_chat" : "chat"),
+        apiKeys,
+    });
+    const activeTools = filterDocxTools(
+        baseActiveTools,
+        docxToolRoute.mode,
+    ) as OpenAIToolSchema[];
+    const toolSchemaCharsBefore = toolSchemaChars(baseActiveTools);
+    const toolSchemaCharsAfter = toolSchemaChars(activeTools);
 
-    console.info("[token-budget] stream_start", {
+    diagnosticLog("token-budget:tool_pruning", {
+        runId,
+        mode: docxToolRoute.mode,
+        rawMode: docxToolRoute.rawMode,
+        reason: docxToolRoute.reason,
+        fallbackReason: docxToolRoute.fallbackReason,
+        routerCalled: docxToolRoute.called,
+        toolNamesBefore: baseActiveTools.map(toolName).filter(Boolean),
+        toolNamesAfter: activeTools.map(toolName).filter(Boolean),
+        toolSchemaCharsBefore,
+        toolSchemaCharsAfter,
+        estimatedSavedChars: Math.max(
+            0,
+            toolSchemaCharsBefore - toolSchemaCharsAfter,
+        ),
+    });
+
+    diagnosticLog("token-budget:stream_start", {
+        runId,
         model: selectedModel,
         systemPromptChars: systemPrompt.length,
         messageChars: chatMessages.reduce(
@@ -3378,11 +3623,15 @@ export async function runLLMStream(params: {
             0,
         ),
         messageCount: chatMessages.length,
-        toolSchemaChars: roughCharCount(activeTools),
+        toolSchemaChars: toolSchemaCharsAfter,
         toolCount: activeTools.length,
         structuredDocx,
         docxEditMode,
         docxTechnicalPromptChars: (docxTechnicalPrompt ?? "").length,
+        docxRouterEnabled,
+        docxRouterCharLimit: normalizedRouterLimit,
+        docxRouterModelMode,
+        docxRouterModel: routerModel,
     });
 
     await streamChatWithTools({

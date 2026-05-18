@@ -40,7 +40,15 @@ export function useAssistantChat({
         setNewChatMessages,
     } = useChatHistoryContext();
     const { systemPromptLocale } = useI18n();
-    const { docxMode, docxEditMode, docxTechnicalPrompt } = useAppearance();
+    const {
+        docxMode,
+        docxEditMode,
+        docxTechnicalPrompt,
+        docxRouterEnabled,
+        docxRouterCharLimit,
+        docxRouterModelMode,
+        docxRouterModel,
+    } = useAppearance();
     const { generate: generateTitle } = useGenerateChatTitle();
 
     const [messages, setMessages] = useState<MikeMessage[]>(initialMessages);
@@ -375,6 +383,13 @@ export function useAssistantChat({
                            docxEditMode === "two_pass"
                                ? docxTechnicalPrompt
                                : undefined,
+                       docx_router_enabled: docxRouterEnabled,
+                       docx_router_char_limit: docxRouterCharLimit,
+                       docx_router_model_mode: docxRouterModelMode,
+                       docx_router_model:
+                           docxRouterModelMode === "custom"
+                               ? docxRouterModel
+                               : undefined,
                        signal: controller.signal,
                    })
                 : streamChat({
@@ -387,6 +402,13 @@ export function useAssistantChat({
                       docx_technical_prompt:
                           docxEditMode === "two_pass"
                               ? docxTechnicalPrompt
+                              : undefined,
+                      docx_router_enabled: docxRouterEnabled,
+                      docx_router_char_limit: docxRouterCharLimit,
+                      docx_router_model_mode: docxRouterModelMode,
+                      docx_router_model:
+                          docxRouterModelMode === "custom"
+                              ? docxRouterModel
                               : undefined,
                       signal: controller.signal,
                   }));

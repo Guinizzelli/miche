@@ -35,6 +35,9 @@ It is a document-centric legal AI workspace with assistant chat, project documen
   status/stop/restart behavior more reliable on Windows.
 - Runtime PID files are stored in `.launcher/`.
 - Service logs are stored in timestamped files under `logs/`.
+- DOCX/token diagnostics are also written independently to
+  `logs/docx-diagnostics-YYYY-MM-DD.log`, so router and token-budget checks
+  remain visible even when a backend process was started outside the launcher.
 
 ### Legal Assistant
 
@@ -294,6 +297,11 @@ Known V1 limitations:
   - `two_pass` runs a legal/intention pass followed by a smaller technical DOCX planning pass;
   - the technical prompt is configurable from `Parametres > Personnalisation`;
   - the second pass receives a compact DOCX structure preview rather than the whole contract, so it can focus on choosing a safe operation.
+- Added a per-device DOCX pre-router preference in `Parametres > Personnalisation`:
+  - enabled by default;
+  - default latest-message limit: `2000` characters;
+  - model mode: same model as the chat, or a dedicated router model;
+  - long messages over the limit skip routing and keep the previous full-tool behavior to preserve quality.
 - Updated contract signature generation guidance:
   - signatures should be rendered as a table with one cell/column per party;
   - French labels: `Partie`, `Nom du représentant`, `Qualité du représentant`, `Date`;
@@ -332,13 +340,56 @@ Known V1 limitations:
 - Added structured edit diagnostics in backend logs: DOCX edit mode, two-pass intention, technical operation choice, operation batches, engine path, requested/applied counts, errors, fallback reason, duplicate-edit blocks, and signature-block detection details.
 - Added token-budget diagnostics in backend logs:
   - `[token-budget] stream_start` logs system-prompt, message, tool-schema, DOCX mode, and custom technical-prompt character counts;
+  - `[docx-router] start/result` logs whether the DOCX pre-router ran, the selected model, the message length, the validated routing mode, and fallback reasons;
+  - `[token-budget] tool_pruning` logs tool names before/after pruning, tool-schema characters before/after, and estimated saved characters;
   - `[tool-budget] batch_start` and `[tool-budget] batch_result` log tool batches and returned tool-result sizes;
   - `[tool-budget] read_document_result` and `[tool-budget] find_in_document_result` distinguish full document reads from targeted search snippets;
   - `[docx-two-pass] technical_call_budget` logs the second-pass prompt/payload/preview sizes.
+- Added durable JSONL diagnostics under `logs/docx-diagnostics-YYYY-MM-DD.log`:
+  - every chat run gets a shared `runId`;
+  - entries include `docx-router:start`, `docx-router:result`, `token-budget:tool_pruning`, and `token-budget:stream_start`;
+  - this makes before/after comparisons possible even if stdout/stderr logs are not captured by the launcher.
 - Added same-turn read/edit guards:
   - once an exact document version has been returned in full, duplicate full reads in the same assistant turn can be suppressed;
   - once a DOCX has been edited successfully in a turn, duplicate follow-up edits on the same file are blocked to prevent runaway retries.
 - Kept the public `generate_docx` interface mono-call for now, but the DOCX helpers are moving toward reusable generated sections so a future multi-prompt contract pipeline can split metadata, plan, clauses, signature, and QA.
+
+### Token Consumption Optimizations
+
+- Assistant system prompts were harmonized and shortened:
+  - French prompt reduced from about `13.7k` to about `6.6k` characters;
+  - English prompt reduced from about `7.6k` to about `5.0k` characters;
+  - detailed Word/DOCX mechanics moved out of the main prompt and into the
+    two-pass technical planner/backend validators where possible.
+- Added a lightweight DOCX pre-router before the main model call:
+  - possible modes: `edit_only`, `generate_only`, `both`, `neither`;
+  - `edit_only` keeps `edit_document` but removes `generate_docx`;
+  - `generate_only` keeps `generate_docx` but removes `edit_document`;
+  - `both` preserves the previous full DOCX toolset;
+  - `neither` removes the heavy create/edit DOCX tools while keeping document read/search tools.
+- Routing is conservative:
+  - disabled router, invalid JSON, API error, unknown mode, ambiguous requests,
+    or messages over the configured character limit fall back to `both`;
+  - `edit_only` without an available DOCX also falls back to `both`;
+  - the router only decides which large tools to send, not the legal edit strategy.
+- Measured local QA example:
+  - prompt: short generation-only NDA request;
+  - without router: `toolSchemaCharsBefore=7884`, `toolSchemaCharsAfter=7884`;
+  - with router: mode `generate_only`, `edit_document` removed,
+    `toolSchemaCharsAfter=4410`;
+  - observed tool-schema saving: `3474` characters for the main model call.
+- Important caveat:
+  - when router model mode is `same`, the pre-router itself is an additional
+    small call using the chat model;
+  - CSV OpenAI usage rows for `gpt-5.4-nano` in these tests were from chat-title
+    generation, not the DOCX pre-router;
+  - net savings depend on request type, cache behavior, and whether the avoided
+    tool schema outweighs the extra routing call.
+- Next likely token wins:
+  - avoid sending workflow tools unless a workflow is selected or relevant;
+  - shorten heavy tool descriptions further;
+  - keep improving duplicate read/edit guards so later tool turns do not re-read
+    the same full DOCX unnecessarily.
 
 ### DOCX Findings From Local QA
 
