@@ -48,6 +48,10 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
         structured_docx,
         docx_edit_mode,
         docx_technical_prompt,
+        docx_router_enabled,
+        docx_router_char_limit,
+        docx_router_model_mode,
+        docx_router_model,
     } = req.body as {
             messages: ChatMessage[];
             chat_id?: string;
@@ -58,6 +62,10 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             structured_docx?: unknown;
             docx_edit_mode?: unknown;
             docx_technical_prompt?: unknown;
+            docx_router_enabled?: unknown;
+            docx_router_char_limit?: unknown;
+            docx_router_model_mode?: unknown;
+            docx_router_model?: unknown;
         };
     const systemPromptLanguage =
         normalizeSystemPromptLanguage(system_prompt_language);
@@ -68,6 +76,15 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
         typeof docx_technical_prompt === "string"
             ? docx_technical_prompt
             : undefined;
+    const docxRouterEnabled = docx_router_enabled !== false;
+    const docxRouterCharLimit =
+        typeof docx_router_char_limit === "number"
+            ? docx_router_char_limit
+            : undefined;
+    const docxRouterModelMode =
+        docx_router_model_mode === "custom" ? "custom" : "same";
+    const docxRouterModel =
+        typeof docx_router_model === "string" ? docx_router_model : undefined;
 
     const db = createServerSupabase();
 
@@ -211,6 +228,11 @@ projectChatRouter.post("/", requireAuth, async (req, res) => {
             structuredDocx,
             docxEditMode,
             docxTechnicalPrompt,
+            docxRouterEnabled,
+            docxRouterCharLimit,
+            docxRouterModelMode,
+            docxRouterModel,
+            docxRouterSurface: "project_chat",
             projectId,
         });
 

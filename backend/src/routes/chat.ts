@@ -450,6 +450,17 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         typeof body.docx_technical_prompt === "string"
             ? body.docx_technical_prompt
             : undefined;
+    const docxRouterEnabled = body.docx_router_enabled !== false;
+    const docxRouterCharLimit =
+        typeof body.docx_router_char_limit === "number"
+            ? body.docx_router_char_limit
+            : undefined;
+    const docxRouterModelMode =
+        body.docx_router_model_mode === "custom" ? "custom" : "same";
+    const docxRouterModel =
+        typeof body.docx_router_model === "string"
+            ? body.docx_router_model
+            : undefined;
 
     devLog("[chat/stream] incoming request", {
         userId,
@@ -458,6 +469,9 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         model,
         structuredDocx,
         docxEditMode,
+        docxRouterEnabled,
+        docxRouterCharLimit,
+        docxRouterModelMode,
         messageCount: messages?.length,
     });
 
@@ -586,6 +600,11 @@ chatRouter.post("/", requireAuth, async (req, res) => {
             structuredDocx,
             docxEditMode,
             docxTechnicalPrompt,
+            docxRouterEnabled,
+            docxRouterCharLimit,
+            docxRouterModelMode,
+            docxRouterModel,
+            docxRouterSurface: "chat",
             projectId: resolvedProjectId,
         });
 

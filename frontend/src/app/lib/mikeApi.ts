@@ -567,6 +567,10 @@ export async function streamChat(payload: {
     structured_docx?: boolean;
     docx_edit_mode?: "standard" | "two_pass";
     docx_technical_prompt?: string;
+    docx_router_enabled?: boolean;
+    docx_router_char_limit?: number;
+    docx_router_model_mode?: "same" | "custom";
+    docx_router_model?: string | null;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { signal, ...body } = payload;
@@ -601,6 +605,10 @@ export async function streamProjectChat(payload: {
     structured_docx?: boolean;
     docx_edit_mode?: "standard" | "two_pass";
     docx_technical_prompt?: string;
+    docx_router_enabled?: boolean;
+    docx_router_char_limit?: number;
+    docx_router_model_mode?: "same" | "custom";
+    docx_router_model?: string | null;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { projectId, signal, ...body } = payload;
