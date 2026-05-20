@@ -480,6 +480,20 @@ export async function downloadDocumentsZip(
     return response.blob();
 }
 
+export async function downloadGeneratedFile(downloadUrl: string): Promise<Blob> {
+    const authHeaders = await getAuthHeader();
+    const response = await fetch(`${API_BASE}${downloadUrl}`, {
+        headers: {
+            ...authHeaders,
+        },
+    });
+    if (!response.ok) {
+        const detail = await response.text();
+        throw new Error(detail || `API error: ${response.status}`);
+    }
+    return response.blob();
+}
+
 // ---------------------------------------------------------------------------
 // Chat
 // ---------------------------------------------------------------------------
@@ -912,6 +926,49 @@ export async function updateWorkflow(
     });
 }
 
+export async function mapWorkflowToPipelex(payload: {
+    workflowId: string;
+    flow_config: unknown;
+}): Promise<{
+    ok: boolean;
+    method: string;
+    methodPath: string;
+    stdout: string;
+    stderr: string;
+    error?: string;
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/pipelex-map`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ flow_config: payload.flow_config }),
+    });
+}
+
+export async function generateWorkflowWithPipelex(payload: {
+    workflowId: string;
+    prompt: string;
+    model?: string;
+}): Promise<{
+    flow_config: unknown;
+    pipelex: {
+        ok: boolean;
+        method: string;
+        methodPath: string;
+        stdout: string;
+        stderr: string;
+        error?: string;
+    };
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/pipelex-generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            prompt: payload.prompt,
+            model: payload.model,
+        }),
+    });
+}
+
 export async function deleteWorkflow(workflowId: string): Promise<void> {
     await apiRequest(`/workflows/${workflowId}`, { method: "DELETE" });
 }
@@ -1010,6 +1067,9 @@ export async function updateWorkflowRunInputs(runId: string, inputs: Record<stri
 export async function streamWorkflowRunExecute(payload: {
     runId: string;
     model?: string;
+    engine?: "mike" | "pipelex";
+    pipelex_dry_run?: boolean;
+    generate_docx?: boolean;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { runId, signal, ...body } = payload;

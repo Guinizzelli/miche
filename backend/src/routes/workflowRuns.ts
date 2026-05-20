@@ -1,4 +1,5 @@
 import { Router } from "express";
+import crypto from "crypto";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
 import { checkProjectAccess } from "../lib/access";
@@ -15,6 +16,10 @@ import {
 } from "../lib/chatTools";
 import { downloadFile } from "../lib/storage";
 import { extractDocxBodyText } from "../lib/docxTrackedChanges";
+import { renderGeneratedDocxWithSafeDocx, type GeneratedSection } from "../lib/docxGeneration";
+import { buildDownloadUrl } from "../lib/downloadTokens";
+import { runFlowWithPipelex } from "../lib/pipelexCanvas";
+import { generatedDocKey, uploadFile } from "../lib/storage";
 import { getUserApiKeys } from "../lib/userSettings";
 
 export const workflowRunsRouter = Router();
@@ -105,6 +110,14 @@ type WorkflowRunRecord = {
   outputs: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
+};
+
+type GeneratedWorkflowDocx = {
+  filename: string;
+  download_url: string;
+  document_id: string;
+  version_id: string;
+  version_number: number;
 };
 
 function isFlowConfigV1(value: unknown): value is FlowConfigV1 {
@@ -244,6 +257,96 @@ async function documentTextForRun(params: {
   return `--- ${filename} ---\n\n${text || "(No text extracted.)"}`;
 }
 
+function safeDocxFilename(title: string): string {
+  const stem = title.replace(/[^a-zA-Z0-9 _-]/g, "").trim().slice(0, 70) || "analyse-workflow";
+  return stem.toLowerCase().endsWith(".docx") ? stem : `${stem}.docx`;
+}
+
+function finalTextToDocxSections(text: string): GeneratedSection[] {
+  const sections: GeneratedSection[] = [];
+  const lines = text.split(/\r?\n/);
+  let current: GeneratedSection | null = null;
+  const flush = () => {
+    if (current && ((current.heading ?? "").trim() || (current.content ?? "").trim())) {
+      sections.push(current);
+    }
+    current = null;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      flush();
+      current = { heading: heading[2].trim(), level: heading[1].length - 1, content: "" };
+      continue;
+    }
+    if (!current) current = { heading: "Analyse", level: 0, content: "" };
+    current.content = `${current.content ?? ""}${line}\n`;
+  }
+  flush();
+  return sections.length ? sections : [{ heading: "Analyse", content: text, level: 0 }];
+}
+
+async function createWorkflowDocx(params: {
+  db: Db;
+  userId: string;
+  projectId: string | null;
+  workflowTitle: string;
+  finalText: string;
+}): Promise<GeneratedWorkflowDocx> {
+  const filename = safeDocxFilename(`${params.workflowTitle} - analyse`);
+  const buffer = await renderGeneratedDocxWithSafeDocx(
+    params.workflowTitle || "Analyse workflow",
+    finalTextToDocxSections(params.finalText),
+  );
+  const documentId = crypto.randomUUID();
+  const storagePath = generatedDocKey(params.userId, documentId.replace(/-/g, ""), filename);
+  await uploadFile(
+    storagePath,
+    buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  );
+
+  const { data: doc, error: docErr } = await params.db
+    .from("documents")
+    .insert({
+      id: documentId,
+      project_id: params.projectId,
+      filename,
+      file_type: "docx",
+      user_id: params.userId,
+      size_bytes: buffer.byteLength,
+      status: "ready",
+    })
+    .select("id")
+    .single();
+  if (docErr || !doc?.id) throw new Error(docErr?.message || "Failed to create workflow DOCX document.");
+
+  const { data: version, error: versionErr } = await params.db
+    .from("document_versions")
+    .insert({
+      document_id: doc.id,
+      version_number: 1,
+      storage_path: storagePath,
+      source: "generated",
+      display_name: filename,
+    })
+    .select("id")
+    .single();
+  if (versionErr || !version?.id) throw new Error(versionErr?.message || "Failed to create workflow DOCX version.");
+
+  await params.db.from("documents").update({ current_version_id: version.id }).eq("id", doc.id);
+
+  return {
+    filename,
+    download_url: buildDownloadUrl(storagePath, filename),
+    document_id: doc.id,
+    version_id: version.id,
+    version_number: 1,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Runs
 // ---------------------------------------------------------------------------
@@ -347,7 +450,13 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { runId } = req.params;
-  const { model } = req.body as { model?: string };
+  const { model, engine, pipelex_dry_run, generate_docx } = req.body as {
+    model?: string;
+    engine?: "mike" | "pipelex";
+    pipelex_dry_run?: boolean;
+    generate_docx?: boolean;
+  };
+  const usePipelex = engine === "pipelex";
 
   const db = createServerSupabase();
   const run = await loadRunOr404(runId, userId, db);
@@ -440,6 +549,75 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
     }
     vars.documents = docParts.join("\n\n");
 
+    const apiKeys = await getUserApiKeys(userId, db);
+
+    if (usePipelex) {
+      const openaiApiKey =
+        apiKeys.openai?.trim() ||
+        process.env.OPENAI_API_KEY?.trim() ||
+        (pipelex_dry_run === true ? "dummy-for-dry-run" : "");
+      if (!openaiApiKey) {
+        throw new Error("Pipelex mode requires an OpenAI API key in Mike settings or OPENAI_API_KEY.");
+      }
+
+      console.info("[workflow-runs] pipelex_execute_start", {
+        run_id: runId,
+        workflow_id: run.workflow_id,
+        user_id: userId,
+        document_count: readyDocs.length,
+        input_keys: Object.keys(vars),
+        dry_run: pipelex_dry_run === true,
+      });
+      sendEvent({ type: "tool_call_start", name: "pipelex_canvas", isStreaming: true });
+      const result = await runFlowWithPipelex({
+        flow: flowConfigRaw,
+        title: typeof wf.title === "string" ? wf.title : "Mike Canvas Pipelex Run",
+        inputs: vars,
+        openaiApiKey,
+        dryRun: pipelex_dry_run === true,
+      });
+      const outputs = {
+        ...(run.outputs ?? {}),
+        final: result.finalText,
+        pipelex: {
+          enabled: true,
+          dry_run: pipelex_dry_run === true,
+          output_dir: result.outputDir,
+          method_path: result.methodPath,
+        },
+      };
+      let docx: GeneratedWorkflowDocx | null = null;
+      if (generate_docx === true) {
+        docx = await createWorkflowDocx({
+          db,
+          userId,
+          projectId,
+          workflowTitle: typeof wf.title === "string" ? wf.title : "Analyse workflow",
+          finalText: result.finalText,
+        });
+        Object.assign(outputs, { docx });
+      }
+      await db
+        .from("workflow_runs")
+        .update({ status: "completed", model: "pipelex:$writing-factual-cheap", outputs, updated_at: new Date().toISOString() })
+        .eq("id", runId)
+        .eq("user_id", userId);
+
+      console.info("[workflow-runs] pipelex_execute_completed", {
+        run_id: runId,
+        workflow_id: run.workflow_id,
+        output_dir: result.outputDir,
+        method_path: result.methodPath,
+        final_text_length: result.finalText.length,
+      });
+      sendEvent({ type: "content", text: result.finalText });
+      if (docx) sendEvent({ type: "doc_created", ...docx });
+      sendEvent({ type: "final_output", text: result.finalText });
+      sendEvent({ type: "workflow_run_completed", run_id: runId, engine: "pipelex" });
+      write("data: [DONE]\n\n");
+      return;
+    }
+
     // Execute steps (v1.6: supports linear + condition/switch branches).
     let lastOutputVar = "final";
     let lastOutputText = "";
@@ -494,8 +672,6 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
     const visited = new Set<string>();
     const maxSteps = Math.max(1, flowConfigRaw.steps.length * 3);
     let cursorId: string | null = flowConfigRaw.steps[0]?.id ?? null;
-    const apiKeys = await getUserApiKeys(userId, db);
-
     for (const step of flowConfigRaw.steps) {
       if (step.type !== "prompt") continue;
       const rawModel = step.config?.model?.trim() || FLOW_DEFAULT_PROMPT_MODEL;
@@ -608,12 +784,24 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       [lastOutputVar]: lastOutputText,
       final: finalText,
     };
+    let docx: GeneratedWorkflowDocx | null = null;
+    if (generate_docx === true) {
+      docx = await createWorkflowDocx({
+        db,
+        userId,
+        projectId,
+        workflowTitle: typeof wf.title === "string" ? wf.title : "Analyse workflow",
+        finalText,
+      });
+      Object.assign(outputs, { docx });
+    }
     await db
       .from("workflow_runs")
       .update({ status: "completed", outputs, updated_at: new Date().toISOString() })
       .eq("id", runId)
       .eq("user_id", userId);
 
+    if (docx) sendEvent({ type: "doc_created", ...docx });
     sendEvent({ type: "final_output", text: finalText });
     sendEvent({ type: "workflow_run_completed", run_id: runId });
     write("data: [DONE]\n\n");

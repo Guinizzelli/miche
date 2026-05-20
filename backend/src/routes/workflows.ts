@@ -2,6 +2,9 @@ import { Router } from "express";
 import { createClient } from "@supabase/supabase-js";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
+import { mapFlowWithPipelex } from "../lib/pipelexCanvas";
+import { completeText, providerForModel, resolveModel } from "../lib/llm";
+import { getUserApiKeys } from "../lib/userSettings";
 
 function getAdminClient() {
   return createClient(
@@ -21,6 +24,66 @@ type WorkflowRecord = {
   is_system: boolean;
   [key: string]: unknown;
 };
+
+type GeneratedFlowConfig = {
+  version: 1;
+  steps: unknown[];
+};
+
+const PIPELEX_GENERATE_DEFAULT_MODEL = "gpt-5.5";
+
+function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("The model did not return a JSON object.");
+  return JSON.parse(candidate.slice(start, end + 1));
+}
+
+function assertGeneratedFlowConfig(value: unknown): asserts value is GeneratedFlowConfig {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Generated workflow must be an object.");
+  }
+  const flow = value as Record<string, unknown>;
+  if (flow.version !== 1 || !Array.isArray(flow.steps) || flow.steps.length === 0) {
+    throw new Error("Generated workflow must include version: 1 and a non-empty steps array.");
+  }
+  const ids = new Set<string>();
+  for (const [index, step] of flow.steps.entries()) {
+    if (!step || typeof step !== "object" || Array.isArray(step)) {
+      throw new Error(`Generated step ${index + 1} must be an object.`);
+    }
+    const record = step as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id.trim()) {
+      throw new Error(`Generated step ${index + 1} is missing id.`);
+    }
+    if (ids.has(record.id)) throw new Error(`Duplicate generated step id: ${record.id}`);
+    ids.add(record.id);
+    if (!["documents", "selection", "condition", "switch", "prompt", "response", "note"].includes(String(record.type))) {
+      throw new Error(`Unsupported generated step type: ${String(record.type)}`);
+    }
+  }
+}
+
+function hasApiKeyForModel(model: string, apiKeys: Awaited<ReturnType<typeof getUserApiKeys>>): boolean {
+  const provider = providerForModel(model);
+  if (provider === "claude") return !!apiKeys.claude?.trim();
+  if (provider === "gemini") return !!apiKeys.gemini?.trim();
+  if (provider === "openai") return !!apiKeys.openai?.trim();
+  if (provider === "minimax") return !!apiKeys.minimax?.trim();
+  return !!apiKeys.deepseek?.trim();
+}
+
+function providerNameForModel(model: string): string {
+  const provider = providerForModel(model);
+  if (provider === "claude") return "Anthropic";
+  if (provider === "gemini") return "Google Gemini";
+  if (provider === "openai") return "OpenAI";
+  if (provider === "minimax") return "MiniMax";
+  return "DeepSeek";
+}
 
 type WorkflowAccess =
   | {
@@ -232,6 +295,126 @@ workflowsRouter.delete("/:workflowId", requireAuth, async (req, res) => {
     .eq("is_system", false);
   if (error) return void res.status(500).json({ detail: error.message });
   res.status(204).send();
+});
+
+// POST /workflows/:workflowId/pipelex-map
+workflowsRouter.post("/:workflowId/pipelex-map", requireAuth, async (req, res) => {
+  try {
+    const userId = res.locals.userId as string;
+    const userEmail = res.locals.userEmail as string | undefined;
+    const { workflowId } = req.params;
+    const db = createServerSupabase();
+    const access = await resolveWorkflowAccess(workflowId, userId, userEmail, db);
+    if (!access) return void res.status(404).json({ detail: "Workflow not found" });
+    if (access.workflow.type !== "flow") {
+      return void res.status(400).json({ detail: "Workflow is not a flow workflow" });
+    }
+
+    const flowConfig = req.body?.flow_config ?? access.workflow.flow_config;
+    if (!flowConfig || typeof flowConfig !== "object") {
+      return void res.status(400).json({ detail: "flow_config is required" });
+    }
+
+    console.info("[workflows] pipelex_map_requested", {
+      workflow_id: workflowId,
+      user_id: userId,
+      uses_body_flow_config: !!req.body?.flow_config,
+    });
+
+    const result = await mapFlowWithPipelex({
+      flow: flowConfig as { version: 1; steps: never[] },
+      title: typeof access.workflow.title === "string" ? access.workflow.title : "Mike Canvas Pipelex Map",
+    });
+    res.json(result);
+  } catch (error) {
+    console.error("[workflows] pipelex_map_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+// POST /workflows/:workflowId/pipelex-generate
+workflowsRouter.post("/:workflowId/pipelex-generate", requireAuth, async (req, res) => {
+  try {
+    const userId = res.locals.userId as string;
+    const userEmail = res.locals.userEmail as string | undefined;
+    const { workflowId } = req.params;
+    const { prompt, model } = req.body as { prompt?: string; model?: string };
+    if (!prompt?.trim()) return void res.status(400).json({ detail: "prompt is required" });
+
+    const db = createServerSupabase();
+    const access = await resolveWorkflowAccess(workflowId, userId, userEmail, db);
+    if (!access || !access.allowEdit) {
+      return void res.status(404).json({ detail: "Workflow not found or not editable" });
+    }
+    if (access.workflow.type !== "flow") {
+      return void res.status(400).json({ detail: "Workflow is not a flow workflow" });
+    }
+
+    const selectedModel = resolveModel(model, PIPELEX_GENERATE_DEFAULT_MODEL);
+    const apiKeys = await getUserApiKeys(userId, db);
+    if (!hasApiKeyForModel(selectedModel, apiKeys)) {
+      return void res.status(400).json({
+        detail: `Workflow creator uses ${selectedModel}. Configure a ${providerNameForModel(selectedModel)} API key in Mike settings first.`,
+      });
+    }
+
+    console.info("[workflows] pipelex_generate_requested", {
+      workflow_id: workflowId,
+      user_id: userId,
+      model: selectedModel,
+      prompt_length: prompt.length,
+    });
+
+    const systemPrompt = `You generate Mike Canvas workflows as strict JSON.
+Return only JSON, no markdown.
+Schema:
+{
+  "version": 1,
+  "steps": [
+    {"id":"documents_1","type":"documents","title":"Documents","next_step_id":"...","config":{"subtitle":"..."}},
+    {"id":"selection_1","type":"selection","title":"...","next_step_id":"...","config":{"prompt":"...","choices":["..."],"var":"analyse"}},
+    {"id":"switch_1","type":"switch","title":"...","config":{"var":"analyse","cases":[{"value":"...","step_id":"prompt_..."}],"default_step_id":"prompt_..."}},
+    {"id":"prompt_1","type":"prompt","title":"...","next_step_id":"response_1","config":{"prompt_md":"Use {{documents}} and any variables such as {{analyse}}.","output_var":"result","model":"gpt-5.5"}},
+    {"id":"response_1","type":"response","title":"Response","config":{"source_var":"result"}}
+  ]
+}
+Rules:
+- Use stable ASCII ids with prefixes: documents_, selection_, switch_, condition_, prompt_, response_.
+- Include a documents step unless the user explicitly asks for a workflow without documents.
+- Use switch for multiple user choices.
+- Every prompt must include an output_var.
+- Every response must point to a source_var from a prompt.
+- Use {{documents}} when document text is needed.
+- Prefer French titles/prompts if the user's prompt is French.
+- Do not invent unsupported step types.`;
+
+    const raw = await completeText({
+      model: selectedModel,
+      systemPrompt,
+      user: prompt.trim(),
+      maxTokens: 3500,
+      apiKeys,
+    });
+    const parsed = extractJsonObject(raw);
+    assertGeneratedFlowConfig(parsed);
+
+    const mapped = await mapFlowWithPipelex({
+      flow: parsed as { version: 1; steps: never[] },
+      title: typeof access.workflow.title === "string" ? access.workflow.title : "Generated Pipelex Canvas",
+    });
+
+    res.json({
+      flow_config: parsed,
+      pipelex: mapped,
+    });
+  } catch (error) {
+    console.error("[workflows] pipelex_generate_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
 });
 
 // GET /workflows/hidden

@@ -10,6 +10,7 @@ import { useUserProfile } from "@/contexts/UserProfileContext";
 import { getModelProvider, isModelAvailable, providerLabel } from "@/app/lib/modelAvailability";
 import {
     createWorkflowRun,
+    downloadGeneratedFile,
     updateWorkflowRunInputs,
     streamWorkflowRunExecute,
     updateWorkflow,
@@ -159,6 +160,9 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const [running, setRunning] = useState(false);
     const [error, setError] = useState("");
     const [output, setOutput] = useState("");
+    const [generateDocx, setGenerateDocx] = useState(false);
+    const [docxDownload, setDocxDownload] = useState<{ filename: string; download_url: string } | null>(null);
+    const [docxDownloadError, setDocxDownloadError] = useState("");
     const [showFullResult, setShowFullResult] = useState(false);
     const [fullResultSnapshot, setFullResultSnapshot] = useState("");
 
@@ -174,6 +178,9 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setRunning(false);
         setError("");
         setOutput("");
+        setGenerateDocx(false);
+        setDocxDownload(null);
+        setDocxDownloadError("");
         setShowFullResult(false);
         setFullResultSnapshot("");
         abortRef.current?.abort();
@@ -221,6 +228,8 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
         setRunning(true);
         setOutput("");
+        setDocxDownload(null);
+        setDocxDownloadError("");
         setFullResultSnapshot("");
         const controller = new AbortController();
         abortRef.current = controller;
@@ -246,6 +255,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
             // 3) Execute run (streaming)
             const resp = await streamWorkflowRunExecute({
                 runId: runRow.id,
+                generate_docx: generateDocx,
                 signal: controller.signal,
             });
             if (!resp.ok) {
@@ -280,6 +290,15 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                     if (obj.type === "final_output" && typeof obj.text === "string") {
                         setOutput(obj.text);
                     }
+                    if (obj.type === "doc_created" && typeof (obj as { download_url?: unknown }).download_url === "string") {
+                        setDocxDownload({
+                            filename:
+                                typeof (obj as { filename?: unknown }).filename === "string"
+                                    ? (obj as { filename: string }).filename
+                                    : "workflow-result.docx",
+                            download_url: (obj as { download_url: string }).download_url,
+                        });
+                    }
                     if (obj.type === "error" && typeof obj.message === "string") {
                         setError(obj.message);
                     }
@@ -292,6 +311,24 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         } finally {
             setRunning(false);
             abortRef.current = null;
+        }
+    }
+
+    async function downloadDocx() {
+        if (!docxDownload) return;
+        setDocxDownloadError("");
+        try {
+            const blob = await downloadGeneratedFile(docxDownload.download_url);
+            const blobUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = blobUrl;
+            anchor.download = docxDownload.filename;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        } catch (error) {
+            setDocxDownloadError(error instanceof Error ? error.message : "Telechargement impossible.");
         }
     }
 
@@ -441,6 +478,14 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-500">
                                     Les prompts sans modèle dédié utilisent GPT-5.5 par défaut.
                                 </div>
+                                <label className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700">
+                                    <input
+                                        type="checkbox"
+                                        checked={generateDocx}
+                                        onChange={(event) => setGenerateDocx(event.target.checked)}
+                                    />
+                                    Generer un DOCX final
+                                </label>
                                 <button
                                     type="button"
                                     onClick={() => void run()}
@@ -475,6 +520,18 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                             </button>
                         </div>
                         <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                            {docxDownload && (
+                                <button
+                                    type="button"
+                                    onClick={() => void downloadDocx()}
+                                    className="mb-3 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                >
+                                    Telecharger {docxDownload.filename}
+                                </button>
+                            )}
+                            {docxDownloadError && (
+                                <p className="mb-3 text-xs text-red-600">{docxDownloadError}</p>
+                            )}
                             {output ? (
                                 <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap text-sm text-gray-800 font-sans">
                                     {output}

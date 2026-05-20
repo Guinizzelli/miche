@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { WorkflowRun } from "@/app/components/shared/types";
-import { listWorkflowRuns } from "@/app/lib/mikeApi";
+import { downloadGeneratedFile, listWorkflowRuns } from "@/app/lib/mikeApi";
 
 function formatDate(iso: string) {
     try {
@@ -22,6 +22,7 @@ export function FlowRunsPanel({ workflowId, refreshToken }: Props) {
     const [runs, setRuns] = useState<WorkflowRun[]>([]);
     const [selected, setSelected] = useState<WorkflowRun | null>(null);
     const [showAll, setShowAll] = useState(false);
+    const [downloadError, setDownloadError] = useState("");
 
     useEffect(() => {
         setLoading(true);
@@ -38,6 +39,24 @@ export function FlowRunsPanel({ workflowId, refreshToken }: Props) {
     }, [workflowId, refreshToken]);
 
     const visibleRuns = showAll ? runs : runs.slice(0, 4);
+
+    async function downloadRunDocx(docx: { filename?: unknown; download_url?: unknown }) {
+        if (typeof docx.download_url !== "string") return;
+        setDownloadError("");
+        try {
+            const blob = await downloadGeneratedFile(docx.download_url);
+            const blobUrl = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = blobUrl;
+            anchor.download = typeof docx.filename === "string" ? docx.filename : "workflow-result.docx";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        } catch (error) {
+            setDownloadError(error instanceof Error ? error.message : "Telechargement impossible.");
+        }
+    }
 
     return (
         <div className="grid grid-cols-12 gap-4">
@@ -109,6 +128,18 @@ export function FlowRunsPanel({ workflowId, refreshToken }: Props) {
                                 <p className="text-xs font-medium text-gray-500">
                                     Output
                                 </p>
+                                {typeof selected.outputs?.docx === "object" &&
+                                    selected.outputs.docx !== null &&
+                                    typeof (selected.outputs.docx as { download_url?: unknown }).download_url === "string" && (
+                                        <button
+                                            type="button"
+                                            onClick={() => void downloadRunDocx(selected.outputs.docx as { filename?: unknown; download_url?: unknown })}
+                                            className="mb-2 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                        >
+                                            Telecharger DOCX
+                                        </button>
+                                    )}
+                                {downloadError && <p className="mb-2 text-xs text-red-600">{downloadError}</p>}
                                 <pre className="whitespace-pre-wrap text-sm text-gray-800 font-sans rounded-md border border-gray-200 bg-white p-3">
                                     {String(
                                         selected.outputs?.final ??
