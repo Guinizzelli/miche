@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { FlowConfig, FlowStep, FlowStepType } from "@/app/components/shared/types";
 import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
+import { generateWorkflowWithPipelex, mapWorkflowToPipelex } from "@/app/lib/mikeApi";
 import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
 import { useUserProfile } from "@/contexts/UserProfileContext";
 
@@ -477,13 +478,14 @@ export function defaultFlowConfig(): FlowConfig {
 }
 
 interface Props {
+    workflowId?: string;
     value: FlowConfig;
     onChange: (next: FlowConfig) => void;
     readOnly?: boolean;
     centerFirstBlockOnMount?: boolean;
 }
 
-export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlockOnMount = false }: Props) {
+export function FlowEditor({ workflowId, value, onChange, readOnly = false, centerFirstBlockOnMount = false }: Props) {
     const { profile } = useUserProfile();
     const steps = value.steps ?? [];
     const graph = useMemo(() => buildGraph(steps), [steps]);
@@ -504,6 +506,20 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
         originX: number;
         originY: number;
     } | null>(null);
+    const [pipelexMapOpen, setPipelexMapOpen] = useState(false);
+    const [pipelexMapLoading, setPipelexMapLoading] = useState(false);
+    const [pipelexMapResult, setPipelexMapResult] = useState<{
+        ok: boolean;
+        method: string;
+        methodPath: string;
+        stdout: string;
+        stderr: string;
+        error?: string;
+    } | null>(null);
+    const [pipelexGenerateOpen, setPipelexGenerateOpen] = useState(false);
+    const [pipelexGeneratePrompt, setPipelexGeneratePrompt] = useState("");
+    const [pipelexGenerateLoading, setPipelexGenerateLoading] = useState(false);
+    const [pipelexGenerateError, setPipelexGenerateError] = useState("");
     const panStartRef = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLDivElement>(null);
@@ -579,6 +595,51 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
             return { ...s, next_step_id: undefined };
         });
         onChange({ ...value, steps: nextSteps });
+    }
+
+    async function mapCurrentCanvasWithPipelex() {
+        if (!workflowId) return;
+        setPipelexMapOpen(true);
+        setPipelexMapLoading(true);
+        setPipelexMapResult(null);
+        try {
+            const result = await mapWorkflowToPipelex({
+                workflowId,
+                flow_config: value,
+            });
+            setPipelexMapResult(result);
+        } catch (error) {
+            setPipelexMapResult({
+                ok: false,
+                method: "",
+                methodPath: "",
+                stdout: "",
+                stderr: "",
+                error: error instanceof Error ? error.message : String(error),
+            });
+        } finally {
+            setPipelexMapLoading(false);
+        }
+    }
+
+    async function generateCurrentCanvasWithPipelex() {
+        if (!workflowId || !pipelexGeneratePrompt.trim()) return;
+        setPipelexGenerateLoading(true);
+        setPipelexGenerateError("");
+        try {
+            const result = await generateWorkflowWithPipelex({
+                workflowId,
+                prompt: pipelexGeneratePrompt,
+            });
+            onChange(result.flow_config as FlowConfig);
+            setPipelexMapResult(result.pipelex);
+            setPipelexMapOpen(true);
+            setPipelexGenerateOpen(false);
+        } catch (error) {
+            setPipelexGenerateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setPipelexGenerateLoading(false);
+        }
     }
 
     function updateStepTitle(stepId: string, title: string) {
@@ -1023,6 +1084,26 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
                     <button type="button" onClick={() => setViewport((v) => ({ ...v, scale: Math.min(MAX_SCALE, v.scale + 0.1) }))} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
                         <Plus className="h-3.5 w-3.5" />
                     </button>
+                    {workflowId && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => setPipelexGenerateOpen(true)}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Creer workflow
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void mapCurrentCanvasWithPipelex()}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                <Plug className="h-3.5 w-3.5" />
+                                Mapper Pipelex
+                            </button>
+                        </>
+                    )}
                     {!readOnly && (
                         <>
                             <button type="button" onClick={() => addNoteElement("note")} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
@@ -2108,6 +2189,96 @@ export function FlowEditor({ value, onChange, readOnly = false, centerFirstBlock
                             </div>
                         </div>
                     </aside>
+                </div>
+            )}
+            {pipelexMapOpen && (
+                <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
+                    <div className="flex max-h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                            <div>
+                                <p className="text-sm font-medium text-gray-800">Mapping Pipelex</p>
+                                {pipelexMapResult && (
+                                    <p className={pipelexMapResult.ok ? "text-xs text-emerald-600" : "text-xs text-red-600"}>
+                                        {pipelexMapResult.ok ? "Bundle valide" : "Bundle invalide"}
+                                    </p>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setPipelexMapOpen(false)}
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-auto p-5">
+                            {pipelexMapLoading ? (
+                                <p className="text-sm text-gray-400">Validation Pipelex...</p>
+                            ) : pipelexMapResult?.error ? (
+                                <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
+                                    {pipelexMapResult.error}
+                                </pre>
+                            ) : (
+                                <div className="space-y-3">
+                                    {pipelexMapResult?.methodPath && (
+                                        <p className="text-xs text-gray-400">{pipelexMapResult.methodPath}</p>
+                                    )}
+                                    <pre className="max-h-[58vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-800">
+                                        {pipelexMapResult?.method || ""}
+                                    </pre>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+            {pipelexGenerateOpen && (
+                <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
+                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                            <div>
+                                <p className="text-sm font-medium text-gray-800">Creer un workflow</p>
+                                <p className="text-xs text-gray-400">Decris le workflow de A a Z.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setPipelexGenerateOpen(false)}
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                        <div className="space-y-3 p-5">
+                            <textarea
+                                value={pipelexGeneratePrompt}
+                                onChange={(event) => setPipelexGeneratePrompt(event.target.value)}
+                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
+                                placeholder="Ex: Cree un workflow pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
+                            />
+                            {pipelexGenerateError && (
+                                <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
+                                    {pipelexGenerateError}
+                                </pre>
+                            )}
+                            <div className="flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPipelexGenerateOpen(false)}
+                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={pipelexGenerateLoading || !pipelexGeneratePrompt.trim()}
+                                    onClick={() => void generateCurrentCanvasWithPipelex()}
+                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
+                                >
+                                    {pipelexGenerateLoading ? "Creation..." : "Generer"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

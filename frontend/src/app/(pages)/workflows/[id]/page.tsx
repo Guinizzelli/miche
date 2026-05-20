@@ -366,6 +366,7 @@ export default function WorkflowDetailPage({ params }: Props) {
                     /* ── Flow: step editor + run history ── */
                     <div className="flex-1 min-h-0 p-6 overflow-y-auto">
                         <FlowEditor
+                            workflowId={id}
                             value={flowConfig}
                             onChange={handleFlowChange}
                             readOnly={readOnly}
