@@ -19,6 +19,18 @@ import {
 type StepId = 1 | 2 | 3;
 const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
 
+type PipelexStatusEvent = {
+    type: "pipelex_status";
+    phase?: string;
+    status?: "start" | "progress" | "done";
+    message?: string;
+    elapsedMs?: number;
+    outputFileCount?: number;
+    methodPath?: string;
+    outputDir?: string;
+    steps?: Array<{ id: string; title: string; output_var?: string | null; index: number }>;
+};
+
 function firstStep<T extends FlowStep["type"]>(
     flow: FlowConfig,
     type: T,
@@ -165,6 +177,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const [docxDownloadError, setDocxDownloadError] = useState("");
     const [showFullResult, setShowFullResult] = useState(false);
     const [fullResultSnapshot, setFullResultSnapshot] = useState("");
+    const [pipelexStatuses, setPipelexStatuses] = useState<PipelexStatusEvent[]>([]);
 
     const abortRef = useRef<AbortController | null>(null);
 
@@ -183,6 +196,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setDocxDownloadError("");
         setShowFullResult(false);
         setFullResultSnapshot("");
+        setPipelexStatuses([]);
         abortRef.current?.abort();
         abortRef.current = null;
     }, [open]);
@@ -231,6 +245,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setDocxDownload(null);
         setDocxDownloadError("");
         setFullResultSnapshot("");
+        setPipelexStatuses([]);
         const controller = new AbortController();
         abortRef.current = controller;
 
@@ -255,6 +270,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
             // 3) Execute run (streaming)
             const resp = await streamWorkflowRunExecute({
                 runId: runRow.id,
+                engine: "pipelex",
                 generate_docx: generateDocx,
                 signal: controller.signal,
             });
@@ -287,6 +303,9 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         continue;
                     }
                     const obj = data as { type?: string; text?: string; message?: string };
+                    if (obj.type === "pipelex_status") {
+                        setPipelexStatuses((prev) => [...prev.slice(-11), data as PipelexStatusEvent]);
+                    }
                     if (obj.type === "final_output" && typeof obj.text === "string") {
                         setOutput(obj.text);
                     }
@@ -331,6 +350,17 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
             setDocxDownloadError(error instanceof Error ? error.message : "Telechargement impossible.");
         }
     }
+
+    function formatElapsed(ms?: number) {
+        if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
+        const seconds = Math.max(0, Math.round(ms / 1000));
+        const minutes = Math.floor(seconds / 60);
+        const rest = seconds % 60;
+        return minutes > 0 ? `${minutes}m ${rest}s` : `${rest}s`;
+    }
+
+    const latestPipelexStatus = pipelexStatuses[pipelexStatuses.length - 1];
+    const pipelexPlan = pipelexStatuses.find((event) => event.phase === "plan")?.steps ?? [];
 
     return (
         <div className="fixed inset-0 z-101 flex items-center justify-center bg-black/20 backdrop-blur-xs">
@@ -495,7 +525,22 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                     {running ? "Running…" : "Run"}
                                 </button>
                                 {error && <p className="text-sm text-red-600">{error}</p>}
-                                {!error && running && (
+                                {!error && running && latestPipelexStatus && (
+                                    <div className="rounded-lg border border-gray-200 bg-white px-3 py-2">
+                                        <p className="text-xs font-medium text-gray-700">
+                                            {latestPipelexStatus.message || "Execution Pipelex en cours..."}
+                                        </p>
+                                        {latestPipelexStatus.elapsedMs != null && (
+                                            <p className="mt-1 text-[11px] text-gray-400">
+                                                Temps ecoule: {formatElapsed(latestPipelexStatus.elapsedMs)}
+                                                {latestPipelexStatus.outputFileCount != null
+                                                    ? ` · fichiers Pipelex: ${latestPipelexStatus.outputFileCount}`
+                                                    : ""}
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+                                {!error && running && !latestPipelexStatus && (
                                     <p className="text-xs text-gray-400">
                                         The workflow is reading your documents and generating the result…
                                     </p>
@@ -520,6 +565,48 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                             </button>
                         </div>
                         <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                            {pipelexStatuses.length > 0 && (
+                                <div className="mb-3 rounded-lg border border-gray-200 bg-white p-3">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <p className="text-xs font-semibold text-gray-700">Etat Pipelex</p>
+                                        {latestPipelexStatus?.elapsedMs != null && (
+                                            <p className="text-[11px] text-gray-400">{formatElapsed(latestPipelexStatus.elapsedMs)}</p>
+                                        )}
+                                    </div>
+                                    {pipelexPlan.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {pipelexPlan.map((item) => (
+                                                <span
+                                                    key={item.id}
+                                                    className="rounded-md border border-gray-100 bg-gray-50 px-2 py-1 text-[11px] text-gray-600"
+                                                    title={item.output_var ? `Sortie: ${item.output_var}` : undefined}
+                                                >
+                                                    {item.index}. {item.title}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <div className="mt-2 space-y-1">
+                                        {pipelexStatuses.slice(-5).map((event, index) => (
+                                            <div key={`${event.phase}-${event.status}-${index}`} className="flex items-start gap-2 text-[11px]">
+                                                <span
+                                                    className={`mt-1 h-1.5 w-1.5 rounded-full ${
+                                                        event.status === "done"
+                                                            ? "bg-emerald-500"
+                                                            : event.status === "progress"
+                                                              ? "bg-amber-500"
+                                                              : "bg-gray-400"
+                                                    }`}
+                                                />
+                                                <span className="min-w-0 flex-1 text-gray-500">
+                                                    {event.message || event.phase}
+                                                    {event.outputFileCount != null ? ` · ${event.outputFileCount} fichier(s)` : ""}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
                             {docxDownload && (
                                 <button
                                     type="button"

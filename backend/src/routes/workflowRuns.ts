@@ -278,7 +278,7 @@ function finalTextToDocxSections(text: string): GeneratedSection[] {
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
       flush();
-      current = { heading: heading[2].trim(), level: heading[1].length - 1, content: "" };
+      current = { heading: heading[2].trim(), level: heading[1].length, content: "" };
       continue;
     }
     if (!current) current = { heading: "Analyse", level: 0, content: "" };
@@ -299,6 +299,7 @@ async function createWorkflowDocx(params: {
   const buffer = await renderGeneratedDocxWithSafeDocx(
     params.workflowTitle || "Analyse workflow",
     finalTextToDocxSections(params.finalText),
+    { numberingStyle: "plain" },
   );
   const documentId = crypto.randomUUID();
   const storagePath = generatedDocKey(params.userId, documentId.replace(/-/g, ""), filename);
@@ -569,12 +570,30 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         dry_run: pipelex_dry_run === true,
       });
       sendEvent({ type: "tool_call_start", name: "pipelex_canvas", isStreaming: true });
+      const pipelexSteps = flowConfigRaw.steps
+        .filter((step) => step.type === "prompt")
+        .map((step, index) => ({
+          id: step.id,
+          title: step.title || step.id,
+          output_var: step.config?.output_var || null,
+          index: index + 1,
+        }));
+      sendEvent({
+        type: "pipelex_status",
+        phase: "plan",
+        status: "done",
+        message: `${pipelexSteps.length} bloc(s) IA prevu(s).`,
+        steps: pipelexSteps,
+      });
       const result = await runFlowWithPipelex({
         flow: flowConfigRaw,
         title: typeof wf.title === "string" ? wf.title : "Mike Canvas Pipelex Run",
         inputs: vars,
         openaiApiKey,
         dryRun: pipelex_dry_run === true,
+        onProgress: (progress) => {
+          sendEvent({ type: "pipelex_status", ...progress });
+        },
       });
       const outputs = {
         ...(run.outputs ?? {}),
@@ -588,6 +607,12 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       };
       let docx: GeneratedWorkflowDocx | null = null;
       if (generate_docx === true) {
+        sendEvent({
+          type: "pipelex_status",
+          phase: "docx",
+          status: "start",
+          message: "Generation du DOCX final...",
+        });
         docx = await createWorkflowDocx({
           db,
           userId,
@@ -596,6 +621,12 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
           finalText: result.finalText,
         });
         Object.assign(outputs, { docx });
+        sendEvent({
+          type: "pipelex_status",
+          phase: "docx",
+          status: "done",
+          message: "DOCX final genere.",
+        });
       }
       await db
         .from("workflow_runs")
@@ -702,6 +733,16 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         lastOutputVar = outputVar;
 
         const compiled = substituteTemplate(promptMd, vars);
+        const stepStartedAt = Date.now();
+        console.info("[workflow-runs] prompt_step_start", {
+          run_id: runId,
+          workflow_id: run.workflow_id,
+          step_id: step.id,
+          title: step.title,
+          model: stepModel,
+          output_var: outputVar,
+          prompt_chars: compiled.length,
+        });
         sendEvent({ type: "tool_call_start", name: "llm_prompt", isStreaming: true });
 
         let fullText = "";
@@ -727,6 +768,14 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
 
         lastOutputText = fullText;
         vars[outputVar] = fullText;
+        console.info("[workflow-runs] prompt_step_done", {
+          run_id: runId,
+          workflow_id: run.workflow_id,
+          step_id: step.id,
+          output_var: outputVar,
+          elapsed_ms: Date.now() - stepStartedAt,
+          output_chars: fullText.length,
+        });
         sendEvent({ type: "content", text: fullText });
       }
 

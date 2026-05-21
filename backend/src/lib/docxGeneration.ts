@@ -19,6 +19,7 @@ export type SignatureBlockOptions = {
 type RenderGeneratedDocxOptions = {
   landscape?: boolean;
   signatureBlock?: SignatureBlockOptions;
+  numberingStyle?: "legal" | "plain";
 };
 
 type DocxGenerationEngine = "legacy_docx_safe_normalized" | "safe_native_preview";
@@ -167,6 +168,17 @@ function looksLikeSignatureBlock(value: string): boolean {
   return lines.filter(isSignatureLine).length >= 2;
 }
 
+function cleanGeneratedDocxText(value: string): string {
+  return value
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+\*\*/g, " ")
+    .replace(/\*\*\s+/g, " ")
+    .replace(/\*\*/g, "")
+    .trim();
+}
+
 function looksLikeSignatureTable(table: unknown): boolean {
   const normalized = normalizeTable(table);
   if (!normalized) return false;
@@ -253,7 +265,7 @@ function prepareSectionsForRendering(
 async function renderWithLegacyDocxBuilder(
   title: string,
   sections: GeneratedSection[],
-  options?: { landscape?: boolean },
+  options?: RenderGeneratedDocxOptions,
 ): Promise<Buffer> {
   const {
     Document,
@@ -296,6 +308,7 @@ async function renderWithLegacyDocxBuilder(
 
   const headingLevels = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3, HeadingLevel.HEADING_4];
   const LEGAL_NUMBERING_REF = "legal-clause-numbering";
+  const useLegalNumbering = options?.numberingStyle !== "plain";
   const legalNumbering = (level: number) => ({ reference: LEGAL_NUMBERING_REF, level: Math.max(0, Math.min(level, 4)) });
   const legalNumberingLevels = [
     { level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.START, suffix: LevelSuffix.TAB, isLegalNumberingStyle: true, style: { paragraph: { indent: { left: 720, hanging: 720 } }, run: { bold: true, color: "000000", font: FONT, size: SIZE } } },
@@ -315,11 +328,11 @@ async function renderWithLegacyDocxBuilder(
       const stripped = stripManualNumbering(section.heading);
       const isUnnumbered = signatureSection || isUnnumberedHeading(stripped.text, title, sectionIndex);
       const skipHeading = isTitleLikeFirstHeading(stripped.text, title, sectionIndex);
-      const idx = Math.min(stripped.levelFromPrefix ?? (section.level ?? 1) - 1, 3);
-      currentClauseLevel = isUnnumbered || skipHeading ? null : idx;
-      const headingText = idx === 0 && !isUnnumbered ? stripped.text.toUpperCase() : stripped.text;
+      const idx = Math.max(0, Math.min(stripped.levelFromPrefix ?? (section.level ?? 1) - 1, 3));
+      currentClauseLevel = useLegalNumbering && !isUnnumbered && !skipHeading ? idx : null;
+      const headingText = idx === 0 && useLegalNumbering && !isUnnumbered ? stripped.text.toUpperCase() : stripped.text;
       if (!skipHeading) {
-        children.push(new Paragraph({ heading: headingLevels[idx], numbering: isUnnumbered ? undefined : legalNumbering(idx), spacing: { after: 160 }, children: [new TextRun({ text: headingText, color: "000000", font: FONT, size: SIZE, bold: true })] }));
+        children.push(new Paragraph({ heading: headingLevels[idx], numbering: useLegalNumbering && !isUnnumbered ? legalNumbering(idx) : undefined, spacing: { after: 160 }, children: [new TextRun({ text: cleanGeneratedDocxText(headingText), color: "000000", font: FONT, size: SIZE, bold: true })] }));
       }
     } else if (signatureSection || section.pageBreak || section.table) {
       currentClauseLevel = null;
@@ -360,7 +373,7 @@ async function renderWithLegacyDocxBuilder(
                   ? currentClauseLevel + 1
                   : currentClauseLevel + 2;
         if (currentClauseLevel !== null) numberedBodyParagraphs++;
-        children.push(new Paragraph({ numbering: inferredLevel === undefined ? undefined : legalNumbering(inferredLevel), spacing: { after: 120 }, children: [new TextRun({ text, font: FONT, size: SIZE })] }));
+        children.push(new Paragraph({ numbering: useLegalNumbering && inferredLevel !== undefined ? legalNumbering(inferredLevel) : undefined, spacing: { after: 120 }, children: [new TextRun({ text: cleanGeneratedDocxText(text), font: FONT, size: SIZE })] }));
       }
     }
   }
@@ -374,7 +387,7 @@ async function renderWithLegacyDocxBuilder(
 async function renderWithSafeNativePreview(
   title: string,
   sections: GeneratedSection[],
-  options?: { landscape?: boolean },
+  options?: RenderGeneratedDocxOptions,
 ): Promise<Buffer> {
   const {
     Document,
@@ -403,6 +416,7 @@ async function renderWithSafeNativePreview(
     HeadingLevel.HEADING_4,
   ];
   const PREVIEW_NUMBERING_REF = "safe-preview-legal-numbering";
+  const useLegalNumbering = options?.numberingStyle !== "plain";
   const previewNumbering = (level: number) => ({
     reference: PREVIEW_NUMBERING_REF,
     level: Math.max(0, Math.min(level, 4)),
@@ -451,22 +465,22 @@ async function renderWithSafeNativePreview(
         ),
       );
       const shouldNumberHeading = !isUnnumbered;
-      currentClauseLevel = shouldNumberHeading ? headingLevel : null;
+      currentClauseLevel = useLegalNumbering && shouldNumberHeading ? headingLevel : null;
       const headingText =
-        headingLevel === 0 && shouldNumberHeading
+        headingLevel === 0 && useLegalNumbering && shouldNumberHeading
           ? strippedHeading.text.toUpperCase()
           : strippedHeading.text;
       if (!skipHeading) {
         children.push(
           new Paragraph({
             heading: headingLevels[headingLevel],
-            numbering: shouldNumberHeading
+            numbering: useLegalNumbering && shouldNumberHeading
               ? previewNumbering(headingLevel)
               : undefined,
             spacing: { after: 160 },
             children: [
               new TextRun({
-                text: headingText,
+                  text: cleanGeneratedDocxText(headingText),
                 color: "000000",
                 font: FONT,
                 size: SIZE,
@@ -513,10 +527,10 @@ async function renderWithSafeNativePreview(
           new Paragraph({
             spacing: { after: 120 },
             numbering:
-              inferredLevel === undefined
+              !useLegalNumbering || inferredLevel === undefined
                 ? undefined
                 : previewNumbering(inferredLevel),
-            children: [new TextRun({ text, font: FONT, size: SIZE })],
+            children: [new TextRun({ text: cleanGeneratedDocxText(text), font: FONT, size: SIZE })],
           }),
         );
       }
@@ -624,6 +638,166 @@ async function renderWithSafeNativePreview(
   return Packer.toBuffer(doc);
 }
 
+async function renderWithPlainNoteDocx(
+  title: string,
+  sections: GeneratedSection[],
+  options?: RenderGeneratedDocxOptions,
+): Promise<Buffer> {
+  const {
+    Document,
+    Paragraph,
+    Packer,
+    Table,
+    TableRow,
+    TableCell,
+    WidthType,
+    BorderStyle,
+    TextRun,
+    AlignmentType,
+    PageOrientation,
+    PageBreak,
+  } = await import("docx");
+
+  const FONT = "Times New Roman";
+  const BODY_SIZE = 22;
+  const children: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
+  const cleanTitle = cleanGeneratedDocxText(title || "Document");
+
+  children.push(
+    new Paragraph({
+      spacing: { after: 260 },
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: cleanTitle.toUpperCase(),
+          color: "000000",
+          font: FONT,
+          size: 24,
+          bold: true,
+        }),
+      ],
+    }),
+  );
+
+  const cellBorder = {
+    top: { style: BorderStyle.SINGLE, size: 1, color: "CCCCCC" },
+    bottom: { style: BorderStyle.SINGLE, size: 1, color: "CCCCCC" },
+    left: { style: BorderStyle.SINGLE, size: 1, color: "CCCCCC" },
+    right: { style: BorderStyle.SINGLE, size: 1, color: "CCCCCC" },
+  };
+
+  for (const section of sections) {
+    if (section.pageBreak) {
+      children.push(new Paragraph({ children: [new PageBreak()] }));
+    }
+
+    if (section.heading) {
+      const level = Math.max(1, Math.min(section.level ?? 1, 4));
+      children.push(
+        new Paragraph({
+          spacing: { before: level === 1 ? 220 : 140, after: 120 },
+          children: [
+            new TextRun({
+              text: cleanGeneratedDocxText(stripManualNumbering(section.heading).text),
+              color: "000000",
+              font: FONT,
+              size: level === 1 ? 24 : 22,
+              bold: true,
+              allCaps: level === 1,
+            }),
+          ],
+        }),
+      );
+    }
+
+    if (section.content) {
+      for (const line of section.content.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const bulletMatch = trimmed.match(/^[-•*]\s+(.+)/);
+        const numberedMatch = trimmed.match(/^\d+[.)]\s+(.+)/);
+        const manualLetterMatch = trimmed.match(/^\([a-z]\)\s+(.+)/i);
+        const body = bulletMatch?.[1] ?? numberedMatch?.[1] ?? manualLetterMatch?.[1] ?? trimmed;
+        const prefix = bulletMatch ? "• " : numberedMatch ? "" : manualLetterMatch ? "" : "";
+        children.push(
+          new Paragraph({
+            spacing: { after: 110 },
+            indent: bulletMatch || manualLetterMatch ? { left: 360 } : undefined,
+            children: [
+              new TextRun({
+                text: `${prefix}${cleanGeneratedDocxText(body)}`,
+                color: "000000",
+                font: FONT,
+                size: BODY_SIZE,
+              }),
+            ],
+          }),
+        );
+      }
+    }
+
+    const normalizedTable = normalizeTable(section.table);
+    if (normalizedTable) {
+      const rows: InstanceType<typeof TableRow>[] = [];
+      rows.push(
+        new TableRow({
+          tableHeader: true,
+          children: normalizedTable.headers.map(
+            (header) =>
+              new TableCell({
+                borders: cellBorder,
+                shading: { fill: "F2F2F2" },
+                children: [
+                  new Paragraph({
+                    children: [
+                      new TextRun({
+                        text: cleanGeneratedDocxText(header),
+                        bold: true,
+                        font: FONT,
+                        size: BODY_SIZE,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+          ),
+        }),
+      );
+      for (const row of normalizedTable.rows) {
+        rows.push(
+          new TableRow({
+            children: row.map(
+              (cell) =>
+                new TableCell({
+                  borders: cellBorder,
+                  children: [
+                    new Paragraph({
+                      children: [
+                        new TextRun({
+                          text: cleanGeneratedDocxText(cell),
+                          font: FONT,
+                          size: BODY_SIZE,
+                        }),
+                      ],
+                    }),
+                  ],
+                }),
+            ),
+          }),
+        );
+      }
+      children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }));
+      children.push(new Paragraph({ text: "" }));
+    }
+  }
+
+  const pageSetup = options?.landscape
+    ? { page: { size: { orientation: PageOrientation.LANDSCAPE } } }
+    : {};
+  const doc = new Document({ sections: [{ properties: pageSetup, children }] });
+  return Packer.toBuffer(doc);
+}
+
 export async function renderGeneratedDocxWithSafeDocx(
   title: string,
   sections: GeneratedSection[],
@@ -636,7 +810,9 @@ export async function renderGeneratedDocxWithSafeDocx(
   const engine = resolveDocxGenerationEngine();
   logEngineSelection(engine);
   const packedBuf =
-    engine === "safe_native_preview"
+    options?.numberingStyle === "plain"
+      ? await renderWithPlainNoteDocx(title, safeSections, options)
+      : engine === "safe_native_preview"
       ? await renderWithSafeNativePreview(title, safeSections, options)
       : await renderWithLegacyDocxBuilder(title, safeSections, options);
   return normalizeDocxWithSafeDocx(packedBuf);
