@@ -2,7 +2,7 @@ import { Router } from "express";
 import { createClient } from "@supabase/supabase-js";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
-import { mapFlowWithPipelex } from "../lib/pipelexCanvas";
+import { mapFlowWithPipelex, parseMthdsToFlowConfig, validateMthdsBundle } from "../lib/pipelexCanvas";
 import { completeText, providerForModel, resolveModel } from "../lib/llm";
 import { getUserApiKeys } from "../lib/userSettings";
 
@@ -25,46 +25,16 @@ type WorkflowRecord = {
   [key: string]: unknown;
 };
 
-type GeneratedFlowConfig = {
-  version: 1;
-  steps: unknown[];
-};
-
 const PIPELEX_GENERATE_DEFAULT_MODEL = "gpt-5.5";
 
-function extractJsonObject(raw: string): unknown {
+function extractMthdsBundle(raw: string): string {
   const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const fenced = trimmed.match(/```(?:mthds|toml)?\s*([\s\S]*?)```/i);
   const candidate = fenced?.[1]?.trim() ?? trimmed;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("The model did not return a JSON object.");
-  return JSON.parse(candidate.slice(start, end + 1));
-}
-
-function assertGeneratedFlowConfig(value: unknown): asserts value is GeneratedFlowConfig {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Generated workflow must be an object.");
+  if (!candidate.includes("main_pipe") || !candidate.includes("[pipe")) {
+    throw new Error("The model did not return a valid MTHDS bundle.");
   }
-  const flow = value as Record<string, unknown>;
-  if (flow.version !== 1 || !Array.isArray(flow.steps) || flow.steps.length === 0) {
-    throw new Error("Generated workflow must include version: 1 and a non-empty steps array.");
-  }
-  const ids = new Set<string>();
-  for (const [index, step] of flow.steps.entries()) {
-    if (!step || typeof step !== "object" || Array.isArray(step)) {
-      throw new Error(`Generated step ${index + 1} must be an object.`);
-    }
-    const record = step as Record<string, unknown>;
-    if (typeof record.id !== "string" || !record.id.trim()) {
-      throw new Error(`Generated step ${index + 1} is missing id.`);
-    }
-    if (ids.has(record.id)) throw new Error(`Duplicate generated step id: ${record.id}`);
-    ids.add(record.id);
-    if (!["documents", "selection", "condition", "switch", "prompt", "response", "note"].includes(String(record.type))) {
-      throw new Error(`Unsupported generated step type: ${String(record.type)}`);
-    }
-  }
+  return candidate;
 }
 
 function hasApiKeyForModel(model: string, apiKeys: Awaited<ReturnType<typeof getUserApiKeys>>): boolean {
@@ -367,28 +337,84 @@ workflowsRouter.post("/:workflowId/pipelex-generate", requireAuth, async (req, r
       prompt_length: prompt.length,
     });
 
-    const systemPrompt = `You generate Mike Canvas workflows as strict JSON.
-Return only JSON, no markdown.
-Schema:
-{
-  "version": 1,
-  "steps": [
-    {"id":"documents_1","type":"documents","title":"Documents","next_step_id":"...","config":{"subtitle":"..."}},
-    {"id":"selection_1","type":"selection","title":"...","next_step_id":"...","config":{"prompt":"...","choices":["..."],"var":"analyse"}},
-    {"id":"switch_1","type":"switch","title":"...","config":{"var":"analyse","cases":[{"value":"...","step_id":"prompt_..."}],"default_step_id":"prompt_..."}},
-    {"id":"prompt_1","type":"prompt","title":"...","next_step_id":"response_1","config":{"prompt_md":"Use {{documents}} and any variables such as {{analyse}}.","output_var":"result","model":"gpt-5.5"}},
-    {"id":"response_1","type":"response","title":"Response","config":{"source_var":"result"}}
-  ]
-}
+    const systemPrompt = `You generate Pipelex MTHDS bundles for Mike Canvas.
+Return only a raw .mthds/TOML bundle, no markdown and no JSON.
+
+Required shape:
+- domain must be "mike_canvas".
+- define [concept] with DocumentText, UserSelection, CanvasResult.
+- main_pipe must point to the actual Pipelex entry pipe.
+- Use PipeLLM for AI work.
+- Use PipeSequence for multi-step chains.
+- Use PipeCondition for user-choice routing.
+- Use model = "$writing-factual-cheap" inside PipeLLM pipes.
+- Inputs should use DocumentText for documents and UserSelection for a user choice.
+- Prompt variables must use Pipelex @variable references, for example @documents, @analyse, @facts.
+
 Rules:
-- Use stable ASCII ids with prefixes: documents_, selection_, switch_, condition_, prompt_, response_.
-- Include a documents step unless the user explicitly asks for a workflow without documents.
-- Use switch for multiple user choices.
-- Every prompt must include an output_var.
-- Every response must point to a source_var from a prompt.
-- Use {{documents}} when document text is needed.
-- Prefer French titles/prompts if the user's prompt is French.
-- Do not invent unsupported step types.`;
+- For legal document workflows, include documents input unless the user explicitly asks for no document.
+- For substantive legal workflows, prefer real decomposition: extract facts first, then analyze risks/clauses, then synthesize.
+- Optimize context aggressively: do not pass the full DocumentText into every later PipeLLM by default.
+- Prefer a "source condensation" pattern: one or more early extraction pipes read @documents and produce compact, quoted, reusable outputs such as facts, clause_map, risk_evidence, or obligations.
+- Later analysis/synthesis pipes should consume those compact outputs instead of @documents whenever possible.
+- Only a pipe that genuinely needs to inspect the original full contract should declare documents = "DocumentText" and include @documents in its prompt.
+- If later steps need textual support, make the extraction step carry short clause excerpts/references so the later steps can work without the full contract.
+- If there are choices, make the main pipe a PipeCondition whose outcomes route to PipeLLM or PipeSequence pipes.
+- If there is a linear multi-step process, make the main pipe a PipeSequence.
+- In PipeSequence, give each step a result name that later prompts can reference as an input.
+- For later PipeLLM pipes in a legal sequence, add only the previous sequence results that the prompt explicitly uses.
+- Use stable ASCII pipe ids.
+- Prefer French descriptions/prompts when the user's prompt is French.
+- Do not invent Mike JSON, UI node types, or unsupported Pipelex pipe types.
+
+Minimal valid sequence pattern:
+domain      = "mike_canvas"
+description = "Contract analysis"
+main_pipe   = "main_sequence"
+
+[concept]
+DocumentText  = "Plain text extracted from one or more Mike documents"
+UserSelection = "A user selection captured before workflow execution"
+CanvasResult  = "The final text result produced by a Canvas prompt"
+
+[pipe]
+
+[pipe.main_sequence]
+type        = "PipeSequence"
+description = "Run the analysis chain"
+inputs      = { documents = "DocumentText" }
+output      = "CanvasResult"
+steps       = [
+  { pipe = "prompt_facts", result = "facts_with_quotes" },
+  { pipe = "prompt_final", result = "final_analysis" },
+]
+
+[pipe.prompt_facts]
+type = "PipeLLM"
+description = "Extract facts"
+inputs = { documents = "DocumentText" }
+output = "CanvasResult"
+model = "$writing-factual-cheap"
+prompt = """
+Extract the key facts, obligations, deadlines, monetary terms, sensitive clauses,
+and short supporting excerpts from:
+
+@documents
+"""
+
+[pipe.prompt_final]
+type = "PipeLLM"
+description = "Final analysis"
+inputs = { facts_with_quotes = "CanvasResult" }
+output = "CanvasResult"
+model = "$writing-factual-cheap"
+prompt = """
+Use only the extracted facts and supporting excerpts below:
+
+@facts_with_quotes
+
+Produce the final analysis.
+"""`;
 
     const raw = await completeText({
       model: selectedModel,
@@ -397,13 +423,15 @@ Rules:
       maxTokens: 3500,
       apiKeys,
     });
-    const parsed = extractJsonObject(raw);
-    assertGeneratedFlowConfig(parsed);
-
-    const mapped = await mapFlowWithPipelex({
-      flow: parsed as { version: 1; steps: never[] },
-      title: typeof access.workflow.title === "string" ? access.workflow.title : "Generated Pipelex Canvas",
-    });
+    const method = extractMthdsBundle(raw);
+    const mapped = await validateMthdsBundle({ method });
+    if (!mapped.ok) {
+      return void res.status(422).json({
+        detail: mapped.error ?? "Generated Pipelex bundle failed validation.",
+        pipelex: mapped,
+      });
+    }
+    const parsed = parseMthdsToFlowConfig(method);
 
     res.json({
       flow_config: parsed,

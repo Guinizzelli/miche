@@ -474,9 +474,28 @@ Known V1 limitations:
   - ignored by backend execution;
   - simplified style controls for note style/size and arrow direction/line style.
 - Kept the workflow JSON format backward-compatible for existing condition-based flows.
+- Inverted the Pipelex Canvas generation flow:
+  - the creator now asks the model for a raw `.mthds` Pipelex bundle first;
+  - Pipelex validates that bundle locally;
+  - Mike parses the validated bundle back into `flow_config` only to render the visual canvas;
+  - this makes Pipelex/MTHDS the source of truth for generated Canvas workflows instead of treating it as a late export format.
+- Updated the Pipelex Canvas generation prompt to optimize context:
+  - early extraction pipes should read the full `DocumentText`;
+  - later analysis/synthesis pipes should consume compact extracted variables such as facts, clause maps, risk evidence, obligations, or short quotes;
+  - later pipes should not receive the full contract again unless they genuinely need to inspect the original text.
+- Pipelex Canvas execution now sends `engine: "pipelex"` from the run wizard, so generated Canvas workflows are executed by the Pipelex runner rather than the legacy Mike step runner.
+- Pipelex run output reading is more robust:
+  - Mike now searches Pipelex output files such as `main_stuff.md`, `main_stuff.json`, `live_run.json`, and `working_memory.json`;
+  - failed output reads keep produced temp files when possible for debugging instead of deleting the evidence immediately.
+- Canvas DOCX export now uses a dedicated plain-note Safe DOCX rendering path:
+  - no automatic legal clause numbering for analysis notes;
+  - no accidental `1.`, `3.1`, `(a)` list hierarchy on normal paragraphs;
+  - simple Markdown markers such as `**bold**` are stripped before DOCX rendering;
+  - contract-style legal numbering remains available for the other Safe DOCX generation paths.
 - Improved workflow run wizard:
   - saves flow before running;
   - shows more accurate prompt preview for the selected path;
+  - shows Pipelex execution state while a run is active;
   - supports no-document runs.
 
 ### Canvas UI Polish
@@ -620,11 +639,28 @@ Known V1 limitations:
   - generation quality depends on the selected model producing valid Typst;
   - PDF compilation uses the backend Typst compiler dependency;
   - existing databases must run `backend/project_notes.sql` before the `Notes` tab can load or generate notes.
-- Canvas / flow runtime is still single-path:
+- Canvas / flow runtime is still mostly single-path:
   - no parallel fan-out/fan-in execution yet;
   - no built-in parallel meta-analysis/fan-in block yet, though sequential
     prompt-variable assembly is supported through normal prompt blocks;
   - switch cases route to one branch, not several branches at once.
+- Pipelex-backed Canvas runs support deterministic sequential `PipeSequence`
+  workflows, but the visual editor still represents them as linked prompt
+  blocks rather than as a native Pipelex graph editor.
+- The current recommended legal-contract workflow pattern is:
+  - extract compact contract evidence from the full document once;
+  - run specialist analyses from that compact evidence;
+  - assemble the final note/DOCX-ready result from specialist outputs;
+  - avoid passing the whole contract through every later prompt.
+- Pipelex is currently installed as a local Python virtual environment for
+  development:
+  - `mike-main/.venv` is intentionally ignored by Git;
+  - the backend resolves `mike-main/.venv/Scripts/pipelex.exe` before older
+    POC/global fallbacks;
+  - this keeps the app self-contained on the developer machine, but it is not
+    yet a user-friendly installer;
+  - V2 packaging should add an accessible setup/installer flow that installs
+    or updates the Pipelex dependency automatically.
 - Canvas annotations are useful but still lightweight:
   - no resize handles;
   - no draggable arrow endpoints;
@@ -694,6 +730,7 @@ Known V1 limitations:
    - Supabase migrations.
    - Seed data.
    - Local setup scripts.
+   - Pipelex installer/update step for `mike-main/.venv`.
    - E2E tests.
    - Better error pages and empty states.
 
@@ -705,6 +742,19 @@ Install dependencies:
 npm install --prefix backend
 npm install --prefix frontend
 ```
+
+Pipelex is used by the Canvas workflow mapping/validation layer. In local
+development, install it inside the project venv instead of relying on a global
+user install:
+
+```powershell
+C:\Users\matte\.local\bin\uv.exe venv .venv
+C:\Users\matte\.local\bin\uv.exe pip install --python .venv\Scripts\python.exe pipelex==0.29.0
+```
+
+This is a temporary developer setup. Later, Michelle should provide an
+accessible installer/setup command so users do not have to manage Python/uv
+manually.
 
 Create local env files from the examples:
 

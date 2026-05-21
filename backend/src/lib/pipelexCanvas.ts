@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -24,6 +25,16 @@ type PipelexRunResult = {
   methodPath: string;
 };
 
+type PipelexRunProgress = {
+  phase: "prepare" | "validate" | "execute" | "read_output";
+  status: "start" | "progress" | "done";
+  message: string;
+  elapsedMs?: number;
+  outputFileCount?: number;
+  methodPath?: string;
+  outputDir?: string;
+};
+
 type PipelexMapResult = {
   ok: boolean;
   method: string;
@@ -33,12 +44,35 @@ type PipelexMapResult = {
   error?: string;
 };
 
+type ParsedPipe = {
+  id: string;
+  type?: string;
+  description?: string;
+  inputs?: string;
+  output?: string;
+  model?: string;
+  prompt?: string;
+  expression_template?: string;
+  default_outcome?: string;
+  steps?: string;
+  outcomes: Record<string, string>;
+};
+
 type PipelexCommandLog = {
   command: string;
   args: string[];
   cwd: string;
   stdout: string;
   stderr: string;
+};
+
+const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
+
+type PipelexOutputFile = {
+  path: string;
+  relativePath: string;
+  mtimeMs: number;
+  size: number;
 };
 
 function asString(value: unknown): string | null {
@@ -58,6 +92,286 @@ function tomlString(value: string): string {
 
 function multilineToml(value: string): string {
   return `"""\n${value.replaceAll('"""', '\\"\\"\\"')}\n"""`;
+}
+
+function parseTomlString(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      return JSON.parse(trimmed) as string;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function pipelexPromptToMike(template: string): string {
+  return template
+    .replace(/\r\n/g, "\n")
+    .replace(/(^|[^\w])@([A-Za-z_][A-Za-z0-9_]*)/g, (_match, prefix: string, name: string) => `${prefix}{{${name}}}`)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function parseInlineInputs(raw?: string): Record<string, string> {
+  if (!raw) return {};
+  const body = raw.trim().replace(/^\{/, "").replace(/\}$/, "");
+  const inputs: Record<string, string> = {};
+  for (const part of body.split(",")) {
+    const [key, ...rest] = part.split("=");
+    const name = key?.trim();
+    const value = rest.join("=").trim();
+    if (!name || !value) continue;
+    inputs[name] = parseTomlString(value);
+  }
+  return inputs;
+}
+
+function parseSequenceSteps(raw?: string): Array<{ pipe: string; result?: string }> {
+  if (!raw) return [];
+  const steps: Array<{ pipe: string; result?: string }> = [];
+  for (const match of raw.matchAll(/\{([^}]+)\}/g)) {
+    const fields: Record<string, string> = {};
+    for (const part of match[1].split(",")) {
+      const [key, ...rest] = part.split("=");
+      const name = key?.trim();
+      const value = rest.join("=").trim();
+      if (!name || !value) continue;
+      fields[name] = parseTomlString(value);
+    }
+    if (fields.pipe) steps.push({ pipe: fields.pipe, result: fields.result });
+  }
+  return steps;
+}
+
+function parseMthdsBundle(method: string): { mainPipe: string; pipes: Map<string, ParsedPipe> } {
+  const pipes = new Map<string, ParsedPipe>();
+  let mainPipe = "";
+  let section = "";
+  const lines = method.replace(/\r\n/g, "\n").split("\n");
+
+  for (let index = 0; index < lines.length; index++) {
+    const rawLine = lines[index];
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+
+    const sectionMatch = line.match(/^\[([^\]]+)]$/);
+    if (sectionMatch) {
+      section = sectionMatch[1];
+      const pipeMatch = section.match(/^pipe\.([A-Za-z0-9_]+)$/);
+      if (pipeMatch && !pipes.has(pipeMatch[1])) {
+        pipes.set(pipeMatch[1], { id: pipeMatch[1], outcomes: {} });
+      }
+      continue;
+    }
+
+    const eqIndex = line.indexOf("=");
+    if (eqIndex < 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if (value === '"""') {
+      const collected: string[] = [];
+      index++;
+      while (index < lines.length && lines[index].trim() !== '"""') {
+        collected.push(lines[index]);
+        index++;
+      }
+      value = collected.join("\n");
+    } else if (key === "steps" && value === "[") {
+      const collected: string[] = [];
+      index++;
+      while (index < lines.length && lines[index].trim() !== "]") {
+        collected.push(lines[index]);
+        index++;
+      }
+      value = collected.join("\n");
+    }
+
+    if (!section && key === "main_pipe") {
+      mainPipe = parseTomlString(value);
+      continue;
+    }
+
+    const pipeMatch = section.match(/^pipe\.([A-Za-z0-9_]+)$/);
+    if (pipeMatch) {
+      const pipe = pipes.get(pipeMatch[1]) ?? { id: pipeMatch[1], outcomes: {} };
+      pipes.set(pipe.id, pipe);
+      if (key === "type") pipe.type = parseTomlString(value);
+      else if (key === "description") pipe.description = parseTomlString(value);
+      else if (key === "inputs") pipe.inputs = value;
+      else if (key === "output") pipe.output = parseTomlString(value);
+      else if (key === "model") pipe.model = parseTomlString(value);
+      else if (key === "prompt") pipe.prompt = value;
+      else if (key === "expression_template") pipe.expression_template = parseTomlString(value);
+      else if (key === "default_outcome") pipe.default_outcome = parseTomlString(value);
+      else if (key === "steps") pipe.steps = value;
+      continue;
+    }
+
+    const outcomeMatch = section.match(/^pipe\.([A-Za-z0-9_]+)\.outcomes$/);
+    if (outcomeMatch) {
+      const pipe = pipes.get(outcomeMatch[1]) ?? { id: outcomeMatch[1], outcomes: {} };
+      pipes.set(pipe.id, pipe);
+      pipe.outcomes[parseTomlString(key)] = parseTomlString(value);
+    }
+  }
+
+  return { mainPipe, pipes };
+}
+
+export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
+  const { mainPipe, pipes } = parseMthdsBundle(method);
+  if (!mainPipe || !pipes.has(mainPipe)) throw new Error("Generated MTHDS bundle must define a valid main_pipe.");
+
+  const steps: PipelexFlowStep[] = [];
+  const usedIds = new Set<string>();
+  const promptOutputVars = new Map<string, string>();
+
+  for (const pipe of pipes.values()) {
+    for (const item of parseSequenceSteps(pipe.steps)) {
+      if (item.result) promptOutputVars.set(item.pipe, sanitizeIdentifier(item.result, "result"));
+    }
+  }
+
+  function pushStep(step: PipelexFlowStep) {
+    if (usedIds.has(step.id)) return;
+    usedIds.add(step.id);
+    steps.push(step);
+  }
+
+  function pipeInputsMentionConcept(concept: string): boolean {
+    for (const pipe of pipes.values()) {
+      if (Object.values(parseInlineInputs(pipe.inputs)).includes(concept)) return true;
+    }
+    return false;
+  }
+
+  const usesDocuments =
+    pipeInputsMentionConcept("DocumentText") ||
+    Array.from(pipes.values()).some((pipe) => pipe.prompt?.includes("@documents") || pipe.prompt?.includes("{{ documents }}"));
+
+  const main = pipes.get(mainPipe);
+  const mainSwitch = main?.type === "PipeCondition" ? main : Array.from(pipes.values()).find((pipe) => pipe.type === "PipeCondition");
+  const switchVar =
+    mainSwitch?.expression_template?.match(/{{\s*([A-Za-z0-9_]+)\s*}}/)?.[1] ??
+    Object.entries(parseInlineInputs(mainSwitch?.inputs)).find(([, concept]) => concept === "UserSelection")?.[0] ??
+    "analysis";
+
+  function visualTargets(pipeId: string): string[] {
+    const pipe = pipes.get(pipeId);
+    if (!pipe) return [];
+    if (pipe.type === "PipeSequence") return parseSequenceSteps(pipe.steps).flatMap((item) => visualTargets(item.pipe));
+    if (pipe.type === "PipeLLM") return [pipe.id];
+    if (pipe.type === "PipeCondition") return [pipe.id];
+    return [];
+  }
+
+  function addPromptChain(pipeId: string): string[] {
+    const pipe = pipes.get(pipeId);
+    if (!pipe) return [];
+    if (pipe.type === "PipeSequence") {
+      const chain = parseSequenceSteps(pipe.steps).flatMap((item) => addPromptChain(item.pipe));
+      for (let index = 0; index < chain.length - 1; index++) {
+        const current = steps.find((step) => step.id === chain[index]);
+        if (current && current.type === "prompt") current.next_step_id = chain[index + 1];
+      }
+      return chain;
+    }
+    if (pipe.type !== "PipeLLM") return [];
+
+    const outputVar = promptOutputVars.get(pipe.id) ?? sanitizeIdentifier(pipe.id.replace(/^prompt_?/, "result_"), "result");
+    pushStep({
+      id: pipe.id,
+      type: "prompt",
+      title: pipe.description ?? pipe.id,
+      config: {
+        prompt_md: pipelexPromptToMike(pipe.prompt ?? ""),
+        output_var: outputVar,
+        model: DEFAULT_PROMPT_MODEL_ID,
+      },
+    });
+    return [pipe.id];
+  }
+
+  const rootNextId = mainSwitch ? "selection_1" : visualTargets(mainPipe)[0];
+  if (usesDocuments) {
+    pushStep({
+      id: "documents_1",
+      type: "documents",
+      title: "Documents",
+      next_step_id: rootNextId,
+      config: { subtitle: "Texte extrait des documents Mike" },
+    });
+  }
+
+  if (mainSwitch) {
+    const outcomeLabels = Object.keys(mainSwitch.outcomes);
+    pushStep({
+      id: "selection_1",
+      type: "selection",
+      title: "Type d'analyse",
+      next_step_id: mainSwitch.id,
+      config: {
+        prompt: "Quelle analyse souhaitez-vous produire a partir du document ?",
+        choices: outcomeLabels.length ? outcomeLabels : ["Analyse"],
+        var: switchVar,
+      },
+    });
+    pushStep({
+      id: mainSwitch.id,
+      type: "switch",
+      title: mainSwitch.description ?? "Routage",
+      config: {
+        var: switchVar,
+        cases: Object.entries(mainSwitch.outcomes).map(([value, target]) => ({
+          value,
+          step_id: visualTargets(target)[0] ?? target,
+        })),
+        default_step_id: mainSwitch.default_outcome
+          ? visualTargets(mainSwitch.outcomes[mainSwitch.default_outcome] ?? mainSwitch.default_outcome)[0]
+          : undefined,
+      },
+    });
+    for (const target of Object.values(mainSwitch.outcomes)) {
+      const chain = addPromptChain(target);
+      const last = chain.length ? steps.find((step) => step.id === chain[chain.length - 1]) : null;
+      if (last?.type === "prompt") {
+        const outputVar = last.config?.output_var ?? "result";
+        const responseId = `response_${sanitizeIdentifier(outputVar, "result")}`;
+        last.next_step_id = responseId;
+        pushStep({
+          id: responseId,
+          type: "response",
+          title: last.title ?? "Resultat",
+          config: { source_var: outputVar },
+        });
+      }
+    }
+  } else {
+    const chain = addPromptChain(mainPipe);
+    for (let index = 0; index < chain.length - 1; index++) {
+      const current = steps.find((step) => step.id === chain[index]);
+      if (current?.type === "prompt") current.next_step_id = chain[index + 1];
+    }
+    const last = chain.length ? steps.find((step) => step.id === chain[chain.length - 1]) : null;
+    if (last?.type === "prompt") {
+      const outputVar = last.config?.output_var ?? "result";
+      last.next_step_id = "response_1";
+      pushStep({
+        id: "response_1",
+        type: "response",
+        title: "Resultat",
+        config: { source_var: outputVar },
+      });
+    }
+  }
+
+  if (!steps.some((step) => step.type === "prompt")) {
+    throw new Error("Generated MTHDS bundle must contain at least one PipeLLM pipe.");
+  }
+  return { version: 1, steps };
 }
 
 function referencedTemplateVars(template: string): Set<string> {
@@ -90,8 +404,10 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
   }
 
   const switchSteps = steps.filter((step): step is Extract<PipelexFlowStep, { type: "switch" }> => step.type === "switch");
+  const sequencePipeId = "main_sequence";
+  const useMainSequence = switchSteps.length === 0 && promptSteps.length > 1;
   const mainStep = switchSteps[0] ?? promptSteps[0];
-  const mainPipe = sanitizeIdentifier(mainStep.id, "main");
+  const mainPipe = useMainSequence ? sequencePipeId : sanitizeIdentifier(mainStep.id, "main");
   const lines: string[] = [
     'domain      = "mike_canvas"',
     `description = ${tomlString(title)}`,
@@ -105,6 +421,27 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
     "[pipe]",
     "",
   ];
+
+  if (useMainSequence) {
+    const inputs = [
+      ...(usesDocuments ? ['documents = "DocumentText"'] : []),
+      ...Array.from(selectionVars.keys()).map((varName) => `${sanitizeIdentifier(varName, "selection")} = "UserSelection"`),
+    ];
+    lines.push(
+      `[pipe.${sequencePipeId}]`,
+      'type        = "PipeSequence"',
+      `description = ${tomlString("Run the Canvas prompt chain")}`,
+      `inputs      = { ${inputs.join(", ")} }`,
+      'output      = "CanvasResult"',
+      "steps       = [",
+    );
+    for (const step of promptSteps) {
+      const pipeId = sanitizeIdentifier(step.id, "prompt");
+      const resultName = sanitizeIdentifier(asString(step.config?.output_var) ?? pipeId, "result");
+      lines.push(`  { pipe = ${tomlString(pipeId)}, result = ${tomlString(resultName)} },`);
+    }
+    lines.push("]", "");
+  }
 
   for (const step of switchSteps) {
     const pipeId = sanitizeIdentifier(step.id, "router");
@@ -149,6 +486,13 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
     for (const varName of selectionVars.keys()) {
       if (refs.has(varName)) inputs.push(`${sanitizeIdentifier(varName, "selection")} = "UserSelection"`);
     }
+    for (const previousStep of promptSteps) {
+      if (previousStep.id === step.id) break;
+      const outputVar = asString(previousStep.config?.output_var);
+      if (outputVar && refs.has(outputVar)) {
+        inputs.push(`${sanitizeIdentifier(outputVar, "result")} = "CanvasResult"`);
+      }
+    }
 
     lines.push(
       `[pipe.${pipeId}]`,
@@ -170,7 +514,23 @@ function pipelexPocRoot(): string {
 }
 
 function pipelexExe(root: string): string {
-  return process.env.PIPELEX_CLI_PATH ?? path.join(root, ".venv", "Scripts", "pipelex.exe");
+  if (process.env.PIPELEX_CLI_PATH?.trim()) return process.env.PIPELEX_CLI_PATH.trim();
+
+  const binName = process.platform === "win32" ? "pipelex.exe" : "pipelex";
+  const scriptDir = process.platform === "win32" ? "Scripts" : "bin";
+  const localCandidates = [
+    path.resolve(process.cwd(), ".venv", scriptDir, binName),
+    path.resolve(process.cwd(), "..", ".venv", scriptDir, binName),
+    path.resolve(__dirname, "..", "..", "..", ".venv", scriptDir, binName),
+  ];
+  for (const candidate of localCandidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  const pocPipelex = path.join(root, ".venv", scriptDir, binName);
+  if (existsSync(pocPipelex)) return pocPipelex;
+
+  return path.join(os.homedir(), ".local", "bin", binName);
 }
 
 async function runCommand(params: {
@@ -178,6 +538,7 @@ async function runCommand(params: {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }): Promise<PipelexCommandLog> {
   return new Promise((resolve, reject) => {
     console.info("[pipelex-canvas] command_start", {
@@ -193,10 +554,14 @@ async function runCommand(params: {
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+      const text = String(chunk);
+      stdout += text;
+      params.onOutput?.("stdout", text);
     });
     child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+      const text = String(chunk);
+      stderr += text;
+      params.onOutput?.("stderr", text);
     });
     child.on("error", reject);
     child.on("close", (code) => {
@@ -229,19 +594,126 @@ async function runCommand(params: {
   });
 }
 
+async function countFilesDeep(root: string): Promise<number> {
+  try {
+    const entries = await readdir(root, { withFileTypes: true });
+    let count = 0;
+    for (const entry of entries) {
+      const entryPath = path.join(root, entry.name);
+      if (entry.isDirectory()) {
+        count += await countFilesDeep(entryPath);
+      } else {
+        count += 1;
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+async function listFilesDeep(root: string, base = root): Promise<PipelexOutputFile[]> {
+  const files: PipelexOutputFile[] = [];
+  const entries = await readdir(root, { withFileTypes: true });
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listFilesDeep(entryPath, base)));
+      continue;
+    }
+    const info = await stat(entryPath);
+    files.push({
+      path: entryPath,
+      relativePath: path.relative(base, entryPath).replaceAll(path.sep, "/"),
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+    });
+  }
+  return files;
+}
+
+function extractTextFromPipelexValue(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() ? value : null;
+  if (!value || typeof value !== "object") return null;
+
+  if (Array.isArray(value)) {
+    const parts = value.map((item) => extractTextFromPipelexValue(item)).filter(Boolean);
+    return parts.length ? parts.join("\n\n") : null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const preferredKeys = [
+    "markdown",
+    "text",
+    "content",
+    "value",
+    "answer",
+    "output",
+    "final",
+    "final_text",
+    "main_stuff",
+    "json",
+  ];
+  for (const key of preferredKeys) {
+    const extracted = extractTextFromPipelexValue(record[key]);
+    if (extracted) return extracted;
+  }
+
+  return null;
+}
+
+function pipelexOutputScore(file: PipelexOutputFile): number {
+  const relativePath = file.relativePath.toLowerCase();
+  const name = path.basename(relativePath);
+  let score = 0;
+  if (name === "main_stuff.md") score += 1000;
+  if (name === "main_stuff.json") score += 950;
+  if (name === "live_run.json") score += 900;
+  if (name === "working_memory.json") score += 700;
+  if (relativePath.includes("main_stuff")) score += 300;
+  if (relativePath.includes("final") || relativePath.includes("result") || relativePath.includes("output")) score += 120;
+  if (name.endsWith(".md")) score += 80;
+  if (name.endsWith(".json")) score += 60;
+  if (name.endsWith(".txt")) score += 40;
+  if (name.endsWith(".html")) score -= 200;
+  return score;
+}
+
 async function readPipelexFinalText(outputRoot: string): Promise<string> {
-  const entries = await readdir(outputRoot, { withFileTypes: true });
-  const outputDirs = entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-  const latestOutputDir = outputDirs.length
-    ? path.join(outputRoot, outputDirs[outputDirs.length - 1])
-    : outputRoot;
-  const mainStuffPath = path.join(latestOutputDir, "main_stuff.json");
-  const raw = await readFile(mainStuffPath, "utf8");
-  const parsed = JSON.parse(raw) as { text?: unknown };
-  return typeof parsed.text === "string" ? parsed.text : raw;
+  const files = (await listFilesDeep(outputRoot)).filter((file) => /\.(json|md|txt)$/i.test(file.relativePath));
+  const candidates = files
+    .map((file) => ({ file, score: pipelexOutputScore(file) }))
+    .sort((a, b) => b.score - a.score || b.file.mtimeMs - a.file.mtimeMs);
+
+  for (const { file } of candidates) {
+    const raw = await readFile(file.path, "utf8");
+    if (file.relativePath.toLowerCase().endsWith(".json")) {
+      try {
+        const parsed = JSON.parse(raw);
+        const extracted = extractTextFromPipelexValue(parsed);
+        if (extracted) {
+          console.info("[pipelex-canvas] output_read", {
+            source: file.relativePath,
+            bytes: file.size,
+          });
+          return extracted;
+        }
+      } catch {
+        if (raw.trim()) return raw;
+      }
+    } else if (raw.trim()) {
+      console.info("[pipelex-canvas] output_read", {
+        source: file.relativePath,
+        bytes: file.size,
+      });
+      return raw;
+    }
+  }
+
+  const seenFiles = files.map((file) => file.relativePath).slice(0, 40).join(", ");
+  throw new Error(
+    `Pipelex run completed but Mike could not find a readable final output in ${outputRoot}. Files: ${seenFiles || "none"}`,
+  );
 }
 
 export async function runFlowWithPipelex(params: {
@@ -250,6 +722,7 @@ export async function runFlowWithPipelex(params: {
   inputs: Record<string, string>;
   openaiApiKey: string;
   dryRun?: boolean;
+  onProgress?: (progress: PipelexRunProgress) => void;
 }): Promise<PipelexRunResult> {
   const root = pipelexPocRoot();
   const cli = pipelexExe(root);
@@ -261,6 +734,13 @@ export async function runFlowWithPipelex(params: {
   await mkdir(outputDir, { recursive: true });
   await writeFile(methodPath, compileFlowToMthds(params.flow, params.title), "utf8");
   await writeFile(inputsPath, JSON.stringify(params.inputs, null, 2), "utf8");
+  params.onProgress?.({
+    phase: "prepare",
+    status: "done",
+    message: "Bundle Pipelex prepare.",
+    methodPath,
+    outputDir,
+  });
 
   console.info("[pipelex-canvas] run_start", {
     root,
@@ -280,34 +760,120 @@ export async function runFlowWithPipelex(params: {
   };
 
   try {
+    params.onProgress?.({
+      phase: "validate",
+      status: "start",
+      message: "Validation du bundle Pipelex...",
+      methodPath,
+      outputDir,
+    });
     await runCommand({ command: cli, args: ["validate", "bundle", methodPath], cwd: root, env });
-    await runCommand({
-      command: cli,
-      args: [
-        "run",
-        "bundle",
-        methodPath,
-        "--inputs",
-        inputsPath,
-        ...(params.dryRun ? ["--dry-run"] : []),
-        "--output-dir",
-        outputDir,
-      ],
-      cwd: root,
-      env,
+    params.onProgress?.({
+      phase: "validate",
+      status: "done",
+      message: "Bundle Pipelex valide.",
+      methodPath,
+      outputDir,
     });
 
+    const startedAt = Date.now();
+    let heartbeatBusy = false;
+    const heartbeat = setInterval(() => {
+      if (heartbeatBusy) return;
+      heartbeatBusy = true;
+      void countFilesDeep(outputDir)
+        .then((outputFileCount) => {
+          params.onProgress?.({
+            phase: "execute",
+            status: "progress",
+            message: "Execution Pipelex en cours...",
+            elapsedMs: Date.now() - startedAt,
+            outputFileCount,
+            methodPath,
+            outputDir,
+          });
+        })
+        .finally(() => {
+          heartbeatBusy = false;
+        });
+    }, 5000);
+
+    params.onProgress?.({
+      phase: "execute",
+      status: "start",
+      message: "Execution Pipelex demarree.",
+      elapsedMs: 0,
+      outputFileCount: 0,
+      methodPath,
+      outputDir,
+    });
+    try {
+      await runCommand({
+        command: cli,
+        args: [
+          "run",
+          "bundle",
+          methodPath,
+          "--inputs",
+          inputsPath,
+          ...(params.dryRun ? ["--dry-run"] : []),
+          "--output-dir",
+          outputDir,
+        ],
+        cwd: root,
+        env,
+        onOutput: (_stream, chunk) => {
+          const text = chunk.trim();
+          if (!text) return;
+          console.info("[pipelex-canvas] run_output", {
+            text_tail: text.slice(-1000),
+          });
+        },
+      });
+    } finally {
+      clearInterval(heartbeat);
+    }
+    params.onProgress?.({
+      phase: "execute",
+      status: "done",
+      message: "Execution Pipelex terminee.",
+      elapsedMs: Date.now() - startedAt,
+      outputFileCount: await countFilesDeep(outputDir),
+      methodPath,
+      outputDir,
+    });
+
+    params.onProgress?.({
+      phase: "read_output",
+      status: "start",
+      message: "Lecture du resultat final...",
+      methodPath,
+      outputDir,
+    });
+    const finalText = await readPipelexFinalText(outputDir);
+    params.onProgress?.({
+      phase: "read_output",
+      status: "done",
+      message: "Resultat final charge.",
+      methodPath,
+      outputDir,
+    });
     return {
-      finalText: await readPipelexFinalText(outputDir),
+      finalText,
       outputDir,
       methodPath,
     };
   } catch (error) {
+    const outputFileCount = await countFilesDeep(outputDir);
     console.error("[pipelex-canvas] run_failed", {
       workDir,
+      outputDir,
+      outputFileCount,
       message: error instanceof Error ? error.message : String(error),
     });
-    await rm(workDir, { recursive: true, force: true });
+    if (outputFileCount === 0) {
+      await rm(workDir, { recursive: true, force: true });
+    }
     throw error;
   }
 }
@@ -316,14 +882,23 @@ export async function mapFlowWithPipelex(params: {
   flow: PipelexFlowConfig;
   title?: string;
 }): Promise<PipelexMapResult> {
+  return validateMthdsBundle({
+    method: compileFlowToMthds(params.flow, params.title),
+    stepCount: params.flow.steps.length,
+  });
+}
+
+export async function validateMthdsBundle(params: {
+  method: string;
+  stepCount?: number;
+}): Promise<PipelexMapResult> {
   const root = pipelexPocRoot();
   const cli = pipelexExe(root);
   const workDir = path.join(os.tmpdir(), `mike-pipelex-map-${randomUUID()}`);
   const methodPath = path.join(workDir, "workflow.mthds");
-  const method = compileFlowToMthds(params.flow, params.title);
 
   await mkdir(workDir, { recursive: true });
-  await writeFile(methodPath, method, "utf8");
+  await writeFile(methodPath, params.method, "utf8");
 
   const env = {
     ...process.env,
@@ -337,7 +912,7 @@ export async function mapFlowWithPipelex(params: {
     cli,
     workDir,
     methodPath,
-    step_count: params.flow.steps.length,
+    step_count: params.stepCount,
   });
 
   try {
@@ -349,7 +924,7 @@ export async function mapFlowWithPipelex(params: {
     });
     return {
       ok: true,
-      method,
+      method: params.method,
       methodPath,
       stdout: validation.stdout,
       stderr: validation.stderr,
@@ -357,7 +932,7 @@ export async function mapFlowWithPipelex(params: {
   } catch (error) {
     return {
       ok: false,
-      method,
+      method: params.method,
       methodPath,
       stdout: "",
       stderr: "",
