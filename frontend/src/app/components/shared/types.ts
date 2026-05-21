@@ -371,6 +371,7 @@ export type FlowStep =
 export interface FlowConfig {
     version: 1;
     steps: FlowStep[];
+    pipelex_mthds?: string;
 }
 
 export type AutomationFieldType = "text" | "choice" | "date" | "number" | "currency" | "boolean";

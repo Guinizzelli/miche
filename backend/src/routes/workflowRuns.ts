@@ -41,6 +41,7 @@ const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
 type FlowConfigV1 = {
   version: 1;
   steps: FlowStepV1[];
+  pipelex_mthds?: string;
 };
 
 type FlowStepV1 =
@@ -603,6 +604,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
           dry_run: pipelex_dry_run === true,
           output_dir: result.outputDir,
           method_path: result.methodPath,
+          saved_bundle: typeof flowConfigRaw.pipelex_mthds === "string" && flowConfigRaw.pipelex_mthds.trim().length > 0,
         },
       };
       let docx: GeneratedWorkflowDocx | null = null;

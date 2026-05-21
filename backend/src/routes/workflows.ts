@@ -2,7 +2,7 @@ import { Router } from "express";
 import { createClient } from "@supabase/supabase-js";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
-import { mapFlowWithPipelex, parseMthdsToFlowConfig, validateMthdsBundle } from "../lib/pipelexCanvas";
+import { flowConfigWithStoredMthds, mapFlowWithPipelex, parseMthdsToFlowConfig, validateMthdsBundle } from "../lib/pipelexCanvas";
 import { completeText, providerForModel, resolveModel } from "../lib/llm";
 import { getUserApiKeys } from "../lib/userSettings";
 
@@ -62,6 +62,10 @@ type WorkflowAccess =
       isOwner: boolean;
     }
   | null;
+
+function isFlowConfigLike(value: unknown): value is { version: 1; steps: never[]; pipelex_mthds?: string } {
+  return !!value && typeof value === "object" && !Array.isArray(value) && (value as { version?: unknown }).version === 1 && Array.isArray((value as { steps?: unknown }).steps);
+}
 
 function withWorkflowAccess<T extends Record<string, unknown>>(
   workflow: T,
@@ -226,6 +230,16 @@ async function handleWorkflowUpdate(req: import("express").Request, res: import(
     return void res
       .status(404)
       .json({ detail: "Workflow not found or not editable" });
+  }
+  if (updates.flow_config != null && access.workflow.type === "flow" && isFlowConfigLike(updates.flow_config)) {
+    updates.flow_config = flowConfigWithStoredMthds(
+      updates.flow_config,
+      typeof updates.title === "string"
+        ? updates.title
+        : typeof access.workflow.title === "string"
+          ? access.workflow.title
+          : "Mike Canvas Pipelex Workflow",
+    );
   }
   const { data, error } = await db
     .from("workflows")
@@ -432,6 +446,11 @@ Produce the final analysis.
       });
     }
     const parsed = parseMthdsToFlowConfig(method);
+    await db
+      .from("workflows")
+      .update({ flow_config: parsed })
+      .eq("id", workflowId)
+      .eq("is_system", false);
 
     res.json({
       flow_config: parsed,
