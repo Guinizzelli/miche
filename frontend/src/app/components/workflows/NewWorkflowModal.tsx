@@ -98,7 +98,7 @@ export function NewWorkflowModal({
             resetForm();
             onClose();
         } catch (err: unknown) {
-            setError((err as Error).message || `Failed to ${isEditing ? "update" : "create"} workflow`);
+            setError((err as Error).message || `Failed to ${isEditing ? "update" : "create"} ${type === "flow" ? "canvas" : "workflow"}`);
         } finally {
             setLoading(false);
         }
@@ -253,7 +253,9 @@ export function NewWorkflowModal({
                                     : "Création…"
                                 : isEditing
                                   ? "Enregistrer les modifications"
-                                  : "Créer le workflow"}
+                                  : type === "flow"
+                                    ? "Creer le canvas"
+                                    : "Creer le workflow"}
                         </button>
                     </div>
                 </form>
@@ -261,3 +263,4 @@ export function NewWorkflowModal({
         </div>
     );
 }
+

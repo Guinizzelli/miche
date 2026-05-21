@@ -361,6 +361,7 @@ Required shape:
 - Use PipeLLM for AI work.
 - Use PipeSequence for multi-step chains.
 - Use PipeCondition for user-choice routing.
+- Use PipeParallel when several independent analyses can run from the same compact input, then synthesize after the parallel block.
 - Use model = "$writing-factual-cheap" inside PipeLLM pipes.
 - Inputs should use DocumentText for documents and UserSelection for a user choice.
 - Prompt variables must use Pipelex @variable references, for example @documents, @analyse, @facts.
@@ -375,6 +376,7 @@ Rules:
 - If later steps need textual support, make the extraction step carry short clause excerpts/references so the later steps can work without the full contract.
 - If there are choices, make the main pipe a PipeCondition whose outcomes route to PipeLLM or PipeSequence pipes.
 - If there is a linear multi-step process, make the main pipe a PipeSequence.
+- If three analyses are independent, put them inside a PipeParallel with branches = [{ pipe = "...", result = "..." }], add_each_output = true, then add a later synthesis PipeLLM that consumes those branch results.
 - In PipeSequence, give each step a result name that later prompts can reference as an input.
 - For later PipeLLM pipes in a legal sequence, add only the previous sequence results that the prompt explicitly uses.
 - Use stable ASCII pipe ids.
@@ -458,6 +460,98 @@ Produce the final analysis.
     });
   } catch (error) {
     console.error("[workflows] pipelex_generate_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+// POST /workflows/:workflowId/pipelex-edit
+workflowsRouter.post("/:workflowId/pipelex-edit", requireAuth, async (req, res) => {
+  try {
+    const userId = res.locals.userId as string;
+    const userEmail = res.locals.userEmail as string | undefined;
+    const { workflowId } = req.params;
+    const { instruction, flow_config, model } = req.body as { instruction?: string; flow_config?: unknown; model?: string };
+    if (!instruction?.trim()) return void res.status(400).json({ detail: "instruction is required" });
+
+    const db = createServerSupabase();
+    const access = await resolveWorkflowAccess(workflowId, userId, userEmail, db);
+    if (!access || !access.allowEdit) {
+      return void res.status(404).json({ detail: "Workflow not found or not editable" });
+    }
+    if (access.workflow.type !== "flow") {
+      return void res.status(400).json({ detail: "Workflow is not a flow workflow" });
+    }
+
+    const selectedModel = resolveModel(model, PIPELEX_GENERATE_DEFAULT_MODEL);
+    const apiKeys = await getUserApiKeys(userId, db);
+    if (!hasApiKeyForModel(selectedModel, apiKeys)) {
+      return void res.status(400).json({
+        detail: `Pipelex editor uses ${selectedModel}. Configure a ${providerNameForModel(selectedModel)} API key in Mike settings first.`,
+      });
+    }
+
+    const flowConfig = (flow_config ?? access.workflow.flow_config) as { version: 1; steps: never[]; pipelex_mthds?: string };
+    if (!isFlowConfigLike(flowConfig)) return void res.status(400).json({ detail: "Valid flow_config is required" });
+    const currentMethod = flowConfig.pipelex_mthds?.trim() || flowConfigWithStoredMthds(flowConfig, typeof access.workflow.title === "string" ? access.workflow.title : "Mike Canvas").pipelex_mthds;
+    if (!currentMethod?.trim()) return void res.status(400).json({ detail: "No current MTHDS bundle could be built." });
+
+    console.info("[workflows] pipelex_edit_requested", {
+      workflow_id: workflowId,
+      user_id: userId,
+      model: selectedModel,
+      instruction_length: instruction.length,
+    });
+
+    const systemPrompt = `You edit Pipelex MTHDS bundles for Mike Canvas.
+Return only the complete updated raw .mthds/TOML bundle, no markdown and no JSON.
+
+Constraints:
+- Preserve domain = "mike_canvas" and the required concepts DocumentText, UserSelection, CanvasResult.
+- Keep valid Pipelex syntax.
+- Use PipeLLM, PipeSequence, PipeCondition, and PipeParallel only.
+- Use model = "$writing-factual-cheap" inside PipeLLM pipes.
+- Keep stable ASCII pipe ids unless renaming is necessary.
+- If adding independent analyses, prefer PipeParallel with add_each_output = true and branches = [...].
+- Preserve useful existing prompts and only change what the instruction asks for.
+- The output must be a full bundle, not a patch.`;
+
+    const userPrompt = `Current MTHDS bundle:
+
+${currentMethod}
+
+Modification instruction:
+${instruction.trim()}`;
+
+    const raw = await completeText({
+      model: selectedModel,
+      systemPrompt,
+      user: userPrompt,
+      maxTokens: 4500,
+      apiKeys,
+    });
+    const method = extractMthdsBundle(raw);
+    const mapped = await validateMthdsBundle({ method });
+    if (!mapped.ok) {
+      return void res.status(422).json({
+        detail: mapped.error ?? "Edited Pipelex bundle failed validation.",
+        pipelex: mapped,
+      });
+    }
+    const parsed = parseMthdsToFlowConfig(method);
+    await db
+      .from("workflows")
+      .update({ flow_config: parsed })
+      .eq("id", workflowId)
+      .eq("is_system", false);
+
+    res.json({
+      flow_config: parsed,
+      pipelex: mapped,
+    });
+  } catch (error) {
+    console.error("[workflows] pipelex_edit_failed", {
       message: error instanceof Error ? error.message : String(error),
     });
     res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });

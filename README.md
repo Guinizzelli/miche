@@ -489,12 +489,22 @@ Known V1 limitations:
   - manual Canvas saves refresh the stored bundle from the current visual graph;
   - Pipelex runs execute the saved bundle instead of compiling a fresh source only at run time;
   - temp `workflow.mthds` files are now runtime copies of the saved bundle, not the only source of truth.
+- Added Pipelex bundle editing from the Canvas toolbar:
+  - `Modifier Pipelex` opens a prompt box for natural-language changes to the current `.mthds`;
+  - the backend edits the complete bundle, validates it with Pipelex, remaps it to the visual canvas, and stores the new `flow_config.pipelex_mthds`;
+  - this is intended for changes such as adding a specialist branch, turning sequential analyses into a `PipeParallel`, or rewriting one pipe prompt while keeping the rest of the method.
+- Added native Canvas parallel blocks:
+  - the visual canvas now lays workflow blocks left-to-right, closer to Pipelex graph reading order;
+  - `parallel` blocks can point to several prompt branches and then continue to a synthesis/fan-in block;
+  - Canvas-to-MTHDS compilation now emits a real `PipeParallel` with `branches = [...]` and `add_each_output = true`;
+  - the legacy Mike fallback runner can execute prompt branches concurrently, while Pipelex remains the preferred execution engine.
 - Pipelex run output reading is more robust:
   - Mike now searches Pipelex output files such as `main_stuff.md`, `main_stuff.json`, `live_run.json`, and `working_memory.json`;
   - failed output reads keep produced temp files when possible for debugging instead of deleting the evidence immediately.
 - Canvas DOCX export now uses a dedicated plain-note Safe DOCX rendering path:
   - no automatic legal clause numbering for analysis notes;
   - no accidental `1.`, `3.1`, `(a)` list hierarchy on normal paragraphs;
+  - Markdown tables emitted by Pipelex/LLM notes are parsed into real Word tables instead of being printed as raw `| column |` text;
   - simple Markdown markers such as `**bold**` are stripped before DOCX rendering;
   - contract-style legal numbering remains available for the other Safe DOCX generation paths.
 - Improved workflow run wizard:
@@ -644,14 +654,14 @@ Known V1 limitations:
   - generation quality depends on the selected model producing valid Typst;
   - PDF compilation uses the backend Typst compiler dependency;
   - existing databases must run `backend/project_notes.sql` before the `Notes` tab can load or generate notes.
-- Canvas / flow runtime is still mostly single-path:
-  - no parallel fan-out/fan-in execution yet;
-  - no built-in parallel meta-analysis/fan-in block yet, though sequential
-    prompt-variable assembly is supported through normal prompt blocks;
-  - switch cases route to one branch, not several branches at once.
-- Pipelex-backed Canvas runs support deterministic sequential `PipeSequence`
-  workflows, but the visual editor still represents them as linked prompt
-  blocks rather than as a native Pipelex graph editor.
+- Canvas / flow runtime now supports first-pass parallel fan-out/fan-in:
+  - visual `parallel` blocks currently support prompt branches;
+  - nested parallel branches, parallel tool/MCP blocks, and richer branch result schemas are still future work;
+  - switch cases still route to one branch, not several branches at once.
+- Pipelex-backed Canvas runs support deterministic `PipeSequence`,
+  `PipeCondition`, and first-pass `PipeParallel` workflows, but the visual
+  editor is still a Mike projection of the `.mthds` bundle rather than a full
+  native Pipelex graph editor.
 - The durable source model is now hybrid but Pipelex-first: `flow_config.pipelex_mthds`
   stores the actual `.mthds` bundle and `flow_config.steps` stores the visual
   projection used by the Canvas editor.

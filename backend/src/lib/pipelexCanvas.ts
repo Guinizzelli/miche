@@ -17,6 +17,7 @@ type PipelexFlowStep =
   | { id: string; type: "selection"; title?: string; next_step_id?: string; config?: { prompt?: string; choices?: string[]; var?: string } & Record<string, unknown> }
   | { id: string; type: "condition"; title?: string; config?: { var?: string; equals?: string; if_true_step_id?: string; if_false_step_id?: string } & Record<string, unknown> }
   | { id: string; type: "switch"; title?: string; config?: { var?: string; cases?: { value?: string; step_id?: string }[]; default_step_id?: string } & Record<string, unknown> }
+  | { id: string; type: "parallel"; title?: string; next_step_id?: string; config?: { branch_step_ids?: string[] } & Record<string, unknown> }
   | { id: string; type: "prompt"; title?: string; next_step_id?: string; config?: { prompt_md?: string; output_var?: string; model?: string } & Record<string, unknown> }
   | { id: string; type: "response"; title?: string; next_step_id?: string; config?: { source_var?: string } & Record<string, unknown> };
 
@@ -57,6 +58,7 @@ type ParsedPipe = {
   expression_template?: string;
   default_outcome?: string;
   steps?: string;
+  branches?: string;
   outcomes: Record<string, string>;
 };
 
@@ -181,7 +183,7 @@ function parseMthdsBundle(method: string): { mainPipe: string; pipes: Map<string
         index++;
       }
       value = collected.join("\n");
-    } else if (key === "steps" && value === "[") {
+    } else if ((key === "steps" || key === "branches") && value === "[") {
       const collected: string[] = [];
       index++;
       while (index < lines.length && lines[index].trim() !== "]") {
@@ -209,6 +211,7 @@ function parseMthdsBundle(method: string): { mainPipe: string; pipes: Map<string
       else if (key === "expression_template") pipe.expression_template = parseTomlString(value);
       else if (key === "default_outcome") pipe.default_outcome = parseTomlString(value);
       else if (key === "steps") pipe.steps = value;
+      else if (key === "branches") pipe.branches = value;
       continue;
     }
 
@@ -233,6 +236,9 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
 
   for (const pipe of pipes.values()) {
     for (const item of parseSequenceSteps(pipe.steps)) {
+      if (item.result) promptOutputVars.set(item.pipe, sanitizeIdentifier(item.result, "result"));
+    }
+    for (const item of parseSequenceSteps(pipe.branches)) {
       if (item.result) promptOutputVars.set(item.pipe, sanitizeIdentifier(item.result, "result"));
     }
   }
@@ -265,6 +271,7 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
     const pipe = pipes.get(pipeId);
     if (!pipe) return [];
     if (pipe.type === "PipeSequence") return parseSequenceSteps(pipe.steps).flatMap((item) => visualTargets(item.pipe));
+    if (pipe.type === "PipeParallel") return [pipe.id];
     if (pipe.type === "PipeLLM") return [pipe.id];
     if (pipe.type === "PipeCondition") return [pipe.id];
     return [];
@@ -280,6 +287,16 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
         if (current && current.type === "prompt") current.next_step_id = chain[index + 1];
       }
       return chain;
+    }
+    if (pipe.type === "PipeParallel") {
+      const branchIds = parseSequenceSteps(pipe.branches).flatMap((item) => addPromptChain(item.pipe));
+      pushStep({
+        id: pipe.id,
+        type: "parallel",
+        title: pipe.description ?? pipe.id,
+        config: { branch_step_ids: branchIds },
+      });
+      return [pipe.id];
     }
     if (pipe.type !== "PipeLLM") return [];
 
@@ -406,6 +423,7 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
   const byId = new Map(steps.map((step) => [step.id, step]));
   const promptSteps = steps.filter((step): step is Extract<PipelexFlowStep, { type: "prompt" }> => step.type === "prompt");
   if (!promptSteps.length) throw new Error("Pipelex mode requires at least one Prompt step.");
+  const parallelSteps = steps.filter((step): step is Extract<PipelexFlowStep, { type: "parallel" }> => step.type === "parallel");
 
   const usesDocuments = steps.some((step) => step.type === "documents");
   const selectionVars = new Map<string, string>();
@@ -417,9 +435,37 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
   }
 
   const switchSteps = steps.filter((step): step is Extract<PipelexFlowStep, { type: "switch" }> => step.type === "switch");
+  const branchChildIds = new Set<string>();
+  for (const step of parallelSteps) {
+    for (const branchId of step.config?.branch_step_ids ?? []) {
+      if (branchId.trim()) branchChildIds.add(branchId.trim());
+    }
+  }
+  const nextStepIdLinearLocal = (currentId: string): string | null => {
+    const index = steps.findIndex((step) => step.id === currentId);
+    if (index < 0) return null;
+    return steps.slice(index + 1).find((step) => !branchChildIds.has(step.id))?.id ?? null;
+  };
+  const mainPathSteps = (): Array<Extract<PipelexFlowStep, { type: "parallel" | "prompt" }>> => {
+    const result: Array<Extract<PipelexFlowStep, { type: "parallel" | "prompt" }>> = [];
+    const visited = new Set<string>();
+    let cursor: string | null = steps[0]?.id ?? null;
+    for (let guard = 0; guard < steps.length * 3 && cursor; guard++) {
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const step = byId.get(cursor);
+      if (!step) break;
+      if (step.type === "prompt" || step.type === "parallel") result.push(step);
+      if (step.type === "response") break;
+      const explicit = "next_step_id" in step ? step.next_step_id?.trim() : "";
+      cursor = explicit || nextStepIdLinearLocal(step.id) || null;
+    }
+    return result;
+  };
+  const sequenceSteps = parallelSteps.length > 0 ? mainPathSteps() : promptSteps;
   const sequencePipeId = "main_sequence";
-  const useMainSequence = switchSteps.length === 0 && promptSteps.length > 1;
-  const mainStep = switchSteps[0] ?? promptSteps[0];
+  const useMainSequence = switchSteps.length === 0 && sequenceSteps.length > 1;
+  const mainStep = switchSteps[0] ?? sequenceSteps[0] ?? promptSteps[0];
   const mainPipe = useMainSequence ? sequencePipeId : sanitizeIdentifier(mainStep.id, "main");
   const lines: string[] = [
     'domain      = "mike_canvas"',
@@ -448,9 +494,12 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
       'output      = "CanvasResult"',
       "steps       = [",
     );
-    for (const step of promptSteps) {
+    for (const step of sequenceSteps) {
       const pipeId = sanitizeIdentifier(step.id, "prompt");
-      const resultName = sanitizeIdentifier(asString(step.config?.output_var) ?? pipeId, "result");
+      const resultName = sanitizeIdentifier(
+        step.type === "prompt" ? asString(step.config?.output_var) ?? pipeId : `${pipeId}_result`,
+        "result",
+      );
       lines.push(`  { pipe = ${tomlString(pipeId)}, result = ${tomlString(resultName)} },`);
     }
     lines.push("]", "");
@@ -487,6 +536,48 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
       lines.push(`${tomlString(value)} = ${tomlString(sanitizeIdentifier(target, target))}`);
     }
     lines.push("");
+  }
+
+  for (const step of parallelSteps) {
+    const pipeId = sanitizeIdentifier(step.id, "parallel");
+    const branchIds = (step.config?.branch_step_ids ?? []).map((id) => id.trim()).filter(Boolean);
+    if (branchIds.length === 0) throw new Error(`Parallel block "${step.title ?? step.id}" has no branches.`);
+    const branchPrompts = branchIds.map((id) => byId.get(id)).filter((item): item is Extract<PipelexFlowStep, { type: "prompt" }> => item?.type === "prompt");
+    if (branchPrompts.length !== branchIds.length) {
+      throw new Error(`Parallel block "${step.title ?? step.id}" can only point to Prompt blocks for now.`);
+    }
+
+    const refs = new Set<string>();
+    for (const promptStep of branchPrompts) {
+      for (const ref of referencedTemplateVars(asString(promptStep.config?.prompt_md) ?? "")) refs.add(ref);
+    }
+    const inputs: string[] = [];
+    if (usesDocuments && refs.has("documents")) inputs.push('documents = "DocumentText"');
+    for (const varName of selectionVars.keys()) {
+      if (refs.has(varName)) inputs.push(`${sanitizeIdentifier(varName, "selection")} = "UserSelection"`);
+    }
+    for (const previousStep of promptSteps) {
+      const outputVar = asString(previousStep.config?.output_var);
+      if (outputVar && refs.has(outputVar)) {
+        inputs.push(`${sanitizeIdentifier(outputVar, "result")} = "CanvasResult"`);
+      }
+    }
+
+    lines.push(
+      `[pipe.${pipeId}]`,
+      'type = "PipeParallel"',
+      `description = ${tomlString(step.title ?? "Run Canvas branches in parallel")}`,
+      `inputs = { ${Array.from(new Set(inputs)).join(", ")} }`,
+      'output = "CanvasResult"',
+      "add_each_output = true",
+      "branches = [",
+    );
+    for (const branch of branchPrompts) {
+      const branchPipeId = sanitizeIdentifier(branch.id, "prompt");
+      const resultName = sanitizeIdentifier(asString(branch.config?.output_var) ?? branchPipeId, "result");
+      lines.push(`  { pipe = ${tomlString(branchPipeId)}, result = ${tomlString(resultName)} },`);
+    }
+    lines.push("]", "");
   }
 
   for (const step of promptSteps) {

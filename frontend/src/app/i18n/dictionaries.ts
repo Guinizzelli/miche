@@ -84,6 +84,12 @@ export type I18nKey =
     | "account.plan.title"
     | "account.actions.title"
     | "account.actions.sign_out"
+    | "account.chat_history.help"
+    | "account.chat_history.confirm"
+    | "account.chat_history.clear"
+    | "account.chat_history.clearing"
+    | "account.chat_history.cleared"
+    | "account.chat_history.error"
     | "account.danger.title"
     | "account.danger.help"
     | "account.danger.confirm"
@@ -250,6 +256,15 @@ export const DICTS: Record<Locale, Dict> = {
         "account.plan.title": "Usage plan",
         "account.actions.title": "Actions",
         "account.actions.sign_out": "Sign out",
+        "account.chat_history.help":
+            "Delete your chat history without deleting your account, projects, or documents.",
+        "account.chat_history.confirm":
+            "Delete all chats you created? This cannot be undone.",
+        "account.chat_history.clear": "Delete chat history",
+        "account.chat_history.clearing": "Deleting...",
+        "account.chat_history.cleared": "Chat history deleted",
+        "account.chat_history.error":
+            "Failed to delete chat history. Please try again.",
         "account.danger.title": "Danger zone",
         "account.danger.help":
             "Permanently delete your account and all associated data. This action cannot be undone.",
@@ -415,6 +430,15 @@ export const DICTS: Record<Locale, Dict> = {
         "account.plan.title": "Forfait",
         "account.actions.title": "Actions",
         "account.actions.sign_out": "Se déconnecter",
+        "account.chat_history.help":
+            "Supprime ton historique de chats sans supprimer ton compte, tes projets ou tes documents.",
+        "account.chat_history.confirm":
+            "Supprimer tous les chats que tu as crees ? Cette action est irreversible.",
+        "account.chat_history.clear": "Supprimer l'historique de chat",
+        "account.chat_history.clearing": "Suppression...",
+        "account.chat_history.cleared": "Historique supprime",
+        "account.chat_history.error":
+            "Impossible de supprimer l'historique. Reessaie.",
         "account.danger.title": "Zone sensible",
         "account.danger.help":
             "Supprime définitivement ton compte et toutes les données associées. Cette action est irréversible.",

@@ -81,6 +81,15 @@ type FlowStepV1 =
     }
   | {
       id: string;
+      type: "parallel";
+      title?: string;
+      next_step_id?: string;
+      config?: {
+        branch_step_ids?: string[];
+      };
+    }
+  | {
+      id: string;
       type: "prompt";
       title?: string;
       next_step_id?: string;
@@ -263,23 +272,71 @@ function safeDocxFilename(title: string): string {
   return stem.toLowerCase().endsWith(".docx") ? stem : `${stem}.docx`;
 }
 
+function isMarkdownTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.includes("|");
+}
+
+function parseMarkdownTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isMarkdownSeparatorRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s+/g, "")));
+}
+
+function parseMarkdownTable(
+  lines: string[],
+  startIndex: number,
+): { table: NonNullable<GeneratedSection["table"]>; nextIndex: number } | null {
+  if (!isMarkdownTableRow(lines[startIndex] ?? "")) return null;
+  const headers = parseMarkdownTableRow(lines[startIndex] ?? "");
+  const separator = parseMarkdownTableRow(lines[startIndex + 1] ?? "");
+  if (headers.length === 0 || !isMarkdownSeparatorRow(separator)) return null;
+
+  const rows: string[][] = [];
+  let index = startIndex + 2;
+  while (index < lines.length && isMarkdownTableRow(lines[index] ?? "")) {
+    const cells = parseMarkdownTableRow(lines[index] ?? "");
+    if (!isMarkdownSeparatorRow(cells)) {
+      rows.push(headers.map((_, cellIndex) => cells[cellIndex] ?? ""));
+    }
+    index += 1;
+  }
+  return { table: { headers, rows }, nextIndex: index };
+}
+
 function finalTextToDocxSections(text: string): GeneratedSection[] {
   const sections: GeneratedSection[] = [];
   const lines = text.split(/\r?\n/);
   let current: GeneratedSection | null = null;
   const flush = () => {
-    if (current && ((current.heading ?? "").trim() || (current.content ?? "").trim())) {
+    if (current && ((current.heading ?? "").trim() || (current.content ?? "").trim() || current.table)) {
       sections.push(current);
     }
     current = null;
   };
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
     const trimmed = line.trim();
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
       flush();
       current = { heading: heading[2].trim(), level: heading[1].length, content: "" };
+      continue;
+    }
+    const parsedTable = parseMarkdownTable(lines, i);
+    if (parsedTable) {
+      if (!current) current = { heading: "Analyse", level: 0, content: "" };
+      current.table = parsedTable.table;
+      flush();
+      i = parsedTable.nextIndex - 1;
       continue;
     }
     if (!current) current = { heading: "Analyse", level: 0, content: "" };
@@ -683,6 +740,11 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
           const defaultTarget = current.config?.default_step_id?.trim();
           if (defaultTarget) stack.push(defaultTarget);
         }
+        if (current.type === "parallel") {
+          for (const target of current.config?.branch_step_ids ?? []) {
+            if (target.trim()) stack.push(target.trim());
+          }
+        }
       }
     };
     for (const s of flowConfigRaw.steps) {
@@ -699,6 +761,11 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         }
         const defaultTarget = s.config?.default_step_id?.trim();
         markBranchPath(defaultTarget);
+      }
+      if (s.type === "parallel") {
+        for (const target of s.config?.branch_step_ids ?? []) {
+          markBranchPath(target.trim());
+        }
       }
     }
     let responseVarFromPath: string | null = null;
@@ -779,6 +846,75 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
           output_chars: fullText.length,
         });
         sendEvent({ type: "content", text: fullText });
+      }
+
+      if (step.type === "parallel") {
+        const branchIds = (step.config?.branch_step_ids ?? []).map((id) => id.trim()).filter(Boolean);
+        if (branchIds.length === 0) throw new Error(`Parallel block "${step.title ?? step.id}" has no branches.`);
+        const branchSteps = branchIds.map((id) => stepById.get(id));
+        if (branchSteps.some((branch) => branch?.type !== "prompt")) {
+          throw new Error(`Parallel block "${step.title ?? step.id}" can only run Prompt branches for now.`);
+        }
+        console.info("[workflow-runs] parallel_step_start", {
+          run_id: runId,
+          workflow_id: run.workflow_id,
+          step_id: step.id,
+          branch_count: branchSteps.length,
+        });
+        sendEvent({ type: "tool_call_start", name: "parallel_prompts", isStreaming: true });
+        const results = await Promise.all(
+          (branchSteps as Extract<FlowStepV1, { type: "prompt" }>[]).map(async (branch) => {
+            promptStepCount++;
+            const promptMd = branch.config?.prompt_md ?? "";
+            const outputVar = normalizeVarName(branch.config?.output_var) ?? branch.id;
+            const stepModel = resolveModel(branch.config?.model, resolvedModel);
+            const compiled = substituteTemplate(promptMd, vars);
+            const stepStartedAt = Date.now();
+            console.info("[workflow-runs] parallel_prompt_start", {
+              run_id: runId,
+              workflow_id: run.workflow_id,
+              parallel_step_id: step.id,
+              step_id: branch.id,
+              title: branch.title,
+              model: stepModel,
+              output_var: outputVar,
+              prompt_chars: compiled.length,
+            });
+            let fullText = "";
+            const result = await streamChatWithTools({
+              model: stepModel,
+              systemPrompt: FLOW_SYSTEM_PROMPT,
+              messages: [{ role: "user", content: compiled }],
+              tools: [],
+              apiKeys,
+              callbacks: {
+                onContentDelta(delta) {
+                  fullText += delta;
+                },
+              },
+            });
+            if (!fullText) fullText = result.fullText;
+            if (!fullText || !fullText.trim()) {
+              throw new Error(`Prompt branch "${branch.title ?? branch.id}" returned an empty response.`);
+            }
+            console.info("[workflow-runs] parallel_prompt_done", {
+              run_id: runId,
+              workflow_id: run.workflow_id,
+              parallel_step_id: step.id,
+              step_id: branch.id,
+              output_var: outputVar,
+              elapsed_ms: Date.now() - stepStartedAt,
+              output_chars: fullText.length,
+            });
+            return { outputVar, fullText };
+          }),
+        );
+        for (const result of results) {
+          vars[result.outputVar] = result.fullText;
+          lastOutputVar = result.outputVar;
+          lastOutputText = result.fullText;
+          sendEvent({ type: "content", text: result.fullText });
+        }
       }
 
       if (step.type === "note") {

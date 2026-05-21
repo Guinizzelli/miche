@@ -19,9 +19,10 @@ import {
 } from "lucide-react";
 import type { FlowConfig, FlowStep, FlowStepType } from "@/app/components/shared/types";
 import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
-import { generateWorkflowWithPipelex, mapWorkflowToPipelex } from "@/app/lib/mikeApi";
+import { editWorkflowWithPipelex, generateWorkflowWithPipelex, mapWorkflowToPipelex } from "@/app/lib/mikeApi";
 import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
 import { useUserProfile } from "@/contexts/UserProfileContext";
+import { buildFlowGraph, flowBranchChildren } from "./flowGraph";
 
 const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
 
@@ -46,12 +47,6 @@ type CanvasNode = {
     canvasY?: number;
     x: number;
     y: number;
-};
-
-type CanvasEdge = {
-    from: string;
-    to: string;
-    label?: string;
 };
 
 const CARD_W = 280;
@@ -107,6 +102,7 @@ function stepLabel(step: FlowStep) {
     if (step.type === "selection") return tr("flow.step.selection");
     if (step.type === "condition") return tr("flow.step.condition");
     if (step.type === "switch") return "Switch";
+    if (step.type === "parallel") return "Parallèle";
     if (step.type === "prompt") return tr("flow.step.prompt");
     if (step.type === "note") return "Note";
     return tr("flow.step.response");
@@ -115,7 +111,7 @@ function stepLabel(step: FlowStep) {
 function defaultVisualColor(type: FlowStepType) {
     if (type === "documents") return "cyan";
     if (type === "selection") return "sky";
-    if (type === "condition" || type === "switch") return "amber";
+    if (type === "condition" || type === "switch" || type === "parallel") return "amber";
     if (type === "prompt") return "violet";
     if (type === "note") return "amber";
     return "lime";
@@ -124,7 +120,7 @@ function defaultVisualColor(type: FlowStepType) {
 function defaultVisualIcon(type: FlowStepType) {
     if (type === "documents") return "file";
     if (type === "selection") return "list";
-    if (type === "condition" || type === "switch") return "branch";
+    if (type === "condition" || type === "switch" || type === "parallel") return "branch";
     if (type === "prompt") return "sparkles";
     if (type === "note") return "note";
     return "message";
@@ -158,6 +154,10 @@ function stepSubtitle(step: FlowStep): string | undefined {
         return step.config?.prompt?.trim() || tr("flow.subtitle.selection_default");
     if (step.type === "condition") return `${step.config?.var ?? "var"} == ${step.config?.equals ?? "value"}`;
     if (step.type === "switch") return `Switch sur ${step.config?.var ?? "var"}`;
+    if (step.type === "parallel") {
+        const count = step.config?.branch_step_ids?.filter((id) => id.trim()).length ?? 0;
+        return `${count || 0} branche(s) exécutée(s) en parallèle`;
+    }
     if (step.type === "prompt")
         return (step.config?.prompt_md ?? "").split("\n").find((line) => line.trim()) ?? tr("flow.subtitle.prompt_default");
     if (step.type === "note") return step.config?.text?.trim() || "Écrire une note...";
@@ -169,6 +169,7 @@ function stepIntentLabel(step: FlowStep): string {
     if (step.type === "selection") return tr("flow.intent.selection");
     if (step.type === "condition") return tr("flow.intent.condition");
     if (step.type === "switch") return "Routage";
+    if (step.type === "parallel") return "Parallèle";
     if (step.type === "prompt") return tr("flow.intent.prompt");
     if (step.type === "note") return "Note";
     return tr("flow.intent.response");
@@ -238,6 +239,13 @@ function defaultStep(type: FlowStepType): FlowStep {
                 ],
             },
         };
+    if (type === "parallel")
+        return {
+            id: makeId("parallel"),
+            type: "parallel",
+            title: "Parallèle",
+            config: { branch_step_ids: [], visual_color: "amber", visual_icon: "branch" },
+        };
     if (type === "prompt")
         return {
             id: makeId("prompt"),
@@ -260,57 +268,9 @@ function modelLabel(modelId?: string) {
     return MODELS.find((model) => model.id === modelId)?.label ?? modelId;
 }
 
-function explicitNext(step: FlowStep): string | null {
-    if ("next_step_id" in step && typeof step.next_step_id === "string" && step.next_step_id.trim()) return step.next_step_id;
-    return null;
-}
-
-function nextStepIdLinear(steps: FlowStep[], currentId: string): string | null {
-    const idx = steps.findIndex((s) => s.id === currentId);
-    return idx >= 0 ? steps.slice(idx + 1).find((s) => s.type !== "note")?.id ?? null : null;
-}
-
-function flowBranchChildren(steps: FlowStep[]) {
-    const childIds = new Set<string>();
-    for (const step of steps) {
-        if (step.type === "condition") {
-            const t = step.config?.if_true_step_id?.trim();
-            const f = step.config?.if_false_step_id?.trim();
-            if (t) childIds.add(t);
-            if (f) childIds.add(f);
-        }
-        if (step.type === "switch") {
-            for (const c of step.config?.cases ?? []) {
-                const target = c.step_id?.trim();
-                if (target) childIds.add(target);
-            }
-            const fallback = step.config?.default_step_id?.trim();
-            if (fallback) childIds.add(fallback);
-        }
-    }
-    return childIds;
-}
-
 function buildGraph(steps: FlowStep[]) {
-    const byId = new Map(steps.map((s) => [s.id, s]));
-    const branchChildren = flowBranchChildren(steps);
-    const nodes: CanvasNode[] = [];
-    const edges: CanvasEdge[] = [];
-    const visited = new Set<string>();
-    const queue: Array<{ id: string; depth: number; lane: number }> = [];
-    const rootId = steps[0]?.id;
-    if (!rootId) return { nodes, edges };
-    queue.push({ id: rootId, depth: 0, lane: 0 });
-
-    while (queue.length) {
-        const current = queue.shift();
-        if (!current) break;
-        if (visited.has(current.id)) continue;
-        const step = byId.get(current.id);
-        if (!step) continue;
-        visited.add(step.id);
-
-        nodes.push({
+    const graph = buildFlowGraph(steps);
+    const nodes = graph.nodes.map(({ step, x, y }) => ({
             id: step.id,
             kind: step.type,
             title: step.title?.trim() || stepLabel(step),
@@ -329,99 +289,24 @@ function buildGraph(steps: FlowStep[]) {
             noteStrokeStyle: step.type === "note" ? step.config?.stroke_style : undefined,
             canvasX: step.type === "note" ? step.config?.canvas_x : undefined,
             canvasY: step.type === "note" ? step.config?.canvas_y : undefined,
-            x: current.lane,
-            y: current.depth,
-        });
+            x: y,
+            y: x,
+    }));
 
-        if (step.type === "note") continue;
-
-        if (step.type === "condition") {
-            const fallback = nextStepIdLinear(steps, step.id);
-            const trueId = step.config?.if_true_step_id?.trim() || fallback || undefined;
-            const falseId = step.config?.if_false_step_id?.trim() || fallback || undefined;
-            if (trueId && byId.has(trueId)) {
-                edges.push({ from: step.id, to: trueId, label: "True" });
-                queue.push({ id: trueId, depth: current.depth + 1, lane: current.lane - 1 });
-            }
-            if (falseId && byId.has(falseId)) {
-                edges.push({ from: step.id, to: falseId, label: "False" });
-                queue.push({ id: falseId, depth: current.depth + 1, lane: current.lane + 1 });
-            }
-            continue;
-        }
-
-        if (step.type === "switch") {
-            const routed = [
-                ...(step.config?.cases ?? []).map((c) => ({
-                    id: c.step_id?.trim(),
-                    label: c.value?.trim() || "Case",
-                })),
-                { id: step.config?.default_step_id?.trim() || undefined, label: "Default" },
-            ].filter((item): item is { id: string; label: string } => !!item.id && byId.has(item.id));
-
-            routed.forEach((item, idx) => {
-                edges.push({ from: step.id, to: item.id, label: item.label });
-                queue.push({
-                    id: item.id,
-                    depth: current.depth + 1,
-                    lane: current.lane + idx - (routed.length - 1) / 2,
-                });
-            });
-            continue;
-        }
-
-        const explicit = explicitNext(step);
-        const fallback = nextStepIdLinear(steps, step.id);
-        const next = explicit ?? (branchChildren.has(step.id) ? null : fallback);
-        if (next && byId.has(next)) {
-            edges.push({ from: step.id, to: next });
-            queue.push({ id: next, depth: current.depth + 1, lane: current.lane });
-        }
-    }
-
-    const maxY = Math.max(...nodes.map((n) => n.y), 0);
-    let orphanLane = 3;
-    for (const step of steps) {
-        if (visited.has(step.id)) continue;
-        nodes.push({
-            id: step.id,
-            kind: step.type,
-            title: step.title?.trim() || stepLabel(step),
-            subtitle: stepSubtitle(step),
-            intentLabel: stepIntentLabel(step),
-            technicalTag: stepTechnicalTag(step),
-            visualColor: step.config?.visual_color?.trim() || defaultVisualColor(step.type),
-            visualIcon: step.config?.visual_icon?.trim() || defaultVisualIcon(step.type),
-            noteShape: step.type === "note" ? step.config?.shape ?? "note" : undefined,
-            noteAngle: step.type === "note" ? step.config?.angle ?? 0 : undefined,
-            noteWidth: step.type === "note" ? step.config?.width : undefined,
-            noteFontSize: step.type === "note" ? step.config?.font_size : undefined,
-            noteAlign: step.type === "note" ? step.config?.align : undefined,
-            noteVariant: step.type === "note" ? step.config?.variant : undefined,
-            noteStrokeWidth: step.type === "note" ? step.config?.stroke_width : undefined,
-            noteStrokeStyle: step.type === "note" ? step.config?.stroke_style : undefined,
-            canvasX: step.type === "note" ? step.config?.canvas_x : undefined,
-            canvasY: step.type === "note" ? step.config?.canvas_y : undefined,
-            x: orphanLane,
-            y: maxY + 1,
-        });
-        orphanLane++;
-    }
-
-    return { nodes, edges };
+    return { nodes, edges: graph.edges };
 }
 
-function edgePath(a: CanvasNode, b: CanvasNode) {
-    const x1 = PAD_X + (a.x + 2) * GAP_X + CARD_W / 2;
-    const y1 = PAD_Y + a.y * GAP_Y + CARD_H;
-    const x2 = PAD_X + (b.x + 2) * GAP_X + CARD_W / 2;
-    const y2 = PAD_Y + b.y * GAP_Y;
-    const branchGap = a.kind === "condition" || a.kind === "switch";
-    const midY = branchGap ? y1 + Math.max(56, (y2 - y1) * 0.42) : y1 + (y2 - y1) / 2;
+function edgePath(a: CanvasNode, b: CanvasNode, minY: number) {
+    const x1 = PAD_X + a.x * GAP_X + CARD_W;
+    const y1 = PAD_Y + (a.y - minY + 2) * GAP_Y + CARD_H / 2;
+    const x2 = PAD_X + b.x * GAP_X;
+    const y2 = PAD_Y + (b.y - minY + 2) * GAP_Y + CARD_H / 2;
+    const branchGap = a.kind === "condition" || a.kind === "switch" || a.kind === "parallel";
+    const midX = branchGap ? x1 + Math.max(72, (x2 - x1) * 0.42) : x1 + (x2 - x1) / 2;
     return {
-        path: `M ${x1} ${y1} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2}`,
-        labelX: (x1 + x2) / 2,
-        labelY: branchGap ? midY - 12 : midY - 8,
+        path: `M ${x1} ${y1} L ${midX} ${y1} L ${midX} ${y2} L ${x2} ${y2}`,
+        labelX: branchGap ? midX : (x1 + x2) / 2,
+        labelY: (y1 + y2) / 2 - 8,
     };
 }
 
@@ -520,6 +405,10 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     const [pipelexGeneratePrompt, setPipelexGeneratePrompt] = useState("");
     const [pipelexGenerateLoading, setPipelexGenerateLoading] = useState(false);
     const [pipelexGenerateError, setPipelexGenerateError] = useState("");
+    const [pipelexEditOpen, setPipelexEditOpen] = useState(false);
+    const [pipelexEditInstruction, setPipelexEditInstruction] = useState("");
+    const [pipelexEditLoading, setPipelexEditLoading] = useState(false);
+    const [pipelexEditError, setPipelexEditError] = useState("");
     const panStartRef = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLDivElement>(null);
@@ -552,8 +441,8 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         const rect = canvasRef.current?.getBoundingClientRect();
         if (!firstNode || !rect) return;
 
-        const left = PAD_X + (firstNode.x + 2) * GAP_X;
-        const top = PAD_Y + firstNode.y * GAP_Y;
+        const left = PAD_X + firstNode.x * GAP_X;
+        const top = PAD_Y + (firstNode.y + 2) * GAP_Y;
         const nodeCenterX = left + CARD_W / 2;
         const nodeCenterY = top + CARD_H / 2;
 
@@ -639,6 +528,28 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             setPipelexGenerateError(error instanceof Error ? error.message : String(error));
         } finally {
             setPipelexGenerateLoading(false);
+        }
+    }
+
+    async function editCurrentCanvasWithPipelex() {
+        if (!workflowId || !pipelexEditInstruction.trim()) return;
+        setPipelexEditLoading(true);
+        setPipelexEditError("");
+        try {
+            const result = await editWorkflowWithPipelex({
+                workflowId,
+                instruction: pipelexEditInstruction,
+                flow_config: value,
+            });
+            onChange(result.flow_config as FlowConfig);
+            setPipelexMapResult(result.pipelex);
+            setPipelexMapOpen(true);
+            setPipelexEditOpen(false);
+            setPipelexEditInstruction("");
+        } catch (error) {
+            setPipelexEditError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setPipelexEditLoading(false);
         }
     }
 
@@ -753,7 +664,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
 
     function addConnectedResponse(sourceId: string) {
         const source = steps.find((s) => s.id === sourceId);
-        if (!source || source.type === "condition" || source.type === "switch" || source.type === "response" || source.type === "note") return;
+        if (!source || source.type === "condition" || source.type === "switch" || source.type === "parallel" || source.type === "response" || source.type === "note") return;
         const response = defaultStep("response");
         const nextSteps = steps.map((s) => (s.id === source.id ? { ...s, next_step_id: response.id } : s));
         onChange({ ...value, steps: [...nextSteps, response] });
@@ -763,7 +674,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
 
     function splitWithCondition(sourceId: string) {
         const source = steps.find((s) => s.id === sourceId);
-        if (!source || source.type === "condition" || source.type === "switch" || source.type === "response" || source.type === "note") return;
+        if (!source || source.type === "condition" || source.type === "switch" || source.type === "parallel" || source.type === "response" || source.type === "note") return;
         const conditionId = makeId("condition");
         const condition: FlowStep = {
             id: conditionId,
@@ -866,6 +777,14 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                     default_step_id: current.type === "condition" ? current.config?.if_false_step_id : undefined,
                 },
             };
+        } else if (nextType === "parallel") {
+            next = {
+                id: current.id,
+                type: "parallel",
+                title,
+                next_step_id: keepNext,
+                config: { ...visual, branch_step_ids: current.type === "parallel" ? current.config?.branch_step_ids ?? [] : [] },
+            };
         } else if (nextType === "prompt") {
             next = {
                 id: current.id,
@@ -899,7 +818,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
 
     function addSwitchFromStep(sourceId: string) {
         const source = steps.find((s) => s.id === sourceId);
-        if (!source || source.type === "condition" || source.type === "switch" || source.type === "response" || source.type === "note") return;
+        if (!source || source.type === "condition" || source.type === "switch" || source.type === "parallel" || source.type === "response" || source.type === "note") return;
         const switchId = makeId("switch");
         const choices = source.type === "selection" ? source.config?.choices ?? [] : ["Option A", "Option B", "Option C"];
         const variable = source.type === "selection" ? source.config?.var ?? "Selection" : "Selection";
@@ -926,13 +845,15 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         const stepToRemove = steps.find((s) => s.id === stepId);
         const removeIds = new Set<string>([stepId]);
 
-        if (stepToRemove?.type === "condition" || stepToRemove?.type === "switch") {
+        if (stepToRemove?.type === "condition" || stepToRemove?.type === "switch" || stepToRemove?.type === "parallel") {
             const children =
                 stepToRemove.type === "condition"
                     ? [
                           stepToRemove.config?.if_true_step_id?.trim(),
                           stepToRemove.config?.if_false_step_id?.trim(),
                       ].filter((id): id is string => !!id)
+                    : stepToRemove.type === "parallel"
+                      ? (stepToRemove.config?.branch_step_ids ?? []).map((id) => id.trim()).filter((id): id is string => !!id)
                     : [
                           ...(stepToRemove.config?.cases ?? []).map((c) => c.step_id?.trim()),
                           stepToRemove.config?.default_step_id?.trim(),
@@ -960,6 +881,11 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                         }
                         if (current.config?.default_step_id?.trim()) stack.push(current.config.default_step_id.trim());
                     }
+                    if (current.type === "parallel") {
+                        for (const id of current.config?.branch_step_ids ?? []) {
+                            if (id.trim()) stack.push(id.trim());
+                        }
+                    }
                     if ("next_step_id" in current && current.next_step_id?.trim()) {
                         stack.push(current.next_step_id.trim());
                     }
@@ -982,6 +908,12 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                         c.step_id && removeIds.has(c.step_id) ? { ...c, step_id: undefined } : c,
                     );
                     if (cfg.default_step_id && removeIds.has(cfg.default_step_id)) cfg.default_step_id = undefined;
+                    return { ...s, config: cfg };
+                }
+                if (s.type === "parallel") {
+                    const cfg = { ...(s.config ?? {}) };
+                    cfg.branch_step_ids = (cfg.branch_step_ids ?? []).filter((id) => !removeIds.has(id));
+                    if (s.next_step_id && removeIds.has(s.next_step_id)) return { ...s, next_step_id: undefined, config: cfg };
                     return { ...s, config: cfg };
                 }
                 if (s.type === "response" || s.type === "note") return s;
@@ -1063,9 +995,11 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         return () => el.removeEventListener("wheel", handler as any);
     }, [canvasRef]);
 
+    const maxX = Math.max(...graph.nodes.map((n) => n.x), 0);
+    const minY = Math.min(...graph.nodes.map((n) => n.y), 0);
     const maxY = Math.max(...graph.nodes.map((n) => n.y), 0);
-    const canvasHeight = PAD_Y * 2 + (maxY + 1) * GAP_Y + CARD_H + 120;
-    const canvasWidth = 1800;
+    const canvasHeight = PAD_Y * 2 + (maxY - minY + 5) * GAP_Y + CARD_H + 120;
+    const canvasWidth = PAD_X * 2 + (maxX + 1) * GAP_X + CARD_W + 240;
 
     return (
         <div className="space-y-4">
@@ -1092,7 +1026,15 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
                             >
                                 <Sparkles className="h-3.5 w-3.5" />
-                                Creer workflow
+                                Creer canvas
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setPipelexEditOpen(true)}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Modifier Pipelex
                             </button>
                             <button
                                 type="button"
@@ -1123,6 +1065,10 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             <button type="button" onClick={() => addStandalone("condition")} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
                                 <GitBranch className="h-3 w-3" />
                                 {tr("flow.toolbar.condition")}
+                            </button>
+                            <button type="button" onClick={() => addStandalone("parallel")} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                                <GitBranch className="h-3 w-3" />
+                                Parallèle
                             </button>
                             <button type="button" onClick={() => addStandalone("prompt")} className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
                                 {tr("flow.toolbar.add_prompt")}
@@ -1166,7 +1112,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             const a = nodesById.get(edge.from);
                             const b = nodesById.get(edge.to);
                             if (!a || !b) return null;
-                            const { path, labelX, labelY } = edgePath(a, b);
+                            const { path, labelX, labelY } = edgePath(a, b, minY);
                             return (
                                 <g key={`${edge.from}-${edge.to}-${idx}`}>
                                     <path d={path} stroke="#b6becd" strokeWidth="1.8" fill="none" />
@@ -1191,8 +1137,8 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                     </svg>
 
                     {graph.nodes.map((node) => {
-                        const left = PAD_X + (node.x + 2) * GAP_X;
-                        const top = PAD_Y + node.y * GAP_Y;
+                        const left = PAD_X + node.x * GAP_X;
+                        const top = PAD_Y + (node.y - minY + 2) * GAP_Y;
                         const selectedNode = node.id === selectedId;
                         const NodeIcon = iconFor(node.visualIcon);
                         const isNote = node.kind === "note";
@@ -1760,6 +1706,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                             { type: "selection" as const, label: "Sélection", Icon: ListChecks },
                                             { type: "condition" as const, label: "Condition", Icon: GitBranch },
                                             { type: "switch" as const, label: "Switch", Icon: GitBranch },
+                                            { type: "parallel" as const, label: "ParallÃ¨le", Icon: GitBranch },
                                             { type: "response" as const, label: "Réponse", Icon: MessageSquare },
                                         ].map(({ type, label, Icon }) => (
                                             <button
@@ -1908,6 +1855,12 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                             </div>
                                         )}
 
+                                        {editing.type === "parallel" && (
+                                            <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-3 text-xs text-gray-500">
+                                                Ce bloc lance ses branches en parallele avec Pipelex, puis continue vers le bloc suivant.
+                                            </div>
+                                        )}
+
                                         {editing.type === "prompt" && (
                                             <>
                                                 <div>
@@ -1964,7 +1917,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
 
                                         {editing.type === "documents" && (
                                             <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-3 text-xs text-gray-500">
-                                                Ce bloc lit les documents sélectionnés au lancement du workflow.
+                                                Ce bloc lit les documents sélectionnés au lancement du canvas.
                                             </div>
                                         )}
 
@@ -2014,7 +1967,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                             />
                                         </div>
                                     )}
-                                    {(editing.type === "condition" || editing.type === "switch" || editing.type === "documents") && (
+                                    {(editing.type === "condition" || editing.type === "switch" || editing.type === "parallel" || editing.type === "documents") && (
                                         <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-3 text-xs text-gray-500">
                                             Ce type de bloc ne produit pas directement de variable texte.
                                         </div>
@@ -2159,6 +2112,72 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                                 </select>
                                             </div>
                                         </div>
+                                    ) : editing.type === "parallel" ? (
+                                        <div className="grid gap-3">
+                                            <div className="grid gap-2">
+                                                <label className="text-xs text-gray-500">Branches lancées en parallèle</label>
+                                                {(editing.config?.branch_step_ids ?? []).map((branchId, index) => (
+                                                    <div key={index} className="grid grid-cols-[1fr_auto] gap-2">
+                                                        <select
+                                                            disabled={readOnly}
+                                                            value={branchId}
+                                                            onChange={(e) => {
+                                                                const branch_step_ids = [...(editing.config?.branch_step_ids ?? [])];
+                                                                branch_step_ids[index] = e.target.value;
+                                                                setStep({ ...editing, config: { ...(editing.config ?? {}), branch_step_ids } });
+                                                            }}
+                                                            className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800"
+                                                        >
+                                                            <option value="">Choisir un bloc</option>
+                                                            {steps.filter((s) => s.id !== editing.id && s.type === "prompt").map((s) => (
+                                                                <option key={s.id} value={s.id}>
+                                                                    {s.title || s.id}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                        <button
+                                                            type="button"
+                                                            disabled={readOnly}
+                                                            onClick={() => {
+                                                                const branch_step_ids = (editing.config?.branch_step_ids ?? []).filter((_, i) => i !== index);
+                                                                setStep({ ...editing, config: { ...(editing.config ?? {}), branch_step_ids } });
+                                                            }}
+                                                            className="flex h-10 w-10 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 disabled:text-gray-300"
+                                                            title="Supprimer la branche"
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                                <button
+                                                    type="button"
+                                                    disabled={readOnly}
+                                                    onClick={() => {
+                                                        const branch_step_ids = [...(editing.config?.branch_step_ids ?? []), ""];
+                                                        setStep({ ...editing, config: { ...(editing.config ?? {}), branch_step_ids } });
+                                                    }}
+                                                    className="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50"
+                                                >
+                                                    Ajouter une branche
+                                                </button>
+                                            </div>
+                                            <div>
+                                                <label className="text-xs text-gray-500">Continuer ensuite vers</label>
+                                                <select
+                                                    disabled={readOnly}
+                                                    value={editing.next_step_id ?? ""}
+                                                    onChange={(e) => setStep({ ...editing, next_step_id: e.target.value || undefined })}
+                                                    className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-800"
+                                                >
+                                                    <option value="">(linear fallback)</option>
+                                                    {steps.filter((s) => s.id !== editing.id).map((s) => (
+                                                        <option key={s.id} value={s.id}>
+                                                            {s.title || s.id}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        </div>
                                     ) : editing.type === "response" ? (
                                         <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-3 text-xs text-gray-500">
                                             Ce bloc termine l'affichage du résultat.
@@ -2237,8 +2256,8 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                     <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
                             <div>
-                                <p className="text-sm font-medium text-gray-800">Creer un workflow</p>
-                                <p className="text-xs text-gray-400">Decris le workflow de A a Z.</p>
+                                <p className="text-sm font-medium text-gray-800">Creer un canvas</p>
+                                <p className="text-xs text-gray-400">Decris la carte de workflow de A a Z.</p>
                             </div>
                             <button
                                 type="button"
@@ -2253,7 +2272,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 value={pipelexGeneratePrompt}
                                 onChange={(event) => setPipelexGeneratePrompt(event.target.value)}
                                 className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
-                                placeholder="Ex: Cree un workflow pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
+                                placeholder="Ex: Cree un canvas pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
                             />
                             {pipelexGenerateError && (
                                 <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
@@ -2275,6 +2294,55 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                     className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
                                 >
                                     {pipelexGenerateLoading ? "Creation..." : "Generer"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {pipelexEditOpen && (
+                <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
+                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                            <div>
+                                <p className="text-sm font-medium text-gray-800">Modifier Pipelex</p>
+                                <p className="text-xs text-gray-400">Decris la modification a appliquer au bundle .mthds actuel.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setPipelexEditOpen(false)}
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                        <div className="space-y-3 p-5">
+                            <textarea
+                                value={pipelexEditInstruction}
+                                onChange={(event) => setPipelexEditInstruction(event.target.value)}
+                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
+                                placeholder="Ex: transforme les trois analyses avocat/stratege/froussard en branches PipeParallel, puis ajoute une synthese finale qui consomme les trois sorties."
+                            />
+                            {pipelexEditError && (
+                                <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
+                                    {pipelexEditError}
+                                </pre>
+                            )}
+                            <div className="flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPipelexEditOpen(false)}
+                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={pipelexEditLoading || !pipelexEditInstruction.trim()}
+                                    onClick={() => void editCurrentCanvasWithPipelex()}
+                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
+                                >
+                                    {pipelexEditLoading ? "Modification..." : "Modifier le .mthds"}
                                 </button>
                             </div>
                         </div>

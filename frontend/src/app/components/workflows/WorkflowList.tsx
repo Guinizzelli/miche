@@ -26,8 +26,6 @@ import { BUILT_IN_WORKFLOWS, BUILT_IN_IDS } from "./builtinWorkflows";
 import { DisplayWorkflowModal } from "./DisplayWorkflowModal";
 import { NewWorkflowModal } from "./NewWorkflowModal";
 import { ImportCanvasBlueprintModal } from "./ImportCanvasBlueprintModal";
-import { FlowRunWizard } from "./FlowRunWizard";
-import { defaultFlowConfig } from "./FlowEditor";
 import { ToolbarTabs } from "../shared/ToolbarTabs";
 import { RowActions } from "../shared/RowActions";
 import { MikeIcon } from "@/components/chat/mike-icon";
@@ -72,7 +70,6 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
     const [activeTab, setActiveTab] = useState<Tab>(initialTab);
     const [newModalOpen, setNewModalOpen] = useState(false);
     const [importModalOpen, setImportModalOpen] = useState(false);
-    const [runningWorkflow, setRunningWorkflow] = useState<MikeWorkflow | null>(null);
     const [hiddenBuiltinIds, setHiddenBuiltinIds] = useState<string[]>([]);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [actionsOpen, setActionsOpen] = useState(false);
@@ -513,7 +510,23 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                         </div>
                     ) : filtered.length === 0 ? (
                         <div className="flex flex-col items-start py-24 w-full max-w-xs mx-auto">
-                            {activeTab === "custom" ? (
+                            {isCanvasPage ? (
+                                <>
+                                    <Wand2 className="h-8 w-8 text-gray-300 mb-4" />
+                                    <p className="text-2xl font-medium font-serif text-gray-900">
+                                        Aucun canvas
+                                    </p>
+                                    <p className="mt-1 text-xs text-gray-400 text-left">
+                                        Cree une carte de workflow visuelle, ou importe un blueprint JSON.
+                                    </p>
+                                    <button
+                                        onClick={() => setNewModalOpen(true)}
+                                        className="mt-4 inline-flex items-center gap-1 rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 transition-colors shadow-md"
+                                    >
+                                        + Creer un canvas
+                                    </button>
+                                </>
+                            ) : activeTab === "custom" ? (
                                 <>
                                     <Library className="h-8 w-8 text-gray-300 mb-4" />
                                     <p className="text-2xl font-medium font-serif text-gray-900">
@@ -571,7 +584,7 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                                 onMouseLeave={() => setHoveredId(null)}
                                 onClick={() => {
                                     if (isCanvasPage) {
-                                        setRunningWorkflow(wf);
+                                        router.push(`/canvas/${wf.id}?focus=first`);
                                         return;
                                     }
                                     setSelected(wf);
@@ -664,7 +677,7 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                                                     ? () => router.push(`/canvas/${wf.id}?focus=first`)
                                                     : undefined
                                             }
-                                            renameLabel="Modifier"
+                                            renameLabel={isCanvasPage ? "Ouvrir" : "Modifier"}
                                             onDelete={async () => {
                                                 await deleteWorkflow(wf.id);
                                                 setCustom((prev) =>
@@ -688,20 +701,6 @@ export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
                     workflows={all}
                     workflow={selected}
                     onClose={() => setSelected(null)}
-                />
-            )}
-
-            {runningWorkflow?.type === "flow" && (
-                <FlowRunWizard
-                    open
-                    onClose={() => setRunningWorkflow(null)}
-                    workflowId={runningWorkflow.id}
-                    flow={
-                        runningWorkflow.flow_config &&
-                        "steps" in runningWorkflow.flow_config
-                            ? runningWorkflow.flow_config
-                            : defaultFlowConfig()
-                    }
                 />
             )}
 

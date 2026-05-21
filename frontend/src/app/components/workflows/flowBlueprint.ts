@@ -56,6 +56,7 @@ function stepType(value: unknown): FlowStepType | null {
         value === "selection" ||
         value === "condition" ||
         value === "switch" ||
+        value === "parallel" ||
         value === "prompt" ||
         value === "response" ||
         value === "note"
@@ -76,6 +77,7 @@ function defaultTitle(type: FlowStepType) {
     if (type === "selection") return "Selection";
     if (type === "condition") return "Condition";
     if (type === "switch") return "Switch";
+    if (type === "parallel") return "Parallel";
     if (type === "prompt") return "Prompt";
     if (type === "response") return "Response";
     return "Note";
@@ -189,6 +191,26 @@ function compileStep(
                     "Write your instructions here.\n\n{{documents}}",
                 output_var: asString(raw.output_var ?? raw.output) ?? (index === 0 ? "final" : `answer_${index + 1}`),
                 model,
+                ...visual,
+            },
+        };
+    }
+
+    if (type === "parallel") {
+        const rawBranches = Array.isArray(raw.branches)
+            ? raw.branches
+            : Array.isArray(raw.branch_step_ids)
+              ? raw.branch_step_ids
+              : [];
+        return {
+            id,
+            type,
+            title,
+            next_step_id,
+            config: {
+                branch_step_ids: rawBranches
+                    .map((item) => resolveId(item, idMap))
+                    .filter((item): item is string => !!item),
                 ...visual,
             },
         };

@@ -357,6 +357,19 @@ chatRouter.patch("/:chatId", requireAuth, async (req, res) => {
     res.json(data);
 });
 
+// DELETE /chat/history — delete all chats owned by the current user.
+chatRouter.delete("/history", requireAuth, async (_req, res) => {
+    const userId = res.locals.userId as string;
+    const db = createServerSupabase();
+    const { error, count } = await db
+        .from("chats")
+        .delete({ count: "exact" })
+        .eq("user_id", userId);
+
+    if (error) return void res.status(500).json({ detail: error.message });
+    res.json({ deleted: count ?? 0 });
+});
+
 // DELETE /chat/:chatId
 chatRouter.delete("/:chatId", requireAuth, async (req, res) => {
     const userId = res.locals.userId as string;

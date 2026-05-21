@@ -303,7 +303,7 @@ export interface MikeWorkflow {
 
 // Flow Workflows (visual / step-based)
 
-export type FlowStepType = "documents" | "selection" | "condition" | "switch" | "prompt" | "response" | "note";
+export type FlowStepType = "documents" | "selection" | "condition" | "switch" | "parallel" | "prompt" | "response" | "note";
 
 export interface FlowStepVisualConfig {
     subtitle?: string;
@@ -339,6 +339,15 @@ export type FlowStep =
             var?: string;
             cases?: { value: string; step_id?: string }[];
             default_step_id?: string;
+        } & FlowStepVisualConfig;
+    }
+  | {
+        id: string;
+        type: "parallel";
+        title?: string;
+        next_step_id?: string;
+        config?: {
+            branch_step_ids?: string[];
         } & FlowStepVisualConfig;
     }
   | {
