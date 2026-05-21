@@ -8,6 +8,7 @@ import path from "node:path";
 type PipelexFlowConfig = {
   version: 1;
   steps: PipelexFlowStep[];
+  pipelex_mthds?: string;
 };
 
 type PipelexFlowStep =
@@ -23,6 +24,7 @@ type PipelexRunResult = {
   finalText: string;
   outputDir: string;
   methodPath: string;
+  method: string;
 };
 
 type PipelexRunProgress = {
@@ -371,7 +373,18 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
   if (!steps.some((step) => step.type === "prompt")) {
     throw new Error("Generated MTHDS bundle must contain at least one PipeLLM pipe.");
   }
-  return { version: 1, steps };
+  return { version: 1, steps, pipelex_mthds: method };
+}
+
+export function storedPipelexMthds(flow: PipelexFlowConfig): string | null {
+  return typeof flow.pipelex_mthds === "string" && flow.pipelex_mthds.trim()
+    ? flow.pipelex_mthds.trim()
+    : null;
+}
+
+export function flowConfigWithStoredMthds(flow: PipelexFlowConfig, title?: string): PipelexFlowConfig {
+  const method = compileFlowToMthds(flow, title);
+  return { ...flow, pipelex_mthds: method };
 }
 
 function referencedTemplateVars(template: string): Set<string> {
@@ -722,6 +735,7 @@ export async function runFlowWithPipelex(params: {
   inputs: Record<string, string>;
   openaiApiKey: string;
   dryRun?: boolean;
+  method?: string;
   onProgress?: (progress: PipelexRunProgress) => void;
 }): Promise<PipelexRunResult> {
   const root = pipelexPocRoot();
@@ -731,8 +745,10 @@ export async function runFlowWithPipelex(params: {
   const methodPath = path.join(workDir, "workflow.mthds");
   const inputsPath = path.join(workDir, "inputs.json");
 
+  const method = params.method?.trim() || storedPipelexMthds(params.flow) || compileFlowToMthds(params.flow, params.title);
+
   await mkdir(outputDir, { recursive: true });
-  await writeFile(methodPath, compileFlowToMthds(params.flow, params.title), "utf8");
+  await writeFile(methodPath, method, "utf8");
   await writeFile(inputsPath, JSON.stringify(params.inputs, null, 2), "utf8");
   params.onProgress?.({
     phase: "prepare",
@@ -862,6 +878,7 @@ export async function runFlowWithPipelex(params: {
       finalText,
       outputDir,
       methodPath,
+      method,
     };
   } catch (error) {
     const outputFileCount = await countFilesDeep(outputDir);

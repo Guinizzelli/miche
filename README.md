@@ -484,6 +484,11 @@ Known V1 limitations:
   - later analysis/synthesis pipes should consume compact extracted variables such as facts, clause maps, risk evidence, obligations, or short quotes;
   - later pipes should not receive the full contract again unless they genuinely need to inspect the original text.
 - Pipelex Canvas execution now sends `engine: "pipelex"` from the run wizard, so generated Canvas workflows are executed by the Pipelex runner rather than the legacy Mike step runner.
+- Canvas workflows now persist their Pipelex source bundle in `flow_config.pipelex_mthds`:
+  - generated Canvas workflows save the raw validated `.mthds` bundle;
+  - manual Canvas saves refresh the stored bundle from the current visual graph;
+  - Pipelex runs execute the saved bundle instead of compiling a fresh source only at run time;
+  - temp `workflow.mthds` files are now runtime copies of the saved bundle, not the only source of truth.
 - Pipelex run output reading is more robust:
   - Mike now searches Pipelex output files such as `main_stuff.md`, `main_stuff.json`, `live_run.json`, and `working_memory.json`;
   - failed output reads keep produced temp files when possible for debugging instead of deleting the evidence immediately.
@@ -647,6 +652,9 @@ Known V1 limitations:
 - Pipelex-backed Canvas runs support deterministic sequential `PipeSequence`
   workflows, but the visual editor still represents them as linked prompt
   blocks rather than as a native Pipelex graph editor.
+- The durable source model is now hybrid but Pipelex-first: `flow_config.pipelex_mthds`
+  stores the actual `.mthds` bundle and `flow_config.steps` stores the visual
+  projection used by the Canvas editor.
 - The current recommended legal-contract workflow pattern is:
   - extract compact contract evidence from the full document once;
   - run specialist analyses from that compact evidence;
