@@ -32,6 +32,12 @@ import {
     type LlmMessage,
     type OpenAIToolSchema,
 } from "./llm";
+import {
+    executePipelexCanvasWorkflow,
+    isCanvasFlowConfigV1,
+    normalizeCanvasVarName,
+    type CanvasFlowConfigV1,
+} from "./canvasWorkflowExecution";
 
 type DocxEditMode = "standard" | "two_pass";
 type DocxToolMode = "edit_only" | "generate_only" | "both" | "neither";
@@ -98,7 +104,7 @@ export type ChatMessage = {
     role: string;
     content: string | null;
     files?: { filename: string; document_id?: string }[];
-    workflow?: { id: string; title: string };
+    workflow?: { id: string; title: string; type?: string };
 };
 
 export type GenerateDocxResult =
@@ -198,6 +204,7 @@ Lorsque tu supprimes des crochets, supprime toujours le crochet ouvrant \`[\` et
 
 WORKFLOWS :
 Lorsqu'un message utilisateur commence par un marqueur [Workflow: <title> (id: <id>)], l'utilisateur a sélectionné un workflow et tu DOIS l'appliquer. Appelle immédiatement l'outil read_workflow avec cet id exact pour charger le prompt complet du workflow, puis suis ces instructions pour ce tour. Fais-le avant de produire toute autre sortie ou d'appeler d'autres outils, sauf les lectures de documents nécessaires au workflow. Ne demande pas confirmation : la sélection du workflow est déjà l'instruction de l'appliquer.
+Lorsqu'un message utilisateur commence par un marqueur [Canvas: <title> (id: <id>)], l'utilisateur a sélectionné un Canvas Pipelex/MTHDS et tu DOIS le lancer. Appelle immédiatement l'outil run_canvas_workflow avec cet id exact. Utilise les documents attachés ou disponibles dans le chat/projet. Respecte strictement le workflow Canvas/MTHDS : passe generate_docx=true si le workflow ou l'utilisateur demande une sortie Word/DOCX, sinon laisse generate_docx absent ou false. Ne demande pas confirmation : la sélection du Canvas est déjà l'instruction de l'exécuter.
 
 NOMMAGE DES DOCUMENTS DANS LA RÉPONSE :
 Les libellés locaux du chat ("doc-0", "doc-1", "doc-N", …) sont des identifiants internes réservés aux appels d'outils et au JSON de citation. Ne les écris JAMAIS dans la réponse visible par l'utilisateur — ni dans le corps du texte, ni dans les titres, listes ou descriptions d'activité. L'utilisateur ne sait pas ce que "doc-0" signifie. Lorsque tu fais référence à un document dans ta réponse, utilise toujours son nom de fichier (par exemple "le projet de NDA" ou "nda_v1.docx"). Cette règle s'applique à tout le texte streamé vers l'utilisateur ; les seuls endroits où les identifiants "doc-N" sont autorisés sont les arguments d'outils et le champ "doc_id" du bloc JSON <CITATIONS>.
@@ -263,6 +270,7 @@ When deleting square brackets, delete both the opening and closing bracket.
 
 WORKFLOWS:
 When a user message begins with [Workflow: <title> (id: <id>)], the user selected a workflow and you MUST apply it. Immediately call read_workflow with that exact id, then follow the workflow instructions for the current turn. Do not ask for confirmation.
+When a user message begins with [Canvas: <title> (id: <id>)], the user selected a Pipelex/MTHDS Canvas and you MUST run it. Immediately call run_canvas_workflow with that exact id. Use attached or currently available chat/project documents. Strictly follow the Canvas/MTHDS workflow: pass generate_docx=true if the workflow or the user asks for a Word/DOCX output, otherwise leave generate_docx absent or false. Do not ask for confirmation.
 
 DOCUMENT NAMING IN PROSE:
 The chat-local labels ("doc-0", "doc-1", "doc-N", …) are internal handles for tool calls and citation JSON only. NEVER write them in prose visible to the user. Refer to documents by filename.
@@ -404,6 +412,49 @@ export const WORKFLOW_TOOLS = [
                     workflow_id: {
                         type: "string",
                         description: "The workflow ID to read",
+                    },
+                },
+                required: ["workflow_id"],
+            },
+        },
+    },
+    {
+        type: "function",
+        function: {
+            name: "list_canvas_workflows",
+            description:
+                "List Canvas/Pipelex workflows available to the user. Use this when the user asks to launch, run, or apply a Canvas workflow from the chat.",
+            parameters: { type: "object", properties: {} },
+        },
+    },
+    {
+        type: "function",
+        function: {
+            name: "run_canvas_workflow",
+            description:
+                "Run a Canvas/Pipelex workflow from the chat on selected documents. Use doc_ids like doc-0/doc-1 from list_documents, or omit doc_ids to use all current chat/project documents.",
+            parameters: {
+                type: "object",
+                properties: {
+                    workflow_id: {
+                        type: "string",
+                        description: "The Canvas workflow ID to run.",
+                    },
+                    doc_ids: {
+                        type: "array",
+                        items: { type: "string" },
+                        description:
+                            "Optional document labels or UUIDs to use, e.g. ['doc-0']. Omit to use all available documents.",
+                    },
+                    selection: {
+                        type: "string",
+                        description:
+                            "Optional user selection/input for workflows that contain a selection variable.",
+                    },
+                    generate_docx: {
+                        type: "boolean",
+                        description:
+                            "Whether to generate a DOCX from the final Canvas result. Set this according to the Canvas/MTHDS instructions and the user's request.",
                     },
                 },
                 required: ["workflow_id"],
@@ -902,7 +953,8 @@ export function buildMessages(
     for (const msg of messages) {
         let content = msg.content ?? "";
         if (msg.role === "user" && msg.workflow) {
-            content = `[Workflow: ${msg.workflow.title} (id: ${msg.workflow.id})]\n\n${content}`;
+            const marker = msg.workflow.type === "flow" ? "Canvas" : "Workflow";
+            content = `[${marker}: ${msg.workflow.title} (id: ${msg.workflow.id})]\n\n${content}`;
         }
         if (msg.role === "user" && msg.files?.length) {
             const lines = msg.files.map((f) => {
@@ -1895,6 +1947,120 @@ export type DocReplicatedResult = {
     }[];
 };
 
+async function listCanvasWorkflowsForUser(
+    userId: string,
+    userEmail: string | null | undefined,
+    db: ReturnType<typeof createServerSupabase>,
+): Promise<{ id: string; title: string }[]> {
+    const list = new Map<string, { id: string; title: string }>();
+    const { data: owned } = await db
+        .from("workflows")
+        .select("id, title")
+        .eq("user_id", userId)
+        .eq("type", "flow")
+        .order("updated_at", { ascending: false });
+    for (const wf of owned ?? []) {
+        list.set(wf.id, { id: wf.id, title: wf.title });
+    }
+
+    const normalizedEmail = (userEmail ?? "").trim().toLowerCase();
+    if (normalizedEmail) {
+        const { data: shares } = await db
+            .from("workflow_shares")
+            .select("workflow_id")
+            .eq("shared_with_email", normalizedEmail);
+        const sharedIds = [
+            ...new Set((shares ?? []).map((share) => share.workflow_id)),
+        ];
+        if (sharedIds.length > 0) {
+            const { data: shared } = await db
+                .from("workflows")
+                .select("id, title")
+                .in("id", sharedIds)
+                .eq("type", "flow");
+            for (const wf of shared ?? []) {
+                list.set(wf.id, { id: wf.id, title: wf.title });
+            }
+        }
+    }
+    return Array.from(list.values());
+}
+
+async function loadCanvasWorkflowForUser(
+    workflowId: string,
+    userId: string,
+    userEmail: string | null | undefined,
+    db: ReturnType<typeof createServerSupabase>,
+) {
+    const { data, error } = await db
+        .from("workflows")
+        .select("id, user_id, type, title, flow_config")
+        .eq("id", workflowId)
+        .single();
+    if (error || !data || data.type !== "flow") return null;
+    if (data.user_id === userId) return data;
+
+    const normalizedEmail = (userEmail ?? "").trim().toLowerCase();
+    if (!normalizedEmail) return null;
+    const { data: share } = await db
+        .from("workflow_shares")
+        .select("id")
+        .eq("workflow_id", workflowId)
+        .eq("shared_with_email", normalizedEmail)
+        .maybeSingle();
+    return share ? data : null;
+}
+
+function canvasWorkflowRequestsDocx(
+    flow: CanvasFlowConfigV1,
+    userMessage: string,
+): boolean {
+    const textParts = [
+        flow.pipelex_mthds ?? "",
+        ...flow.steps.map((step) => {
+            const config = (step.config ?? {}) as Record<string, unknown>;
+            return [
+                step.title ?? "",
+                typeof config.prompt_md === "string" ? config.prompt_md : "",
+                typeof config.text === "string" ? config.text : "",
+            ].join("\n");
+        }),
+        userMessage,
+    ];
+    const text = textParts.join("\n").toLowerCase();
+    if (
+        /\b(no|not|without)\s+(docx|word)\b/.test(text) ||
+        /\b(sans|pas de)\s+(docx|word)\b/.test(text) ||
+        text.includes("ne pas générer de docx") ||
+        text.includes("ne genere pas de docx")
+    ) {
+        return false;
+    }
+    return [
+        /\bg[eé]n[eé]r(?:er|e|ation)\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bcr[eé]er\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bprodui(?:re|s)\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bexport(?:er|e|able)?\s+(?:en\s+)?(?:docx|word)\b/,
+        /\bdownloadable\s+(?:word|docx)\b/,
+        /\bgenerate\s+(?:a\s+)?(?:word|docx)\b/,
+        /\bcreate\s+(?:a\s+)?(?:word|docx)\b/,
+        /\bexport\s+(?:to\s+)?(?:word|docx)\b/,
+        /\bdocx\b/,
+        /\bword document\b/,
+    ].some((pattern) => pattern.test(text));
+}
+
+function userExplicitlyDeclinesCanvasDocx(userMessage: string): boolean {
+    const text = userMessage.toLowerCase();
+    return (
+        /\b(no|not|without)\s+(docx|word)\b/.test(text) ||
+        /\b(sans|pas de)\s+(docx|word)\b/.test(text) ||
+        text.includes("ne pas générer de docx") ||
+        text.includes("ne genere pas de docx") ||
+        text.includes("ne génère pas de docx")
+    );
+}
+
 function normalizeEditInput(raw: Record<string, unknown>): EditInput {
     return {
         operation:
@@ -2335,6 +2501,7 @@ export async function runToolCalls(
     userId: string,
     db: ReturnType<typeof createServerSupabase>,
     write: (s: string) => void,
+    userEmail?: string | null,
     workflowStore?: WorkflowStore,
     tabularStore?: TabularCellStore,
     docIndex?: DocIndex,
@@ -2353,7 +2520,11 @@ export async function runToolCalls(
     docsFound: { filename: string; query: string; total_matches: number }[];
     docsCreated: DocCreatedResult[];
     docsReplicated: DocReplicatedResult[];
-    workflowsApplied: { workflow_id: string; title: string }[];
+    workflowsApplied: {
+        workflow_id: string;
+        title: string;
+        workflow_type?: "assistant" | "flow";
+    }[];
     docsEdited: DocEditedResult[];
 }> {
     const toolResults: unknown[] = [];
@@ -2365,7 +2536,11 @@ export async function runToolCalls(
     }[] = [];
     const docsCreated: DocCreatedResult[] = [];
     const docsReplicated: DocReplicatedResult[] = [];
-    const workflowsApplied: { workflow_id: string; title: string }[] = [];
+    const workflowsApplied: {
+        workflow_id: string;
+        title: string;
+        workflow_type?: "assistant" | "flow";
+    }[] = [];
     const docsEdited: DocEditedResult[] = [];
 
     console.info("[tool-budget] batch_start", {
@@ -2532,14 +2707,233 @@ export async function runToolCalls(
             const wf = workflowStore?.get(wfId);
             if (wf) {
                 write(
-                    `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title })}\n\n`,
+                    `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title, workflow_type: "assistant" })}\n\n`,
                 );
-                workflowsApplied.push({ workflow_id: wfId, title: wf.title });
+                workflowsApplied.push({
+                    workflow_id: wfId,
+                    title: wf.title,
+                    workflow_type: "assistant",
+                });
             }
             toolResults.push({
                 role: "tool",
                 tool_call_id: tc.id,
                 content: wf ? wf.prompt_md : `Workflow '${wfId}' not found.`,
+            });
+        } else if (tc.function.name === "list_canvas_workflows") {
+            const workflows = await listCanvasWorkflowsForUser(
+                userId,
+                userEmail,
+                db,
+            );
+            toolResults.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                content: JSON.stringify(workflows),
+            });
+        } else if (tc.function.name === "run_canvas_workflow") {
+            const workflowId = String(args.workflow_id ?? "").trim();
+            const wf = workflowId
+                ? await loadCanvasWorkflowForUser(
+                      workflowId,
+                      userId,
+                      userEmail,
+                      db,
+                  )
+                : null;
+            if (!wf || !isCanvasFlowConfigV1(wf.flow_config)) {
+                toolResults.push({
+                    role: "tool",
+                    tool_call_id: tc.id,
+                    content: `Canvas workflow '${workflowId}' not found or invalid.`,
+                });
+                continue;
+            }
+
+            const rawDocIds = Array.isArray(args.doc_ids)
+                ? (args.doc_ids as unknown[])
+                      .map((id) => String(id ?? "").trim())
+                      .filter(Boolean)
+                : [];
+            const selectedDocLabels =
+                rawDocIds.length > 0 ? rawDocIds : Object.keys(docStore);
+            const docParts: string[] = [];
+            const workflowRunDocumentIds: string[] = [];
+            for (const rawDocId of selectedDocLabels) {
+                const docId =
+                    resolveDocLabel(rawDocId, docStore, docIndex) ?? rawDocId;
+                if (!docStore.has(docId)) continue;
+                const { content, alreadyRead } = await readDocumentContent(
+                    docId,
+                    docStore,
+                    write,
+                    docIndex,
+                    db,
+                    { turnReadState },
+                );
+                const filename = docStore.get(docId)?.filename ?? docId;
+                const indexedDocumentId = docIndex?.[docId]?.document_id;
+                if (indexedDocumentId) {
+                    workflowRunDocumentIds.push(indexedDocumentId);
+                }
+                docParts.push(`--- ${filename} ---\n\n${content}`);
+                if (!alreadyRead) {
+                    docsRead.push({
+                        filename,
+                        document_id: docIndex?.[docId]?.document_id,
+                    });
+                }
+            }
+
+            const needsDocuments = wf.flow_config.steps.some(
+                (step) => step.type === "documents",
+            );
+            if (needsDocuments && docParts.length === 0) {
+                toolResults.push({
+                    role: "tool",
+                    tool_call_id: tc.id,
+                    content:
+                        "This Canvas workflow requires documents, but no readable documents are available in the current chat.",
+                });
+                continue;
+            }
+
+            const inputs: Record<string, string> = {
+                documents: docParts.join("\n\n"),
+            };
+            const selection =
+                typeof args.selection === "string" ? args.selection.trim() : "";
+            if (selection) {
+                inputs.selection = selection;
+                inputs.analyse = selection;
+                inputs.user_selection = selection;
+            }
+            for (const [key, value] of Object.entries(args)) {
+                const name = normalizeCanvasVarName(key);
+                if (!name || typeof value !== "string") continue;
+                inputs[name] = value;
+            }
+
+            const openaiApiKey =
+                apiKeys?.openai?.trim() || process.env.OPENAI_API_KEY?.trim() || "";
+            write(
+                `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wf.id, title: wf.title, workflow_type: "flow" })}\n\n`,
+            );
+            workflowsApplied.push({
+                workflow_id: wf.id,
+                title: wf.title,
+                workflow_type: "flow",
+            });
+            const shouldGenerateDocx = userExplicitlyDeclinesCanvasDocx(
+                latestUserMessage,
+            )
+                ? false
+                : args.generate_docx === true ||
+                  canvasWorkflowRequestsDocx(
+                      wf.flow_config,
+                      latestUserMessage,
+                  );
+            const workflowRunInputs = {
+                document_ids: Array.from(new Set(workflowRunDocumentIds)),
+                project_id: projectId ?? null,
+                launched_from: "chat",
+                generate_docx: shouldGenerateDocx,
+                variables: inputs,
+            };
+            let workflowRunId: string | null = null;
+            const { data: createdRun, error: createRunError } = await db
+                .from("workflow_runs")
+                .insert({
+                    workflow_id: wf.id,
+                    user_id: userId,
+                    project_id: projectId ?? null,
+                    model: "pipelex:$writing-factual-cheap",
+                    status: "running",
+                    inputs: workflowRunInputs,
+                    outputs: {},
+                })
+                .select("id")
+                .single();
+            if (createRunError || !createdRun?.id) {
+                console.warn("[chat-canvas-run] create_failed", {
+                    workflow_id: wf.id,
+                    user_id: userId,
+                    error: createRunError?.message,
+                });
+            } else {
+                workflowRunId = createdRun.id as string;
+            }
+
+            let executed: Awaited<
+                ReturnType<typeof executePipelexCanvasWorkflow>
+            >;
+            try {
+                executed = await executePipelexCanvasWorkflow({
+                    db,
+                    userId,
+                    projectId: projectId ?? null,
+                    workflowId: wf.id,
+                    workflowTitle: wf.title,
+                    flow: wf.flow_config,
+                    inputs,
+                    openaiApiKey,
+                    generateDocx: shouldGenerateDocx,
+                    runId: workflowRunId ?? undefined,
+                    onEvent: (event) => {
+                        write(`data: ${JSON.stringify(event)}\n\n`);
+                    },
+                });
+            } catch (error) {
+                if (workflowRunId) {
+                    await db
+                        .from("workflow_runs")
+                        .update({
+                            status: "failed",
+                            outputs: {
+                                error:
+                                    error instanceof Error
+                                        ? error.message
+                                        : String(error),
+                            },
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq("id", workflowRunId)
+                        .eq("user_id", userId);
+                }
+                throw error;
+            }
+            if (workflowRunId) {
+                await db
+                    .from("workflow_runs")
+                    .update({
+                        status: "completed",
+                        outputs: executed.outputs,
+                        updated_at: new Date().toISOString(),
+                    })
+                    .eq("id", workflowRunId)
+                    .eq("user_id", userId);
+            }
+            if (executed.docx) {
+                docsCreated.push({
+                    filename: executed.docx.filename,
+                    download_url: executed.docx.download_url,
+                    document_id: executed.docx.document_id,
+                    version_id: executed.docx.version_id,
+                    version_number: executed.docx.version_number,
+                });
+                write(
+                    `data: ${JSON.stringify({ type: "doc_created", ...executed.docx })}\n\n`,
+                );
+            }
+            toolResults.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                    workflow_id: wf.id,
+                    title: wf.title,
+                    final: executed.finalText,
+                    docx: executed.docx,
+                }),
             });
         } else if (tc.function.name === "read_table_cells" && tabularStore) {
             const colIndices = args.col_indices as number[] | undefined;
@@ -3399,7 +3793,12 @@ type AssistantEvent =
               version_id: string;
           }[];
       }
-    | { type: "workflow_applied"; workflow_id: string; title: string }
+    | {
+          type: "workflow_applied";
+          workflow_id: string;
+          title: string;
+          workflow_type?: "assistant" | "flow";
+      }
     | {
           type: "doc_edited";
           filename: string;
@@ -3430,6 +3829,7 @@ export async function runLLMStream(params: {
     docStore: DocStore;
     docIndex: DocIndex;
     userId: string;
+    userEmail?: string | null;
     db: ReturnType<typeof createServerSupabase>;
     write: (s: string) => void;
     extraTools?: unknown[];
@@ -3458,6 +3858,7 @@ export async function runLLMStream(params: {
         docStore,
         docIndex,
         userId,
+        userEmail,
         db,
         write,
         extraTools,
@@ -3703,6 +4104,7 @@ export async function runLLMStream(params: {
                 userId,
                 db,
                 write,
+                userEmail,
                 workflowStore,
                 tabularStore,
                 docIndex,
@@ -3754,6 +4156,7 @@ export async function runLLMStream(params: {
                     type: "workflow_applied",
                     workflow_id: wf.workflow_id,
                     title: wf.title,
+                    workflow_type: wf.workflow_type,
                 });
             }
             for (const e of docsEdited) {

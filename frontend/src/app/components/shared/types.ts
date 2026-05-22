@@ -127,7 +127,12 @@ export type AssistantEvent =
         error?: string;
         isStreaming?: boolean;
     }
-  | { type: "workflow_applied"; workflow_id: string; title: string }
+  | {
+        type: "workflow_applied";
+        workflow_id: string;
+        title: string;
+        workflow_type?: MikeWorkflow["type"];
+    }
   | {
         type: "doc_edited";
         filename: string;
@@ -159,7 +164,7 @@ export interface MikeMessage {
   role: "user" | "assistant";
   content: string;
   files?: { filename: string; document_id?: string }[];
-  workflow?: { id: string; title: string };
+  workflow?: { id: string; title: string; type?: MikeWorkflow["type"] };
   model?: string;
   annotations?: MikeCitationAnnotation[];
   events?: AssistantEvent[];

@@ -174,10 +174,10 @@ function CanvasToolSelector({
     disabled?: boolean;
 }) {
     return (
-        <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3">
+        <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-white/10 dark:bg-white/[0.04]">
             <div className="mb-2">
-                <p className="text-xs font-medium text-gray-700">Outils autorises</p>
-                <p className="text-[11px] text-gray-400">Le generateur Pipelex ne doit utiliser que cette liste.</p>
+                <p className="text-xs font-medium text-gray-700 dark:text-neutral-200">Outils autorises</p>
+                <p className="text-[11px] text-gray-400 dark:text-neutral-500">Le generateur Pipelex ne doit utiliser que cette liste.</p>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
                 {CANVAS_TOOL_OPTIONS.map((tool) => {
@@ -186,19 +186,21 @@ function CanvasToolSelector({
                         <label
                             key={tool.id}
                             className={`flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
-                                checked ? "border-gray-900 bg-white text-gray-900" : "border-gray-200 bg-white/70 text-gray-600"
-                            } ${disabled ? "cursor-not-allowed opacity-60" : "hover:bg-white"}`}
+                                checked
+                                    ? "border-gray-900 bg-white text-gray-900 dark:border-white/25 dark:bg-white/10 dark:text-neutral-100"
+                                    : "border-gray-200 bg-white/70 text-gray-600 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-300"
+                            } ${disabled ? "cursor-not-allowed opacity-60" : "hover:bg-white dark:hover:bg-white/[0.08]"}`}
                         >
                             <input
                                 type="checkbox"
                                 disabled={disabled}
                                 checked={checked}
                                 onChange={() => onChange(toggleToolId(value, tool.id))}
-                                className="mt-0.5 h-3.5 w-3.5 rounded border-gray-300"
+                                className="mt-0.5 h-3.5 w-3.5 rounded border-gray-300 accent-gray-900 dark:border-white/30 dark:accent-neutral-100"
                             />
                             <span>
                                 <span className="block font-medium">{tool.label}</span>
-                                <span className="mt-0.5 block text-[11px] text-gray-400">{tool.description}</span>
+                                <span className="mt-0.5 block text-[11px] text-gray-400 dark:text-neutral-500">{tool.description}</span>
                             </span>
                         </label>
                     );
@@ -439,6 +441,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     const nodesById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
     const [selectedId, setSelectedId] = useState<string | null>(steps[0]?.id ?? null);
     const [menuId, setMenuId] = useState<string | null>(null);
+    const [addBlockMenuOpen, setAddBlockMenuOpen] = useState(false);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [inlineEdit, setInlineEdit] = useState<{ id: string; field: "title" | "subtitle" } | null>(null);
     const [inlineDraft, setInlineDraft] = useState("");
@@ -488,6 +491,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     } | null>(null);
     const panStartRef = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+    const addBlockMenuRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLDivElement>(null);
     const centeredOnMountRef = useRef(false);
 
@@ -507,6 +511,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     useEffect(() => {
         function onClick(e: MouseEvent) {
             if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuId(null);
+            if (addBlockMenuRef.current && !addBlockMenuRef.current.contains(e.target as Node)) setAddBlockMenuOpen(false);
         }
         document.addEventListener("mousedown", onClick);
         return () => document.removeEventListener("mousedown", onClick);
@@ -1147,6 +1152,51 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                         </>
                     )}
                     {!readOnly && (
+                        <div ref={addBlockMenuRef} className="relative">
+                            <button
+                                type="button"
+                                onClick={() => setAddBlockMenuOpen((open) => !open)}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                            >
+                                <Plus className="h-3.5 w-3.5" />
+                                Ajouter un bloc
+                            </button>
+                            {addBlockMenuOpen && (
+                                <div className="absolute right-0 top-full z-[90] mt-2 w-52 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-xl dark:border-white/10 dark:bg-[#242423]">
+                                    {[
+                                        { label: "Note", Icon: StickyNote, action: () => addNoteElement("note") },
+                                        { label: "Fleche", Icon: Minus, action: () => addNoteElement("arrow") },
+                                        { divider: true },
+                                        { label: tr("flow.toolbar.add_selection"), Icon: ListChecks, action: () => addStandalone("selection") },
+                                        { label: tr("flow.toolbar.condition"), Icon: GitBranch, action: () => addStandalone("condition") },
+                                        { label: "Parallele", Icon: GitBranch, action: () => addStandalone("parallel") },
+                                        { label: tr("flow.toolbar.add_prompt"), Icon: Sparkles, action: () => addStandalone("prompt") },
+                                        { label: tr("flow.toolbar.add_response"), Icon: MessageSquare, action: () => addStandalone("response") },
+                                    ].map((item, index) => {
+                                        if ("divider" in item) {
+                                            return <div key={`divider-${index}`} className="my-1 h-px bg-gray-100 dark:bg-white/10" />;
+                                        }
+                                        const Icon = item.Icon;
+                                        return (
+                                            <button
+                                                key={item.label}
+                                                type="button"
+                                                onClick={() => {
+                                                    item.action();
+                                                    setAddBlockMenuOpen(false);
+                                                }}
+                                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                            >
+                                                <Icon className="h-3.5 w-3.5" />
+                                                {item.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                    {false && !readOnly && (
                         <>
                             <button type="button" onClick={() => addNoteElement("note")} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
                                 <StickyNote className="h-3.5 w-3.5" />
@@ -1157,7 +1207,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             </button>
                         </>
                     )}
-                    {!readOnly && (
+                    {false && !readOnly && (
                         <>
                             <button type="button" onClick={() => addStandalone("selection")} className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">
                                 {tr("flow.toolbar.add_selection")}
@@ -2353,16 +2403,16 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             )}
             {pipelexGenerateOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
-                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
-                                <p className="text-sm font-medium text-gray-800">Creer un canvas</p>
-                                <p className="text-xs text-gray-400">Decris la carte de workflow de A a Z.</p>
+                                <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Creer un canvas</p>
+                                <p className="text-xs text-gray-400 dark:text-neutral-500">Decris la carte de workflow de A a Z.</p>
                             </div>
                             <button
                                 type="button"
                                 onClick={() => setPipelexGenerateOpen(false)}
-                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                             >
                                 Fermer
                             </button>
@@ -2371,7 +2421,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             <textarea
                                 value={pipelexGeneratePrompt}
                                 onChange={(event) => setPipelexGeneratePrompt(event.target.value)}
-                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
+                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
                                 placeholder="Ex: Cree un canvas pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
                             />
                             <CanvasToolSelector
@@ -2388,7 +2438,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 <button
                                     type="button"
                                     onClick={() => setPipelexGenerateOpen(false)}
-                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
+                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                                 >
                                     Annuler
                                 </button>
@@ -2396,7 +2446,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                     type="button"
                                     disabled={pipelexGenerateLoading || !pipelexGeneratePrompt.trim()}
                                     onClick={() => void generateCurrentCanvasWithPipelex()}
-                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
+                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                 >
                                     {pipelexGenerateLoading ? "Creation..." : "Generer"}
                                 </button>
@@ -2407,11 +2457,11 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             )}
             {pipelexEditOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-                    <div className={`w-full overflow-hidden rounded-2xl bg-white shadow-2xl ${pipelexEditPreview ? "max-w-6xl" : "max-w-2xl"}`}>
-                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
+                    <div className={`w-full overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e] ${pipelexEditPreview ? "max-w-6xl" : "max-w-2xl"}`}>
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
-                                <p className="text-sm font-medium text-gray-800">Modifier Pipelex</p>
-                                <p className="text-xs text-gray-400">Genere une proposition, verifie le .mthds, puis applique seulement si c'est bon.</p>
+                                <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Modifier Pipelex</p>
+                                <p className="text-xs text-gray-400 dark:text-neutral-500">Genere une proposition, verifie le .mthds, puis applique seulement si c'est bon.</p>
                             </div>
                             <button
                                 type="button"
@@ -2419,7 +2469,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                     setPipelexEditOpen(false);
                                     setPipelexEditPreview(null);
                                 }}
-                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                             >
                                 Fermer
                             </button>
@@ -2428,7 +2478,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             <textarea
                                 value={pipelexEditInstruction}
                                 onChange={(event) => setPipelexEditInstruction(event.target.value)}
-                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
+                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
                                 placeholder="Ex: transforme les trois analyses avocat/stratege/froussard en branches PipeParallel, puis ajoute une synthese finale qui consomme les trois sorties."
                             />
                             <CanvasToolSelector
@@ -2445,21 +2495,21 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 <div className="grid gap-3 lg:grid-cols-2">
                                     <div>
                                         <div className="mb-1 flex items-center justify-between">
-                                            <p className="text-xs font-medium text-gray-600">Avant</p>
-                                            <span className="text-[11px] text-gray-400">bundle actuel</span>
+                                            <p className="text-xs font-medium text-gray-600 dark:text-neutral-300">Avant</p>
+                                            <span className="text-[11px] text-gray-400 dark:text-neutral-500">bundle actuel</span>
                                         </div>
-                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300">
                                             {pipelexEditPreview.current_method || ""}
                                         </pre>
                                     </div>
                                     <div>
                                         <div className="mb-1 flex items-center justify-between">
-                                            <p className="text-xs font-medium text-gray-600">Apres</p>
+                                            <p className="text-xs font-medium text-gray-600 dark:text-neutral-300">Apres</p>
                                             <span className={pipelexEditPreview.pipelex.ok ? "text-[11px] text-emerald-600" : "text-[11px] text-red-600"}>
                                                 {pipelexEditPreview.pipelex.ok ? "valide Pipelex" : "invalide"}
                                             </span>
                                         </div>
-                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300">
                                             {pipelexEditPreview.pipelex.method}
                                         </pre>
                                     </div>
@@ -2472,7 +2522,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                         setPipelexEditOpen(false);
                                         setPipelexEditPreview(null);
                                     }}
-                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
+                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                                 >
                                     Annuler
                                 </button>
@@ -2481,7 +2531,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                         type="button"
                                         disabled={pipelexEditApplying || !pipelexEditPreview.pipelex.ok}
                                         onClick={() => void applyPipelexEditPreview()}
-                                        className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40"
+                                        className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40 dark:border-white/20 dark:bg-white/10 dark:text-neutral-100"
                                     >
                                         {pipelexEditApplying ? "Application..." : "Appliquer"}
                                     </button>
@@ -2490,7 +2540,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                     type="button"
                                     disabled={pipelexEditLoading || !pipelexEditInstruction.trim()}
                                     onClick={() => void editCurrentCanvasWithPipelex()}
-                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
+                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                 >
                                     {pipelexEditLoading ? "Generation..." : pipelexEditPreview ? "Regenerer une proposition" : "Previsualiser"}
                                 </button>

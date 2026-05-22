@@ -18,7 +18,7 @@ import { downloadFile } from "../lib/storage";
 import { extractDocxBodyText } from "../lib/docxTrackedChanges";
 import { renderGeneratedDocxWithSafeDocx, type GeneratedSection } from "../lib/docxGeneration";
 import { buildDownloadUrl } from "../lib/downloadTokens";
-import { runFlowWithPipelex } from "../lib/pipelexCanvas";
+import { executePipelexCanvasWorkflow } from "../lib/canvasWorkflowExecution";
 import { generatedDocKey, uploadFile } from "../lib/storage";
 import { getUserApiKeys } from "../lib/userSettings";
 
@@ -615,9 +615,6 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         apiKeys.openai?.trim() ||
         process.env.OPENAI_API_KEY?.trim() ||
         (pipelex_dry_run === true ? "dummy-for-dry-run" : "");
-      if (!openaiApiKey) {
-        throw new Error("Pipelex mode requires an OpenAI API key in Mike settings or OPENAI_API_KEY.");
-      }
 
       console.info("[workflow-runs] pipelex_execute_start", {
         run_id: runId,
@@ -627,66 +624,24 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         input_keys: Object.keys(vars),
         dry_run: pipelex_dry_run === true,
       });
-      sendEvent({ type: "tool_call_start", name: "pipelex_canvas", isStreaming: true });
-      const pipelexSteps = flowConfigRaw.steps
-        .filter((step) => step.type === "prompt")
-        .map((step, index) => ({
-          id: step.id,
-          title: step.title || step.id,
-          output_var: step.config?.output_var || null,
-          index: index + 1,
-        }));
-      sendEvent({
-        type: "pipelex_status",
-        phase: "plan",
-        status: "done",
-        message: `${pipelexSteps.length} bloc(s) IA prevu(s).`,
-        steps: pipelexSteps,
-      });
-      const result = await runFlowWithPipelex({
+      const executed = await executePipelexCanvasWorkflow({
+        db,
+        userId,
+        projectId,
+        workflowId: run.workflow_id,
+        workflowTitle: typeof wf.title === "string" ? wf.title : "Mike Canvas Pipelex Run",
         flow: flowConfigRaw,
-        title: typeof wf.title === "string" ? wf.title : "Mike Canvas Pipelex Run",
         inputs: vars,
         openaiApiKey,
         dryRun: pipelex_dry_run === true,
-        onProgress: (progress) => {
-          sendEvent({ type: "pipelex_status", ...progress });
-        },
+        generateDocx: generate_docx === true,
+        runId,
+        onEvent: sendEvent,
       });
       const outputs = {
         ...(run.outputs ?? {}),
-        final: result.finalText,
-        pipelex: {
-          enabled: true,
-          dry_run: pipelex_dry_run === true,
-          output_dir: result.outputDir,
-          method_path: result.methodPath,
-          saved_bundle: typeof flowConfigRaw.pipelex_mthds === "string" && flowConfigRaw.pipelex_mthds.trim().length > 0,
-        },
+        ...executed.outputs,
       };
-      let docx: GeneratedWorkflowDocx | null = null;
-      if (generate_docx === true) {
-        sendEvent({
-          type: "pipelex_status",
-          phase: "docx",
-          status: "start",
-          message: "Generation du DOCX final...",
-        });
-        docx = await createWorkflowDocx({
-          db,
-          userId,
-          projectId,
-          workflowTitle: typeof wf.title === "string" ? wf.title : "Analyse workflow",
-          finalText: result.finalText,
-        });
-        Object.assign(outputs, { docx });
-        sendEvent({
-          type: "pipelex_status",
-          phase: "docx",
-          status: "done",
-          message: "DOCX final genere.",
-        });
-      }
       await db
         .from("workflow_runs")
         .update({ status: "completed", model: "pipelex:$writing-factual-cheap", outputs, updated_at: new Date().toISOString() })
@@ -696,13 +651,13 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       console.info("[workflow-runs] pipelex_execute_completed", {
         run_id: runId,
         workflow_id: run.workflow_id,
-        output_dir: result.outputDir,
-        method_path: result.methodPath,
-        final_text_length: result.finalText.length,
+        output_dir: executed.pipelex.outputDir,
+        method_path: executed.pipelex.methodPath,
+        final_text_length: executed.finalText.length,
       });
-      sendEvent({ type: "content", text: result.finalText });
-      if (docx) sendEvent({ type: "doc_created", ...docx });
-      sendEvent({ type: "final_output", text: result.finalText });
+      sendEvent({ type: "content", text: executed.finalText });
+      if (executed.docx) sendEvent({ type: "doc_created", ...executed.docx });
+      sendEvent({ type: "final_output", text: executed.finalText });
       sendEvent({ type: "workflow_run_completed", run_id: runId, engine: "pipelex" });
       write("data: [DONE]\n\n");
       return;
