@@ -556,6 +556,12 @@ export async function deleteChat(chatId: string): Promise<void> {
     await apiRequest(`/chat/${chatId}`, { method: "DELETE" });
 }
 
+export async function clearChatHistory(): Promise<{ deleted: number }> {
+    return apiRequest<{ deleted: number }>("/chat/history", {
+        method: "DELETE",
+    });
+}
+
 export async function generateChatTitle(
     chatId: string,
     message: string,
@@ -964,6 +970,33 @@ export async function generateWorkflowWithPipelex(payload: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             prompt: payload.prompt,
+            model: payload.model,
+        }),
+    });
+}
+
+export async function editWorkflowWithPipelex(payload: {
+    workflowId: string;
+    instruction: string;
+    flow_config?: unknown;
+    model?: string;
+}): Promise<{
+    flow_config: unknown;
+    pipelex: {
+        ok: boolean;
+        method: string;
+        methodPath: string;
+        stdout: string;
+        stderr: string;
+        error?: string;
+    };
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/pipelex-edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            instruction: payload.instruction,
+            flow_config: payload.flow_config,
             model: payload.model,
         }),
     });

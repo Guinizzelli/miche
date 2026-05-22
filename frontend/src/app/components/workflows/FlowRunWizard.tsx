@@ -78,6 +78,11 @@ function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string
                 const defaultTarget = current.config?.default_step_id?.trim();
                 if (defaultTarget) stack.push(defaultTarget);
             }
+            if (current.type === "parallel") {
+                for (const target of current.config?.branch_step_ids ?? []) {
+                    if (target.trim()) stack.push(target.trim());
+                }
+            }
         }
     };
     for (const s of steps) {
@@ -94,6 +99,11 @@ function previewPromptFromFlow(flow: FlowConfig, selectionValue: string): string
             }
             const defaultTarget = s.config?.default_step_id?.trim();
             markBranchPath(defaultTarget);
+        }
+        if (s.type === "parallel") {
+            for (const target of s.config?.branch_step_ids ?? []) {
+                markBranchPath(target.trim());
+            }
         }
     }
 

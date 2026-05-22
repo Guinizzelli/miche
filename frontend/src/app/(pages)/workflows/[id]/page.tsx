@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useCallback, useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { ChevronDown, Plus, Users, X } from "lucide-react";
 import { getWorkflow, updateWorkflow } from "@/app/lib/mikeApi";
@@ -43,6 +43,7 @@ const NAME_COL_W = "w-[300px] shrink-0";
 export default function WorkflowDetailPage({ params }: Props) {
     const { id } = use(params);
     const router = useRouter();
+    const pathname = usePathname();
     const searchParams = useSearchParams();
 
     const [workflow, setWorkflow] = useState<MikeWorkflow | null>(null);
@@ -55,6 +56,7 @@ export default function WorkflowDetailPage({ params }: Props) {
         (workflow?.is_system ?? false) ||
         workflow?.allow_edit === false;
     const canShare = !readOnly && (workflow?.is_owner ?? true);
+    const isCanvasRoute = pathname.startsWith("/canvas");
     const isCanvasWorkflow = workflow?.type === "flow";
     const shouldCenterCanvas = isCanvasWorkflow && searchParams.get("focus") === "first";
 
@@ -280,7 +282,7 @@ export default function WorkflowDetailPage({ params }: Props) {
     if (notFound || !workflow) {
         return (
             <div className="flex-1 flex items-center justify-center">
-                <p className="text-gray-400 font-serif">Workflow not found.</p>
+                <p className="text-gray-400 font-serif">{isCanvasRoute ? "Canvas not found." : "Workflow not found."}</p>
             </div>
         );
     }
@@ -291,10 +293,10 @@ export default function WorkflowDetailPage({ params }: Props) {
             <div className="flex items-center justify-between px-8 py-4 shrink-0">
                 <div className="flex items-center gap-1.5 text-2xl font-medium font-serif">
                     <button
-                        onClick={() => router.push(isCanvasWorkflow ? "/canvas" : "/workflows")}
+                        onClick={() => router.push(isCanvasRoute || isCanvasWorkflow ? "/canvas" : "/workflows")}
                         className="text-gray-500 hover:text-gray-700 transition-colors"
                     >
-                        {isCanvasWorkflow ? "Canvas" : "Workflows"}
+                        {isCanvasRoute || isCanvasWorkflow ? "Canvas" : "Workflows"}
                     </button>
                     <span className="text-gray-300">›</span>
                     {readOnly ? (
@@ -311,7 +313,7 @@ export default function WorkflowDetailPage({ params }: Props) {
                             onClick={() => setRunOpen(true)}
                             className="rounded-lg bg-gray-900 px-3 py-2 text-xs font-medium text-white hover:bg-gray-700 transition-colors"
                         >
-                            Run
+                            Lancer
                         </button>
                     )}
                     {/* Save status */}
@@ -327,7 +329,7 @@ export default function WorkflowDetailPage({ params }: Props) {
                     {canShare && (
                         <button
                             onClick={() => setShareOpen(true)}
-                            aria-label="Open workflow people"
+                            aria-label="Open sharing settings"
                             title="People"
                             className="flex items-center text-gray-500 hover:text-gray-900 transition-colors"
                         >

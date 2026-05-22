@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import {
+    clearChatHistory,
     createChat,
     deleteChat,
     listChats,
@@ -33,6 +34,7 @@ interface ChatHistoryContextType {
         title?: string,
     ) => void;
     deleteChat: (chatId: string) => Promise<void>;
+    clearChatHistory: () => Promise<number>;
 }
 
 const ChatHistoryContext = createContext<ChatHistoryContextType | undefined>(
@@ -151,6 +153,22 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
         [currentChatId, loadChats],
     );
 
+    const clearChatHistoryFn = useCallback(async () => {
+        const previousChats = chats;
+        const previousCurrentChatId = currentChatId;
+        setChats([]);
+        setCurrentChatId(null);
+        try {
+            const result = await clearChatHistory();
+            return result.deleted;
+        } catch {
+            setChats(previousChats);
+            setCurrentChatId(previousCurrentChatId);
+            void loadChats();
+            throw new Error("Failed to clear chat history");
+        }
+    }, [chats, currentChatId, loadChats]);
+
     const value = useMemo(
         () => ({
             chats,
@@ -163,6 +181,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             setNewChatMessages,
             replaceChatId,
             deleteChat: deleteChatFn,
+            clearChatHistory: clearChatHistoryFn,
         }),
         [
             chats,
@@ -173,6 +192,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             newChatMessages,
             replaceChatId,
             deleteChatFn,
+            clearChatHistoryFn,
         ],
     );
 

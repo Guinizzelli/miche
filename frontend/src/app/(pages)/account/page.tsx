@@ -4,17 +4,19 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { LogOut, Check } from "lucide-react";
+import { LogOut, Check, Trash2 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserProfile } from "@/contexts/UserProfileContext";
 import { deleteAccount } from "@/app/lib/mikeApi";
 import { useI18n } from "@/app/i18n/I18nProvider";
+import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 
 export default function AccountPage() {
     const router = useRouter();
     const { user, signOut } = useAuth();
     const { profile, updateDisplayName, updateOrganisation } = useUserProfile();
     const { t } = useI18n();
+    const { clearChatHistory } = useChatHistoryContext();
     const [displayName, setDisplayName] = useState("");
     const [isSavingName, setIsSavingName] = useState(false);
     const [saved, setSaved] = useState(false);
@@ -23,6 +25,9 @@ export default function AccountPage() {
     const [orgSaved, setOrgSaved] = useState(false);
     const [deleteConfirm, setDeleteConfirm] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
+    const [clearChatsConfirm, setClearChatsConfirm] = useState(false);
+    const [isClearingChats, setIsClearingChats] = useState(false);
+    const [chatHistoryCleared, setChatHistoryCleared] = useState(false);
 
     useEffect(() => {
         if (profile?.displayName) {
@@ -48,6 +53,20 @@ export default function AccountPage() {
             setIsDeleting(false);
             setDeleteConfirm(false);
             alert("Failed to delete account. Please try again.");
+        }
+    };
+
+    const handleClearChatHistory = async () => {
+        setIsClearingChats(true);
+        try {
+            await clearChatHistory();
+            setClearChatsConfirm(false);
+            setChatHistoryCleared(true);
+            setTimeout(() => setChatHistoryCleared(false), 2500);
+        } catch {
+            alert(t("account.chat_history.error"));
+        } finally {
+            setIsClearingChats(false);
         }
     };
 
@@ -190,14 +209,65 @@ export default function AccountPage() {
                 <h2 className="text-2xl font-medium font-serif mb-4">
                     {t("account.actions.title")}
                 </h2>
-                <Button
-                    variant="outline"
-                    onClick={handleLogout}
-                    className="w-full sm:w-auto"
-                >
-                    <LogOut className="h-4 w-4 mr-2" />
-                    {t("account.actions.sign_out")}
-                </Button>
+                <div className="space-y-4">
+                    <Button
+                        variant="outline"
+                        onClick={handleLogout}
+                        className="w-full sm:w-auto"
+                    >
+                        <LogOut className="h-4 w-4 mr-2" />
+                        {t("account.actions.sign_out")}
+                    </Button>
+
+                    <div>
+                        <p className="mb-2 text-sm text-gray-500">
+                            {t("account.chat_history.help")}
+                        </p>
+                        {clearChatsConfirm ? (
+                            <div className="max-w-sm space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-4">
+                                <p className="text-sm font-medium text-gray-800">
+                                    {t("account.chat_history.confirm")}
+                                </p>
+                                <div className="flex gap-2">
+                                    <Button
+                                        variant="outline"
+                                        onClick={() =>
+                                            setClearChatsConfirm(false)
+                                        }
+                                        disabled={isClearingChats}
+                                        className="text-sm"
+                                    >
+                                        {t("common.cancel")}
+                                    </Button>
+                                    <Button
+                                        onClick={handleClearChatHistory}
+                                        disabled={isClearingChats}
+                                        className="text-sm bg-gray-900 text-white hover:bg-gray-800"
+                                    >
+                                        {isClearingChats
+                                            ? t("account.chat_history.clearing")
+                                            : t("account.chat_history.clear")}
+                                    </Button>
+                                </div>
+                            </div>
+                        ) : (
+                            <Button
+                                variant="outline"
+                                onClick={() => setClearChatsConfirm(true)}
+                                className="w-full sm:w-auto"
+                            >
+                                {chatHistoryCleared ? (
+                                    <Check className="h-4 w-4 mr-2" />
+                                ) : (
+                                    <Trash2 className="h-4 w-4 mr-2" />
+                                )}
+                                {chatHistoryCleared
+                                    ? t("account.chat_history.cleared")
+                                    : t("account.chat_history.clear")}
+                            </Button>
+                        )}
+                    </div>
+                </div>
             </div>
 
             {/* Danger Zone */}
