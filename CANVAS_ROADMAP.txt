@@ -1,0 +1,166 @@
+CANVAS / PIPELEX ROADMAP
+Derniere mise a jour : 22 mai 2026
+
+Objectif general
+---------------
+Faire du Canvas Mike une interface visuelle de creation, modification et execution
+de workflows Pipelex/MTHDS. Pipelex doit porter la logique deterministe du workflow,
+tandis que Mike fournit l'UI, les documents, les outils, le chat, les logs, le stockage
+et le rendu DOCX.
+
+
+Etat actuel
+-----------
+- Canvas Pipelex-first : le bundle .mthds est stocke dans flow_config.pipelex_mthds.
+- Creation d'un canvas depuis un prompt via generation d'un bundle .mthds valide.
+- Bouton "Modifier Pipelex" pour modifier le .mthds actuel depuis une instruction.
+- "Modifier Pipelex" fonctionne maintenant en deux temps : generation d'une proposition validee, preview avant/apres, puis application explicite.
+- Les modales "Creer canvas" et "Modifier Pipelex" permettent de selectionner les outils autorises pour contraindre la generation MTHDS.
+- Un registre minimal d'outils Canvas existe et est expose par l'API : documents/docx sont executables, les autres outils sont marques comme planifies pour eviter des PipeFunc/PipeSearch inexecutable.
+- Canvas gauche -> droite.
+- Bloc "Parallele" qui compile en vrai PipeParallel avec branches = [...].
+- Execution Pipelex depuis le run wizard.
+- Logs/progression Pipelex visibles pendant le run.
+- Export DOCX des notes Canvas via Safe DOCX plain-note.
+- Tableaux Markdown convertis en vrais tableaux Word.
+
+
+Roadmap court terme
+-------------------
+1. Stabiliser la synchronisation Canvas <-> MTHDS
+- Afficher un etat clair : "sync Pipelex", "modifie non sauvegarde", "validation en erreur".
+- Ajouter un bouton "Voir le .mthds actuel".
+- Garder l'ancien .mthds tant qu'un nouveau bundle n'est pas valide.
+- Ajouter un historique minimal des versions .mthds.
+
+2. Ameliorer "Modifier Pipelex"
+- Montrer un avant/apres du .mthds.
+- Ajouter "Appliquer" / "Annuler" apres validation.
+- Traduire les erreurs Pipelex en messages simples.
+- Permettre des instructions ciblees : modifier un pipe, ajouter une branche, changer un prompt, transformer une sequence en parallele.
+
+3. Ameliorer le bloc Parallele
+- Ajouter un bouton "Creer parallele 3 branches + synthese".
+- Mieux afficher le fan-out / fan-in.
+- Empecher les liens incoherents.
+- Permettre plus tard des branches complexes, pas seulement des prompts.
+
+4. Rendre le DOCX vraiment deterministe
+- Demander a Pipelex de produire des sorties structurees plutot qu'une grosse note Markdown libre.
+- Exemple de structure :
+  - executive_summary
+  - verdict
+  - key_facts
+  - risk_table
+  - negotiation_points
+  - questions
+  - conclusion
+- Mike doit ensuite remplir un template DOCX fixe avec styles, titres, tableaux et pagination propres.
+
+
+Roadmap outils / synergie Mike x Pipelex
+----------------------------------------
+Decision produit importante :
+Dans l'UI de creation ou modification de Canvas, la zone de prompt devra inclure une
+selection d'outils autorises. L'utilisateur pourra cocher les outils que le workflow
+a le droit d'utiliser avant de generer ou modifier le .mthds.
+
+Exemple UI cible :
+- Prompt : "Cree un canvas pour analyser un contrat SaaS et verifier les risques RGPD."
+- Outils autorises :
+  - Documents du projet
+  - Recherche interne projet
+  - Recherche web
+  - Legifrance
+  - Jurisprudence
+  - MCP externe
+  - Generation DOCX
+
+Effet attendu :
+- Le createur Pipelex ne doit pas inventer des outils indisponibles.
+- Le .mthds genere peut integrer uniquement les outils selectionnes.
+- Les blocs outil deviennent des variables reutilisables par les pipes suivants.
+
+Design cible :
+1. Mike expose un registre d'outils stable.
+2. Le Canvas affiche ces outils dans la modal "Creer canvas" et "Modifier Pipelex".
+3. Le prompt envoye au generateur Pipelex inclut la liste des outils autorises.
+4. Le .mthds peut inclure des blocs outil seulement si Mike sait les executer.
+5. Les resultats d'outils sont injectes dans la working memory ou dans les inputs des pipes suivants.
+
+Premiers outils a brancher
+--------------------------
+1. Recherche interne projet
+- Chercher dans les documents du projet.
+- Sortie : extraits pertinents + noms de documents + references.
+
+2. Recherche web
+- Recherche controlee pour contexte public.
+- Sortie : titres, URLs, extraits courts, date si disponible.
+
+3. Base juridique / Legifrance / jurisprudence
+- A brancher apres clarification des API et credentials.
+- Sortie : textes, decisions, liens sources, metadonnees.
+
+4. Generation DOCX
+- Pas un outil LLM libre.
+- Un renderer deterministe qui consomme une structure validee.
+
+
+Canvas depuis le chat
+---------------------
+Objectif :
+Permettre au chat d'appeler un Canvas comme un outil.
+
+UX cible :
+- Dans le chat : "Lance le canvas Analyse NDA sur ce contrat."
+- Mike selectionne le workflow, les documents et les inputs.
+- Le run Canvas/Pipelex s'execute.
+- Le resultat revient dans la conversation.
+- Option : DOCX genere et attache automatiquement.
+
+Architecture cible :
+- Une fonction backend commune executeWorkflow(workflowId, inputs, documents, options).
+- Le run wizard Canvas appelle cette fonction.
+- Le chat appelle cette fonction comme outil.
+- Plus tard, les automations pourront aussi l'appeler.
+
+
+Templates Canvas juridiques
+---------------------------
+Creer une bibliotheque de workflows prets a l'emploi :
+- NDA
+- Contrat de prestation
+- Contrat SaaS
+- CGV / CGU
+- Bail
+- Analyse PI
+- Audit risques
+- Note client
+- Due diligence simple
+
+Chaque template devrait avoir :
+- un .mthds source
+- une projection Canvas lisible
+- des inputs attendus
+- une option DOCX
+- un exemple de contrat de test
+
+
+Versioning / partage
+--------------------
+- Historique des versions .mthds.
+- Diff visuel entre deux versions.
+- Export/import .mthds.
+- Duplication de Canvas.
+- Partage de Canvas entre projets ou utilisateurs.
+- Plus tard : marketplace de workflows juridiques.
+
+
+Priorite proposee
+-----------------
+P1. Preview avant/apres pour "Modifier Pipelex" avec rollback si validation echoue. [FAIT]
+P2. UI de selection des outils autorises dans "Creer canvas" et "Modifier Pipelex". [FAIT]
+P3. Registre d'outils Mike minimal : documents/docx executables, autres outils planifies. [FAIT - runtime outil avance a brancher ensuite]
+P4. Chat -> lancer un Canvas.
+P5. Templates juridiques prets a l'emploi.

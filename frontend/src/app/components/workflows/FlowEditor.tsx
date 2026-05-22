@@ -80,6 +80,20 @@ const ICON_OPTIONS = [
     { value: "note", label: "Note", Icon: StickyNote },
 ] as const;
 
+const CANVAS_TOOL_OPTIONS = [
+    { id: "documents", label: "Documents du projet", description: "Utiliser le texte extrait des documents selectionnes." },
+    { id: "project_search", label: "Recherche interne projet", description: "Planifie un bloc de recherche dans les documents du projet." },
+    { id: "web_search", label: "Recherche web", description: "Planifie une recherche web controlee." },
+    { id: "legifrance", label: "Legifrance", description: "Planifie une recherche dans les sources legislatives." },
+    { id: "jurisprudence", label: "Jurisprudence", description: "Planifie une recherche de decisions." },
+    { id: "mcp_external", label: "MCP externe", description: "Planifie un appel a un connecteur externe." },
+    { id: "docx", label: "Generation DOCX", description: "Autoriser une sortie finale preparee pour DOCX." },
+] as const;
+
+const DEFAULT_CANVAS_TOOL_IDS = ["documents", "docx"];
+
+type CanvasToolId = (typeof CANVAS_TOOL_OPTIONS)[number]["id"];
+
 function currentLocale(): Locale {
     if (typeof window === "undefined") return "en";
     const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
@@ -144,6 +158,54 @@ function arrowDashArray(style: "solid" | "dashed" | "dotted") {
 
 function iconFor(value: string) {
     return ICON_OPTIONS.find((option) => option.value === value)?.Icon ?? Circle;
+}
+
+function toggleToolId(values: string[], id: CanvasToolId): string[] {
+    return values.includes(id) ? values.filter((value) => value !== id) : [...values, id];
+}
+
+function CanvasToolSelector({
+    value,
+    onChange,
+    disabled,
+}: {
+    value: string[];
+    onChange: (next: string[]) => void;
+    disabled?: boolean;
+}) {
+    return (
+        <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3">
+            <div className="mb-2">
+                <p className="text-xs font-medium text-gray-700">Outils autorises</p>
+                <p className="text-[11px] text-gray-400">Le generateur Pipelex ne doit utiliser que cette liste.</p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+                {CANVAS_TOOL_OPTIONS.map((tool) => {
+                    const checked = value.includes(tool.id);
+                    return (
+                        <label
+                            key={tool.id}
+                            className={`flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
+                                checked ? "border-gray-900 bg-white text-gray-900" : "border-gray-200 bg-white/70 text-gray-600"
+                            } ${disabled ? "cursor-not-allowed opacity-60" : "hover:bg-white"}`}
+                        >
+                            <input
+                                type="checkbox"
+                                disabled={disabled}
+                                checked={checked}
+                                onChange={() => onChange(toggleToolId(value, tool.id))}
+                                className="mt-0.5 h-3.5 w-3.5 rounded border-gray-300"
+                            />
+                            <span>
+                                <span className="block font-medium">{tool.label}</span>
+                                <span className="mt-0.5 block text-[11px] text-gray-400">{tool.description}</span>
+                            </span>
+                        </label>
+                    );
+                })}
+            </div>
+        </div>
+    );
 }
 
 function stepSubtitle(step: FlowStep): string | undefined {
@@ -403,12 +465,27 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     } | null>(null);
     const [pipelexGenerateOpen, setPipelexGenerateOpen] = useState(false);
     const [pipelexGeneratePrompt, setPipelexGeneratePrompt] = useState("");
+    const [pipelexGenerateAllowedTools, setPipelexGenerateAllowedTools] = useState<string[]>(DEFAULT_CANVAS_TOOL_IDS);
     const [pipelexGenerateLoading, setPipelexGenerateLoading] = useState(false);
     const [pipelexGenerateError, setPipelexGenerateError] = useState("");
     const [pipelexEditOpen, setPipelexEditOpen] = useState(false);
     const [pipelexEditInstruction, setPipelexEditInstruction] = useState("");
+    const [pipelexEditAllowedTools, setPipelexEditAllowedTools] = useState<string[]>(DEFAULT_CANVAS_TOOL_IDS);
     const [pipelexEditLoading, setPipelexEditLoading] = useState(false);
+    const [pipelexEditApplying, setPipelexEditApplying] = useState(false);
     const [pipelexEditError, setPipelexEditError] = useState("");
+    const [pipelexEditPreview, setPipelexEditPreview] = useState<{
+        flow_config: unknown;
+        current_method?: string;
+        pipelex: {
+            ok: boolean;
+            method: string;
+            methodPath: string;
+            stdout: string;
+            stderr: string;
+            error?: string;
+        };
+    } | null>(null);
     const panStartRef = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLDivElement>(null);
@@ -519,6 +596,7 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             const result = await generateWorkflowWithPipelex({
                 workflowId,
                 prompt: pipelexGeneratePrompt,
+                allowed_tools: pipelexGenerateAllowedTools,
             });
             onChange(result.flow_config as FlowConfig);
             setPipelexMapResult(result.pipelex);
@@ -535,10 +613,31 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         if (!workflowId || !pipelexEditInstruction.trim()) return;
         setPipelexEditLoading(true);
         setPipelexEditError("");
+        setPipelexEditPreview(null);
         try {
             const result = await editWorkflowWithPipelex({
                 workflowId,
                 instruction: pipelexEditInstruction,
+                flow_config: value,
+                preview_only: true,
+                allowed_tools: pipelexEditAllowedTools,
+            });
+            setPipelexEditPreview(result);
+        } catch (error) {
+            setPipelexEditError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setPipelexEditLoading(false);
+        }
+    }
+
+    async function applyPipelexEditPreview() {
+        if (!workflowId || !pipelexEditPreview?.pipelex.method.trim()) return;
+        setPipelexEditApplying(true);
+        setPipelexEditError("");
+        try {
+            const result = await editWorkflowWithPipelex({
+                workflowId,
+                method: pipelexEditPreview.pipelex.method,
                 flow_config: value,
             });
             onChange(result.flow_config as FlowConfig);
@@ -546,10 +645,11 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             setPipelexMapOpen(true);
             setPipelexEditOpen(false);
             setPipelexEditInstruction("");
+            setPipelexEditPreview(null);
         } catch (error) {
             setPipelexEditError(error instanceof Error ? error.message : String(error));
         } finally {
-            setPipelexEditLoading(false);
+            setPipelexEditApplying(false);
         }
     }
 
@@ -2274,6 +2374,11 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
                                 placeholder="Ex: Cree un canvas pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
                             />
+                            <CanvasToolSelector
+                                value={pipelexGenerateAllowedTools}
+                                onChange={setPipelexGenerateAllowedTools}
+                                disabled={pipelexGenerateLoading}
+                            />
                             {pipelexGenerateError && (
                                 <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
                                     {pipelexGenerateError}
@@ -2302,15 +2407,18 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             )}
             {pipelexEditOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+                    <div className={`w-full overflow-hidden rounded-2xl bg-white shadow-2xl ${pipelexEditPreview ? "max-w-6xl" : "max-w-2xl"}`}>
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
                             <div>
                                 <p className="text-sm font-medium text-gray-800">Modifier Pipelex</p>
-                                <p className="text-xs text-gray-400">Decris la modification a appliquer au bundle .mthds actuel.</p>
+                                <p className="text-xs text-gray-400">Genere une proposition, verifie le .mthds, puis applique seulement si c'est bon.</p>
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setPipelexEditOpen(false)}
+                                onClick={() => {
+                                    setPipelexEditOpen(false);
+                                    setPipelexEditPreview(null);
+                                }}
                                 className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
                             >
                                 Fermer
@@ -2323,26 +2431,68 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 className="min-h-40 w-full resize-y rounded-lg border border-gray-200 p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400"
                                 placeholder="Ex: transforme les trois analyses avocat/stratege/froussard en branches PipeParallel, puis ajoute une synthese finale qui consomme les trois sorties."
                             />
+                            <CanvasToolSelector
+                                value={pipelexEditAllowedTools}
+                                onChange={setPipelexEditAllowedTools}
+                                disabled={pipelexEditLoading || pipelexEditApplying}
+                            />
                             {pipelexEditError && (
                                 <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
                                     {pipelexEditError}
                                 </pre>
                             )}
+                            {pipelexEditPreview && (
+                                <div className="grid gap-3 lg:grid-cols-2">
+                                    <div>
+                                        <div className="mb-1 flex items-center justify-between">
+                                            <p className="text-xs font-medium text-gray-600">Avant</p>
+                                            <span className="text-[11px] text-gray-400">bundle actuel</span>
+                                        </div>
+                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+                                            {pipelexEditPreview.current_method || ""}
+                                        </pre>
+                                    </div>
+                                    <div>
+                                        <div className="mb-1 flex items-center justify-between">
+                                            <p className="text-xs font-medium text-gray-600">Apres</p>
+                                            <span className={pipelexEditPreview.pipelex.ok ? "text-[11px] text-emerald-600" : "text-[11px] text-red-600"}>
+                                                {pipelexEditPreview.pipelex.ok ? "valide Pipelex" : "invalide"}
+                                            </span>
+                                        </div>
+                                        <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+                                            {pipelexEditPreview.pipelex.method}
+                                        </pre>
+                                    </div>
+                                </div>
+                            )}
                             <div className="flex justify-end gap-2">
                                 <button
                                     type="button"
-                                    onClick={() => setPipelexEditOpen(false)}
+                                    onClick={() => {
+                                        setPipelexEditOpen(false);
+                                        setPipelexEditPreview(null);
+                                    }}
                                     className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"
                                 >
                                     Annuler
                                 </button>
+                                {pipelexEditPreview && (
+                                    <button
+                                        type="button"
+                                        disabled={pipelexEditApplying || !pipelexEditPreview.pipelex.ok}
+                                        onClick={() => void applyPipelexEditPreview()}
+                                        className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40"
+                                    >
+                                        {pipelexEditApplying ? "Application..." : "Appliquer"}
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     disabled={pipelexEditLoading || !pipelexEditInstruction.trim()}
                                     onClick={() => void editCurrentCanvasWithPipelex()}
                                     className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40"
                                 >
-                                    {pipelexEditLoading ? "Modification..." : "Modifier le .mthds"}
+                                    {pipelexEditLoading ? "Generation..." : pipelexEditPreview ? "Regenerer une proposition" : "Previsualiser"}
                                 </button>
                             </div>
                         </div>

@@ -954,6 +954,7 @@ export async function generateWorkflowWithPipelex(payload: {
     workflowId: string;
     prompt: string;
     model?: string;
+    allowed_tools?: string[];
 }): Promise<{
     flow_config: unknown;
     pipelex: {
@@ -971,17 +972,22 @@ export async function generateWorkflowWithPipelex(payload: {
         body: JSON.stringify({
             prompt: payload.prompt,
             model: payload.model,
+            allowed_tools: payload.allowed_tools,
         }),
     });
 }
 
 export async function editWorkflowWithPipelex(payload: {
     workflowId: string;
-    instruction: string;
+    instruction?: string;
+    method?: string;
     flow_config?: unknown;
     model?: string;
+    preview_only?: boolean;
+    allowed_tools?: string[];
 }): Promise<{
     flow_config: unknown;
+    current_method?: string;
     pipelex: {
         ok: boolean;
         method: string;
@@ -996,10 +1002,24 @@ export async function editWorkflowWithPipelex(payload: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             instruction: payload.instruction,
+            method: payload.method,
             flow_config: payload.flow_config,
             model: payload.model,
+            preview_only: payload.preview_only,
+            allowed_tools: payload.allowed_tools,
         }),
     });
+}
+
+export type CanvasToolRegistryItem = {
+    id: string;
+    label: string;
+    executable: boolean;
+    instruction: string;
+};
+
+export async function listCanvasTools(): Promise<CanvasToolRegistryItem[]> {
+    return apiRequest<CanvasToolRegistryItem[]>("/workflows/canvas-tools");
 }
 
 export async function deleteWorkflow(workflowId: string): Promise<void> {
