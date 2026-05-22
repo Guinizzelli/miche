@@ -27,6 +27,73 @@ type WorkflowRecord = {
 
 const PIPELEX_GENERATE_DEFAULT_MODEL = "gpt-5.5";
 
+const CANVAS_TOOL_REGISTRY = {
+  documents: {
+    label: "Documents du projet",
+    executable: true,
+    instruction: "Use DocumentText/@documents for selected Mike project documents.",
+  },
+  docx: {
+    label: "Generation DOCX",
+    executable: true,
+    instruction: "The final output may be structured as a DOCX-ready note, but do not emit a tool pipe for DOCX rendering.",
+  },
+  project_search: {
+    label: "Recherche interne projet",
+    executable: false,
+    instruction: "Planned tool only. Do not emit a PipeFunc/PipeSearch for it yet; you may leave a clear placeholder in descriptions/prompts.",
+  },
+  web_search: {
+    label: "Recherche web",
+    executable: false,
+    instruction: "Planned tool only. Do not emit a PipeFunc/PipeSearch for it yet.",
+  },
+  legifrance: {
+    label: "Legifrance",
+    executable: false,
+    instruction: "Planned legal-source tool only. Do not emit a PipeFunc/PipeSearch for it yet.",
+  },
+  jurisprudence: {
+    label: "Jurisprudence",
+    executable: false,
+    instruction: "Planned case-law tool only. Do not emit a PipeFunc/PipeSearch for it yet.",
+  },
+  mcp_external: {
+    label: "MCP externe",
+    executable: false,
+    instruction: "Planned external connector only. Do not emit a PipeFunc/PipeSearch for it yet.",
+  },
+} as const;
+
+type CanvasToolId = keyof typeof CANVAS_TOOL_REGISTRY;
+
+function normalizeAllowedCanvasTools(raw: unknown): CanvasToolId[] {
+  const values = Array.isArray(raw) ? raw : ["documents", "docx"];
+  const allowed = new Set(Object.keys(CANVAS_TOOL_REGISTRY));
+  const normalized = values
+    .filter((value): value is string => typeof value === "string")
+    .filter((value): value is CanvasToolId => allowed.has(value));
+  return normalized.length ? Array.from(new Set(normalized)) : ["documents", "docx"];
+}
+
+function canvasToolPromptSection(toolIds: CanvasToolId[]): string {
+  const selected = toolIds.map((id) => {
+    const tool = CANVAS_TOOL_REGISTRY[id];
+    return `- ${id} (${tool.label}) — ${tool.executable ? "executable now" : "planned only"}: ${tool.instruction}`;
+  });
+  const notSelected = Object.keys(CANVAS_TOOL_REGISTRY)
+    .filter((id) => !toolIds.includes(id as CanvasToolId))
+    .map((id) => `- ${id}`);
+  return `Allowed Mike tools for this Canvas:
+${selected.join("\n")}
+
+Rules for tools:
+- Do not invent tools that are not in the allowed list.
+- For planned-only tools, do not emit executable PipeFunc/PipeSearch/tool pipes yet because the Mike runtime cannot execute them.
+- If a planned-only tool is requested by the user, represent it as a future placeholder in descriptions/prompts, or explain through the workflow structure that it requires a later tool block.
+- Tools not selected are forbidden: ${notSelected.join(", ") || "none"}.`;
+}
+
 function extractMthdsBundle(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:mthds|toml)?\s*([\s\S]*?)```/i);
@@ -212,6 +279,18 @@ workflowsRouter.post("/", requireAuth, async (req, res) => {
   res.status(201).json(data);
 });
 
+// GET /workflows/canvas-tools
+workflowsRouter.get("/canvas-tools", requireAuth, async (_req, res) => {
+  res.json(
+    Object.entries(CANVAS_TOOL_REGISTRY).map(([id, tool]) => ({
+      id,
+      label: tool.label,
+      executable: tool.executable,
+      instruction: tool.instruction,
+    })),
+  );
+});
+
 async function handleWorkflowUpdate(req: import("express").Request, res: import("express").Response) {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
@@ -324,7 +403,7 @@ workflowsRouter.post("/:workflowId/pipelex-generate", requireAuth, async (req, r
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { workflowId } = req.params;
-    const { prompt, model } = req.body as { prompt?: string; model?: string };
+    const { prompt, model, allowed_tools } = req.body as { prompt?: string; model?: string; allowed_tools?: unknown };
     if (!prompt?.trim()) return void res.status(400).json({ detail: "prompt is required" });
 
     const db = createServerSupabase();
@@ -350,9 +429,13 @@ workflowsRouter.post("/:workflowId/pipelex-generate", requireAuth, async (req, r
       model: selectedModel,
       prompt_length: prompt.length,
     });
+    const allowedToolIds = normalizeAllowedCanvasTools(allowed_tools);
+    const allowedToolsPrompt = canvasToolPromptSection(allowedToolIds);
 
     const systemPrompt = `You generate Pipelex MTHDS bundles for Mike Canvas.
 Return only a raw .mthds/TOML bundle, no markdown and no JSON.
+
+${allowedToolsPrompt}
 
 Required shape:
 - domain must be "mike_canvas".
@@ -381,7 +464,7 @@ Rules:
 - For later PipeLLM pipes in a legal sequence, add only the previous sequence results that the prompt explicitly uses.
 - Use stable ASCII pipe ids.
 - Prefer French descriptions/prompts when the user's prompt is French.
-- Do not invent Mike JSON, UI node types, or unsupported Pipelex pipe types.
+- Do not invent Mike JSON, UI node types, unavailable tools, or unsupported Pipelex pipe types.
 
 Minimal valid sequence pattern:
 domain      = "mike_canvas"
@@ -435,7 +518,7 @@ Produce the final analysis.
     const raw = await completeText({
       model: selectedModel,
       systemPrompt,
-      user: prompt.trim(),
+      user: `User Canvas request:\n${prompt.trim()}\n\n${allowedToolsPrompt}`,
       maxTokens: 3500,
       apiKeys,
     });
@@ -472,8 +555,17 @@ workflowsRouter.post("/:workflowId/pipelex-edit", requireAuth, async (req, res) 
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { workflowId } = req.params;
-    const { instruction, flow_config, model } = req.body as { instruction?: string; flow_config?: unknown; model?: string };
-    if (!instruction?.trim()) return void res.status(400).json({ detail: "instruction is required" });
+    const { instruction, flow_config, method: providedMethod, model, preview_only, allowed_tools } = req.body as {
+      instruction?: string;
+      flow_config?: unknown;
+      method?: string;
+      model?: string;
+      preview_only?: boolean;
+      allowed_tools?: unknown;
+    };
+    if (!instruction?.trim() && !providedMethod?.trim()) {
+      return void res.status(400).json({ detail: "instruction or method is required" });
+    }
 
     const db = createServerSupabase();
     const access = await resolveWorkflowAccess(workflowId, userId, userEmail, db);
@@ -484,6 +576,35 @@ workflowsRouter.post("/:workflowId/pipelex-edit", requireAuth, async (req, res) 
       return void res.status(400).json({ detail: "Workflow is not a flow workflow" });
     }
 
+    const flowConfig = (flow_config ?? access.workflow.flow_config) as { version: 1; steps: never[]; pipelex_mthds?: string };
+    if (!isFlowConfigLike(flowConfig)) return void res.status(400).json({ detail: "Valid flow_config is required" });
+    const currentMethod = flowConfig.pipelex_mthds?.trim() || flowConfigWithStoredMthds(flowConfig, typeof access.workflow.title === "string" ? access.workflow.title : "Mike Canvas").pipelex_mthds;
+    if (!currentMethod?.trim()) return void res.status(400).json({ detail: "No current MTHDS bundle could be built." });
+
+    if (providedMethod?.trim()) {
+      const method = extractMthdsBundle(providedMethod);
+      const mapped = await validateMthdsBundle({ method });
+      if (!mapped.ok) {
+        return void res.status(422).json({
+          detail: mapped.error ?? "Edited Pipelex bundle failed validation.",
+          pipelex: mapped,
+        });
+      }
+      const parsed = parseMthdsToFlowConfig(method);
+      if (preview_only !== true) {
+        await db
+          .from("workflows")
+          .update({ flow_config: parsed })
+          .eq("id", workflowId)
+          .eq("is_system", false);
+      }
+      return void res.json({
+        flow_config: parsed,
+        current_method: currentMethod,
+        pipelex: mapped,
+      });
+    }
+
     const selectedModel = resolveModel(model, PIPELEX_GENERATE_DEFAULT_MODEL);
     const apiKeys = await getUserApiKeys(userId, db);
     if (!hasApiKeyForModel(selectedModel, apiKeys)) {
@@ -492,20 +613,20 @@ workflowsRouter.post("/:workflowId/pipelex-edit", requireAuth, async (req, res) 
       });
     }
 
-    const flowConfig = (flow_config ?? access.workflow.flow_config) as { version: 1; steps: never[]; pipelex_mthds?: string };
-    if (!isFlowConfigLike(flowConfig)) return void res.status(400).json({ detail: "Valid flow_config is required" });
-    const currentMethod = flowConfig.pipelex_mthds?.trim() || flowConfigWithStoredMthds(flowConfig, typeof access.workflow.title === "string" ? access.workflow.title : "Mike Canvas").pipelex_mthds;
-    if (!currentMethod?.trim()) return void res.status(400).json({ detail: "No current MTHDS bundle could be built." });
-
     console.info("[workflows] pipelex_edit_requested", {
       workflow_id: workflowId,
       user_id: userId,
       model: selectedModel,
-      instruction_length: instruction.length,
+      instruction_length: instruction?.length ?? 0,
+      preview_only: preview_only === true,
     });
+    const allowedToolIds = normalizeAllowedCanvasTools(allowed_tools);
+    const allowedToolsPrompt = canvasToolPromptSection(allowedToolIds);
 
     const systemPrompt = `You edit Pipelex MTHDS bundles for Mike Canvas.
 Return only the complete updated raw .mthds/TOML bundle, no markdown and no JSON.
+
+${allowedToolsPrompt}
 
 Constraints:
 - Preserve domain = "mike_canvas" and the required concepts DocumentText, UserSelection, CanvasResult.
@@ -515,6 +636,7 @@ Constraints:
 - Keep stable ASCII pipe ids unless renaming is necessary.
 - If adding independent analyses, prefer PipeParallel with add_each_output = true and branches = [...].
 - Preserve useful existing prompts and only change what the instruction asks for.
+- Do not add unavailable tool pipes or tools that are not allowed.
 - The output must be a full bundle, not a patch.`;
 
     const userPrompt = `Current MTHDS bundle:
@@ -522,7 +644,9 @@ Constraints:
 ${currentMethod}
 
 Modification instruction:
-${instruction.trim()}`;
+${instruction?.trim() ?? ""}
+
+${allowedToolsPrompt}`;
 
     const raw = await completeText({
       model: selectedModel,
@@ -540,14 +664,17 @@ ${instruction.trim()}`;
       });
     }
     const parsed = parseMthdsToFlowConfig(method);
-    await db
-      .from("workflows")
-      .update({ flow_config: parsed })
-      .eq("id", workflowId)
-      .eq("is_system", false);
+    if (preview_only !== true) {
+      await db
+        .from("workflows")
+        .update({ flow_config: parsed })
+        .eq("id", workflowId)
+        .eq("is_system", false);
+    }
 
     res.json({
       flow_config: parsed,
+      current_method: currentMethod,
       pipelex: mapped,
     });
   } catch (error) {

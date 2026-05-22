@@ -14,6 +14,9 @@ Etat actuel
 - Canvas Pipelex-first : le bundle .mthds est stocke dans flow_config.pipelex_mthds.
 - Creation d'un canvas depuis un prompt via generation d'un bundle .mthds valide.
 - Bouton "Modifier Pipelex" pour modifier le .mthds actuel depuis une instruction.
+- "Modifier Pipelex" fonctionne maintenant en deux temps : generation d'une proposition validee, preview avant/apres, puis application explicite.
+- Les modales "Creer canvas" et "Modifier Pipelex" permettent de selectionner les outils autorises pour contraindre la generation MTHDS.
+- Un registre minimal d'outils Canvas existe et est expose par l'API : documents/docx sont executables, les autres outils sont marques comme planifies pour eviter des PipeFunc/PipeSearch inexecutable.
 - Canvas gauche -> droite.
 - Bloc "Parallele" qui compile en vrai PipeParallel avec branches = [...].
 - Execution Pipelex depuis le run wizard.
@@ -156,9 +159,8 @@ Versioning / partage
 
 Priorite proposee
 -----------------
-P1. Preview avant/apres pour "Modifier Pipelex" avec rollback si validation echoue.
-P2. UI de selection des outils autorises dans "Creer canvas" et "Modifier Pipelex".
-P3. Registre d'outils Mike minimal : recherche interne projet + generation DOCX structuree.
+P1. Preview avant/apres pour "Modifier Pipelex" avec rollback si validation echoue. [FAIT]
+P2. UI de selection des outils autorises dans "Creer canvas" et "Modifier Pipelex". [FAIT]
+P3. Registre d'outils Mike minimal : documents/docx executables, autres outils planifies. [FAIT - runtime outil avance a brancher ensuite]
 P4. Chat -> lancer un Canvas.
 P5. Templates juridiques prets a l'emploi.
-
