@@ -16,6 +16,7 @@ interface Props {
     projectName?: string;
     projectCmNumber?: string | null;
     initialWorkflowId?: string;
+    mode?: "assistant" | "flow";
 }
 
 export function AssistantWorkflowModal({
@@ -25,6 +26,7 @@ export function AssistantWorkflowModal({
     projectName,
     projectCmNumber,
     initialWorkflowId,
+    mode = "assistant",
 }: Props) {
     const [workflows, setWorkflows] = useState<MikeWorkflow[]>([]);
     const [loading, setLoading] = useState(false);
@@ -47,12 +49,13 @@ export function AssistantWorkflowModal({
             setSearch("");
             return;
         }
-        const builtins = BUILT_IN_WORKFLOWS.filter(
-            (w) => w.type === "assistant",
-        );
+        const builtins =
+            mode === "assistant"
+                ? BUILT_IN_WORKFLOWS.filter((w) => w.type === "assistant")
+                : [];
         setWorkflows(builtins);
         setLoading(true);
-        listWorkflows("assistant")
+        listWorkflows(mode)
             .then((custom) => {
                 const all = [...builtins, ...custom];
                 setWorkflows(all);
@@ -73,13 +76,29 @@ export function AssistantWorkflowModal({
             const match = builtins.find((w) => w.id === initialWorkflowId);
             if (match) setSelected(match);
         }
-    }, [open, initialWorkflowId]);
+    }, [open, initialWorkflowId, mode]);
 
     if (!open) return null;
 
     const filteredWorkflows = search
         ? workflows.filter((w) => w.title.toLowerCase().includes(search.toLowerCase()))
         : workflows;
+
+    const modalLabel = mode === "flow" ? "Canvas" : "workflow";
+    const selectedCanvasSource =
+        selected?.flow_config &&
+        typeof selected.flow_config === "object" &&
+        "pipelex_mthds" in selected.flow_config
+            ? (selected.flow_config as { pipelex_mthds?: unknown })
+                  .pipelex_mthds
+            : null;
+    const previewText =
+        mode === "flow"
+            ? typeof selectedCanvasSource === "string" &&
+              selectedCanvasSource.trim()
+                ? selectedCanvasSource
+                : "_Canvas visuel Pipelex/MTHDS._"
+            : selected?.prompt_md ?? "_No prompt defined._";
 
     function handleUse() {
         if (!selected) return;
@@ -108,13 +127,13 @@ export function AssistantWorkflowModal({
                                 <span>›</span>
                                 <span>Assistant</span>
                                 <span>›</span>
-                                <span>Add workflow</span>
+                                <span>Add {modalLabel}</span>
                             </>
                         ) : (
                             <>
                                 <span>Assistant</span>
                                 <span>›</span>
-                                <span>Add workflow</span>
+                                <span>Add {modalLabel}</span>
                             </>
                         )}
                     </div>
@@ -138,7 +157,11 @@ export function AssistantWorkflowModal({
                                 <Search className="h-3 w-3 text-gray-400 shrink-0" />
                                 <input
                                     type="text"
-                                    placeholder="Rechercher des workflows…"
+                                    placeholder={
+                                        mode === "flow"
+                                            ? "Rechercher des Canvas..."
+                                            : "Rechercher des workflows..."
+                                    }
                                     value={search}
                                     onChange={(e) => setSearch(e.target.value)}
                                     className="flex-1 bg-transparent text-xs text-gray-700 placeholder:text-gray-400 outline-none"
@@ -170,7 +193,9 @@ export function AssistantWorkflowModal({
                             <p className="px-4 py-8 text-sm text-center text-gray-400">
                                 {search
                                     ? "Aucun résultat"
-                                    : "Aucun workflow assistant trouvé"}
+                                    : mode === "flow"
+                                      ? "Aucun Canvas trouvé"
+                                      : "Aucun workflow assistant trouvé"}
                             </p>
                         ) : (
                             filteredWorkflows.map((wf) => (
@@ -192,7 +217,11 @@ export function AssistantWorkflowModal({
                                         {wf.title}
                                     </span>
                                     <span className="shrink-0 text-xs text-gray-400">
-                                        {wf.is_system ? "Inclus" : "Personnalisé"}
+                                        {mode === "flow"
+                                            ? "Canvas"
+                                            : wf.is_system
+                                              ? "Inclus"
+                                              : "Personnalisé"}
                                     </span>
                                 </button>
                             ))
@@ -204,7 +233,9 @@ export function AssistantWorkflowModal({
                         <div className={`flex-1 border-l border-gray-100 flex flex-col overflow-hidden px-3 pb-3 transition-opacity duration-200 ${rightVisible ? "opacity-100" : "opacity-0"}`}>
                             <div className="flex items-center justify-between py-3 shrink-0">
                                 <p className="text-xs font-medium text-gray-700">
-                                    Workflow Prompt
+                                    {mode === "flow"
+                                        ? "Canvas Pipelex"
+                                        : "Workflow Prompt"}
                                 </p>
                                 <button
                                     onClick={() => setSelected(null)}
@@ -262,8 +293,7 @@ export function AssistantWorkflowModal({
                                         ),
                                     }}
                                 >
-                                    {selected.prompt_md ??
-                                        "_No prompt defined._"}
+                                    {previewText}
                                 </ReactMarkdown>
                             </div>
                         </div>
@@ -285,7 +315,7 @@ export function AssistantWorkflowModal({
                         disabled={!selected}
                         className="rounded-lg bg-gray-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-40 transition-colors"
                     >
-                        Use
+                        {mode === "flow" ? "Use Canvas" : "Use"}
                     </button>
                 </div>
             </div>

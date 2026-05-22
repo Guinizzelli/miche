@@ -732,13 +732,16 @@ function DocDownloadBlock({
 
 function WorkflowAppliedBlock({
     title,
+    workflowType,
     showConnector,
     onClick,
 }: {
     title: string;
+    workflowType?: string;
     showConnector?: boolean;
     onClick?: () => void;
 }) {
+    const isCanvas = workflowType === "flow";
     return (
         <div className="flex items-start text-sm font-serif text-gray-500 relative">
             {showConnector && (
@@ -746,7 +749,9 @@ function WorkflowAppliedBlock({
             )}
             <div className="mt-2 w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" />
             <div className="ml-2 min-w-0 flex-1 whitespace-normal break-words">
-                <span className="font-medium">Applied Workflow</span>{" "}
+                <span className="font-medium">
+                    {isCanvas ? "Launched Canvas" : "Applied Workflow"}
+                </span>{" "}
                 {onClick ? (
                     <button
                         onClick={onClick}
@@ -1344,6 +1349,7 @@ export function AssistantMessage({
                 <WorkflowAppliedBlock
                     key={globalIdx}
                     title={event.title}
+                    workflowType={event.workflow_type}
                     showConnector={showConnector}
                     onClick={
                         onWorkflowClick

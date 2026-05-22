@@ -14,6 +14,7 @@ import {
     FileText,
     FolderOpen,
     Library,
+    PanelsTopLeft,
     Square,
     X,
 } from "lucide-react";
@@ -64,6 +65,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
     const [selectedWorkflow, setSelectedWorkflow] = useState<{
         id: string;
         title: string;
+        type?: "assistant";
+    } | null>(null);
+    const [selectedCanvas, setSelectedCanvas] = useState<{
+        id: string;
+        title: string;
+        type: "flow";
     } | null>(null);
     const [model, setModel] = useSelectedModel();
     const { profile } = useUserProfile();
@@ -71,6 +78,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const [docSelectorOpen, setDocSelectorOpen] = useState(false);
     const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
+    const [canvasModalOpen, setCanvasModalOpen] = useState(false);
     const [apiKeyModalProvider, setApiKeyModalProvider] =
         useState<ModelProvider | null>(null);
 
@@ -111,8 +119,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
     };
 
     const handleSubmit = () => {
-        const query = value.trim();
-        if (!query || isLoading) return;
+        const rawQuery = value.trim();
+        const runnableSelection = selectedCanvas ?? selectedWorkflow;
+        if ((!rawQuery && !runnableSelection) || isLoading) return;
+        const query =
+            rawQuery ||
+            (selectedCanvas ? "Lance ce Canvas." : "Applique ce workflow.");
         if (apiKeys && !isModelAvailable(model, apiKeys)) {
             setApiKeyModalProvider(getModelProvider(model));
             return;
@@ -127,8 +139,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
             document_id: d.id,
         }));
         setAttachedDocs([]);
-        const wf = selectedWorkflow;
+        const wf = selectedCanvas ?? selectedWorkflow;
         setSelectedWorkflow(null);
+        setSelectedCanvas(null);
 
         onSubmit?.({
             role: "user",
@@ -159,7 +172,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
             <div className="w-full">
                 <div className="border border-gray-400 rounded-[16px] md:rounded-[20px] bg-white shadow-[0_1px_0_rgba(15,23,42,0.03)] dark:border-white/14 dark:bg-transparent dark:shadow-none">
                     {/* Attached chips */}
-                    {(selectedWorkflow || attachedDocs.length > 0) && (
+                    {(selectedWorkflow ||
+                        selectedCanvas ||
+                        attachedDocs.length > 0) && (
                         <div className="flex flex-wrap gap-1.5 px-2 pt-2">
                             {selectedWorkflow && (
                                 <div className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full text-xs bg-blue-600 text-white border border-white/20 shadow backdrop-blur-sm">
@@ -172,6 +187,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                                         onClick={() =>
                                             setSelectedWorkflow(null)
                                         }
+                                        className="rounded-full p-0.5 ml-0.5 text-white/60 hover:text-white hover:bg-white/20 transition-colors"
+                                    >
+                                        <X className="h-2.5 w-2.5" />
+                                    </button>
+                                </div>
+                            )}
+                            {selectedCanvas && (
+                                <div className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full text-xs bg-emerald-600 text-white border border-white/20 shadow backdrop-blur-sm">
+                                    <PanelsTopLeft className="h-2.5 w-2.5 shrink-0" />
+                                    <span className="max-w-[140px] truncate">
+                                        {selectedCanvas.title}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedCanvas(null)}
                                         className="rounded-full p-0.5 ml-0.5 text-white/60 hover:text-white hover:bg-white/20 transition-colors"
                                     >
                                         <X className="h-2.5 w-2.5" />
@@ -252,21 +282,40 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                                 </button>
                             )}
                             {!hideWorkflowButton && (
-                                <button
-                                    type="button"
-                                    onClick={() => setWorkflowModalOpen(true)}
-                                    aria-label="Open workflows"
-                                    className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors ${selectedWorkflow ? "text-blue-600 hover:bg-blue-50 dark:text-blue-600 dark:hover:bg-blue-50" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-500 dark:hover:bg-gray-50 dark:hover:text-gray-900"}`}
-                                >
-                                    {selectedWorkflow ? (
-                                        <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                        <Library className="h-3.5 w-3.5" />
-                                    )}
-                                    <span className="hidden sm:inline">
-                                        Workflows
-                                    </span>
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setWorkflowModalOpen(true)
+                                        }
+                                        aria-label="Open workflows"
+                                        className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors ${selectedWorkflow ? "text-blue-600 hover:bg-blue-50 dark:text-blue-600 dark:hover:bg-blue-50" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-500 dark:hover:bg-gray-50 dark:hover:text-gray-900"}`}
+                                    >
+                                        {selectedWorkflow ? (
+                                            <Check className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <Library className="h-3.5 w-3.5" />
+                                        )}
+                                        <span className="hidden sm:inline">
+                                            Workflows
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCanvasModalOpen(true)}
+                                        aria-label="Open Canvas workflows"
+                                        className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors ${selectedCanvas ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-500 dark:hover:bg-emerald-50" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-500 dark:hover:bg-gray-50 dark:hover:text-gray-900"}`}
+                                    >
+                                        {selectedCanvas ? (
+                                            <Check className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <PanelsTopLeft className="h-3.5 w-3.5" />
+                                        )}
+                                        <span className="hidden sm:inline">
+                                            Canvas
+                                        </span>
+                                    </button>
+                                </>
                             )}
                         </div>
 
@@ -280,7 +329,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                                 type="button"
                                 className="relative bg-gray-900 text-white rounded-[10px] h-8 w-8 flex items-center justify-center cursor-pointer disabled:cursor-default disabled:bg-gray-300 disabled:text-gray-500 border border-gray-800 active:enabled:scale-95 transition-all duration-150 hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:border-white/80 dark:hover:bg-gray-200 dark:disabled:bg-gray-700 dark:disabled:text-gray-400 dark:disabled:border-gray-700"
                                 onClick={handleActionClick}
-                                disabled={!isLoading && !value.trim()}
+                                disabled={
+                                    !isLoading &&
+                                    !value.trim() &&
+                                    !selectedWorkflow &&
+                                    !selectedCanvas
+                                }
                             >
                                 {isLoading ? (
                                     <Square
@@ -307,8 +361,29 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                 open={workflowModalOpen}
                 onClose={() => setWorkflowModalOpen(false)}
                 onSelect={(wf) => {
-                    setSelectedWorkflow({ id: wf.id, title: wf.title });
+                    setSelectedWorkflow({
+                        id: wf.id,
+                        title: wf.title,
+                        type: "assistant",
+                    });
+                    setSelectedCanvas(null);
                     setWorkflowModalOpen(false);
+                }}
+                projectName={projectName}
+                projectCmNumber={projectCmNumber}
+            />
+            <AssistantWorkflowModal
+                open={canvasModalOpen}
+                mode="flow"
+                onClose={() => setCanvasModalOpen(false)}
+                onSelect={(wf) => {
+                    setSelectedCanvas({
+                        id: wf.id,
+                        title: wf.title,
+                        type: "flow",
+                    });
+                    setSelectedWorkflow(null);
+                    setCanvasModalOpen(false);
                 }}
                 projectName={projectName}
                 projectCmNumber={projectCmNumber}

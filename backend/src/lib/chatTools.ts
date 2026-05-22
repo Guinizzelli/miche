@@ -36,6 +36,7 @@ import {
     executePipelexCanvasWorkflow,
     isCanvasFlowConfigV1,
     normalizeCanvasVarName,
+    type CanvasFlowConfigV1,
 } from "./canvasWorkflowExecution";
 
 type DocxEditMode = "standard" | "two_pass";
@@ -103,7 +104,7 @@ export type ChatMessage = {
     role: string;
     content: string | null;
     files?: { filename: string; document_id?: string }[];
-    workflow?: { id: string; title: string };
+    workflow?: { id: string; title: string; type?: string };
 };
 
 export type GenerateDocxResult =
@@ -203,6 +204,7 @@ Lorsque tu supprimes des crochets, supprime toujours le crochet ouvrant \`[\` et
 
 WORKFLOWS :
 Lorsqu'un message utilisateur commence par un marqueur [Workflow: <title> (id: <id>)], l'utilisateur a sélectionné un workflow et tu DOIS l'appliquer. Appelle immédiatement l'outil read_workflow avec cet id exact pour charger le prompt complet du workflow, puis suis ces instructions pour ce tour. Fais-le avant de produire toute autre sortie ou d'appeler d'autres outils, sauf les lectures de documents nécessaires au workflow. Ne demande pas confirmation : la sélection du workflow est déjà l'instruction de l'appliquer.
+Lorsqu'un message utilisateur commence par un marqueur [Canvas: <title> (id: <id>)], l'utilisateur a sélectionné un Canvas Pipelex/MTHDS et tu DOIS le lancer. Appelle immédiatement l'outil run_canvas_workflow avec cet id exact. Utilise les documents attachés ou disponibles dans le chat/projet. Respecte strictement le workflow Canvas/MTHDS : passe generate_docx=true si le workflow ou l'utilisateur demande une sortie Word/DOCX, sinon laisse generate_docx absent ou false. Ne demande pas confirmation : la sélection du Canvas est déjà l'instruction de l'exécuter.
 
 NOMMAGE DES DOCUMENTS DANS LA RÉPONSE :
 Les libellés locaux du chat ("doc-0", "doc-1", "doc-N", …) sont des identifiants internes réservés aux appels d'outils et au JSON de citation. Ne les écris JAMAIS dans la réponse visible par l'utilisateur — ni dans le corps du texte, ni dans les titres, listes ou descriptions d'activité. L'utilisateur ne sait pas ce que "doc-0" signifie. Lorsque tu fais référence à un document dans ta réponse, utilise toujours son nom de fichier (par exemple "le projet de NDA" ou "nda_v1.docx"). Cette règle s'applique à tout le texte streamé vers l'utilisateur ; les seuls endroits où les identifiants "doc-N" sont autorisés sont les arguments d'outils et le champ "doc_id" du bloc JSON <CITATIONS>.
@@ -268,6 +270,7 @@ When deleting square brackets, delete both the opening and closing bracket.
 
 WORKFLOWS:
 When a user message begins with [Workflow: <title> (id: <id>)], the user selected a workflow and you MUST apply it. Immediately call read_workflow with that exact id, then follow the workflow instructions for the current turn. Do not ask for confirmation.
+When a user message begins with [Canvas: <title> (id: <id>)], the user selected a Pipelex/MTHDS Canvas and you MUST run it. Immediately call run_canvas_workflow with that exact id. Use attached or currently available chat/project documents. Strictly follow the Canvas/MTHDS workflow: pass generate_docx=true if the workflow or the user asks for a Word/DOCX output, otherwise leave generate_docx absent or false. Do not ask for confirmation.
 
 DOCUMENT NAMING IN PROSE:
 The chat-local labels ("doc-0", "doc-1", "doc-N", …) are internal handles for tool calls and citation JSON only. NEVER write them in prose visible to the user. Refer to documents by filename.
@@ -451,7 +454,7 @@ export const WORKFLOW_TOOLS = [
                     generate_docx: {
                         type: "boolean",
                         description:
-                            "Whether to generate a DOCX from the final Canvas result.",
+                            "Whether to generate a DOCX from the final Canvas result. Set this according to the Canvas/MTHDS instructions and the user's request.",
                     },
                 },
                 required: ["workflow_id"],
@@ -950,7 +953,8 @@ export function buildMessages(
     for (const msg of messages) {
         let content = msg.content ?? "";
         if (msg.role === "user" && msg.workflow) {
-            content = `[Workflow: ${msg.workflow.title} (id: ${msg.workflow.id})]\n\n${content}`;
+            const marker = msg.workflow.type === "flow" ? "Canvas" : "Workflow";
+            content = `[${marker}: ${msg.workflow.title} (id: ${msg.workflow.id})]\n\n${content}`;
         }
         if (msg.role === "user" && msg.files?.length) {
             const lines = msg.files.map((f) => {
@@ -2007,6 +2011,56 @@ async function loadCanvasWorkflowForUser(
     return share ? data : null;
 }
 
+function canvasWorkflowRequestsDocx(
+    flow: CanvasFlowConfigV1,
+    userMessage: string,
+): boolean {
+    const textParts = [
+        flow.pipelex_mthds ?? "",
+        ...flow.steps.map((step) => {
+            const config = (step.config ?? {}) as Record<string, unknown>;
+            return [
+                step.title ?? "",
+                typeof config.prompt_md === "string" ? config.prompt_md : "",
+                typeof config.text === "string" ? config.text : "",
+            ].join("\n");
+        }),
+        userMessage,
+    ];
+    const text = textParts.join("\n").toLowerCase();
+    if (
+        /\b(no|not|without)\s+(docx|word)\b/.test(text) ||
+        /\b(sans|pas de)\s+(docx|word)\b/.test(text) ||
+        text.includes("ne pas générer de docx") ||
+        text.includes("ne genere pas de docx")
+    ) {
+        return false;
+    }
+    return [
+        /\bg[eé]n[eé]r(?:er|e|ation)\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bcr[eé]er\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bprodui(?:re|s)\s+(?:un\s+|une\s+)?(?:docx|document word|word)\b/,
+        /\bexport(?:er|e|able)?\s+(?:en\s+)?(?:docx|word)\b/,
+        /\bdownloadable\s+(?:word|docx)\b/,
+        /\bgenerate\s+(?:a\s+)?(?:word|docx)\b/,
+        /\bcreate\s+(?:a\s+)?(?:word|docx)\b/,
+        /\bexport\s+(?:to\s+)?(?:word|docx)\b/,
+        /\bdocx\b/,
+        /\bword document\b/,
+    ].some((pattern) => pattern.test(text));
+}
+
+function userExplicitlyDeclinesCanvasDocx(userMessage: string): boolean {
+    const text = userMessage.toLowerCase();
+    return (
+        /\b(no|not|without)\s+(docx|word)\b/.test(text) ||
+        /\b(sans|pas de)\s+(docx|word)\b/.test(text) ||
+        text.includes("ne pas générer de docx") ||
+        text.includes("ne genere pas de docx") ||
+        text.includes("ne génère pas de docx")
+    );
+}
+
 function normalizeEditInput(raw: Record<string, unknown>): EditInput {
     return {
         operation:
@@ -2466,7 +2520,11 @@ export async function runToolCalls(
     docsFound: { filename: string; query: string; total_matches: number }[];
     docsCreated: DocCreatedResult[];
     docsReplicated: DocReplicatedResult[];
-    workflowsApplied: { workflow_id: string; title: string }[];
+    workflowsApplied: {
+        workflow_id: string;
+        title: string;
+        workflow_type?: "assistant" | "flow";
+    }[];
     docsEdited: DocEditedResult[];
 }> {
     const toolResults: unknown[] = [];
@@ -2478,7 +2536,11 @@ export async function runToolCalls(
     }[] = [];
     const docsCreated: DocCreatedResult[] = [];
     const docsReplicated: DocReplicatedResult[] = [];
-    const workflowsApplied: { workflow_id: string; title: string }[] = [];
+    const workflowsApplied: {
+        workflow_id: string;
+        title: string;
+        workflow_type?: "assistant" | "flow";
+    }[] = [];
     const docsEdited: DocEditedResult[] = [];
 
     console.info("[tool-budget] batch_start", {
@@ -2645,9 +2707,13 @@ export async function runToolCalls(
             const wf = workflowStore?.get(wfId);
             if (wf) {
                 write(
-                    `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title })}\n\n`,
+                    `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title, workflow_type: "assistant" })}\n\n`,
                 );
-                workflowsApplied.push({ workflow_id: wfId, title: wf.title });
+                workflowsApplied.push({
+                    workflow_id: wfId,
+                    title: wf.title,
+                    workflow_type: "assistant",
+                });
             }
             toolResults.push({
                 role: "tool",
@@ -2692,6 +2758,7 @@ export async function runToolCalls(
             const selectedDocLabels =
                 rawDocIds.length > 0 ? rawDocIds : Object.keys(docStore);
             const docParts: string[] = [];
+            const workflowRunDocumentIds: string[] = [];
             for (const rawDocId of selectedDocLabels) {
                 const docId =
                     resolveDocLabel(rawDocId, docStore, docIndex) ?? rawDocId;
@@ -2705,6 +2772,10 @@ export async function runToolCalls(
                     { turnReadState },
                 );
                 const filename = docStore.get(docId)?.filename ?? docId;
+                const indexedDocumentId = docIndex?.[docId]?.document_id;
+                if (indexedDocumentId) {
+                    workflowRunDocumentIds.push(indexedDocumentId);
+                }
                 docParts.push(`--- ${filename} ---\n\n${content}`);
                 if (!alreadyRead) {
                     docsRead.push({
@@ -2746,23 +2817,102 @@ export async function runToolCalls(
             const openaiApiKey =
                 apiKeys?.openai?.trim() || process.env.OPENAI_API_KEY?.trim() || "";
             write(
-                `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wf.id, title: wf.title })}\n\n`,
+                `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wf.id, title: wf.title, workflow_type: "flow" })}\n\n`,
             );
-            workflowsApplied.push({ workflow_id: wf.id, title: wf.title });
-            const executed = await executePipelexCanvasWorkflow({
-                db,
-                userId,
-                projectId: projectId ?? null,
-                workflowId: wf.id,
-                workflowTitle: wf.title,
-                flow: wf.flow_config,
-                inputs,
-                openaiApiKey,
-                generateDocx: args.generate_docx === true,
-                onEvent: (event) => {
-                    write(`data: ${JSON.stringify(event)}\n\n`);
-                },
+            workflowsApplied.push({
+                workflow_id: wf.id,
+                title: wf.title,
+                workflow_type: "flow",
             });
+            const shouldGenerateDocx = userExplicitlyDeclinesCanvasDocx(
+                latestUserMessage,
+            )
+                ? false
+                : args.generate_docx === true ||
+                  canvasWorkflowRequestsDocx(
+                      wf.flow_config,
+                      latestUserMessage,
+                  );
+            const workflowRunInputs = {
+                document_ids: Array.from(new Set(workflowRunDocumentIds)),
+                project_id: projectId ?? null,
+                launched_from: "chat",
+                generate_docx: shouldGenerateDocx,
+                variables: inputs,
+            };
+            let workflowRunId: string | null = null;
+            const { data: createdRun, error: createRunError } = await db
+                .from("workflow_runs")
+                .insert({
+                    workflow_id: wf.id,
+                    user_id: userId,
+                    project_id: projectId ?? null,
+                    model: "pipelex:$writing-factual-cheap",
+                    status: "running",
+                    inputs: workflowRunInputs,
+                    outputs: {},
+                })
+                .select("id")
+                .single();
+            if (createRunError || !createdRun?.id) {
+                console.warn("[chat-canvas-run] create_failed", {
+                    workflow_id: wf.id,
+                    user_id: userId,
+                    error: createRunError?.message,
+                });
+            } else {
+                workflowRunId = createdRun.id as string;
+            }
+
+            let executed: Awaited<
+                ReturnType<typeof executePipelexCanvasWorkflow>
+            >;
+            try {
+                executed = await executePipelexCanvasWorkflow({
+                    db,
+                    userId,
+                    projectId: projectId ?? null,
+                    workflowId: wf.id,
+                    workflowTitle: wf.title,
+                    flow: wf.flow_config,
+                    inputs,
+                    openaiApiKey,
+                    generateDocx: shouldGenerateDocx,
+                    runId: workflowRunId ?? undefined,
+                    onEvent: (event) => {
+                        write(`data: ${JSON.stringify(event)}\n\n`);
+                    },
+                });
+            } catch (error) {
+                if (workflowRunId) {
+                    await db
+                        .from("workflow_runs")
+                        .update({
+                            status: "failed",
+                            outputs: {
+                                error:
+                                    error instanceof Error
+                                        ? error.message
+                                        : String(error),
+                            },
+                            updated_at: new Date().toISOString(),
+                        })
+                        .eq("id", workflowRunId)
+                        .eq("user_id", userId);
+                }
+                throw error;
+            }
+            if (workflowRunId) {
+                await db
+                    .from("workflow_runs")
+                    .update({
+                        status: "completed",
+                        outputs: executed.outputs,
+                        updated_at: new Date().toISOString(),
+                    })
+                    .eq("id", workflowRunId)
+                    .eq("user_id", userId);
+            }
             if (executed.docx) {
                 docsCreated.push({
                     filename: executed.docx.filename,
@@ -3643,7 +3793,12 @@ type AssistantEvent =
               version_id: string;
           }[];
       }
-    | { type: "workflow_applied"; workflow_id: string; title: string }
+    | {
+          type: "workflow_applied";
+          workflow_id: string;
+          title: string;
+          workflow_type?: "assistant" | "flow";
+      }
     | {
           type: "doc_edited";
           filename: string;
@@ -4001,6 +4156,7 @@ export async function runLLMStream(params: {
                     type: "workflow_applied",
                     workflow_id: wf.workflow_id,
                     title: wf.title,
+                    workflow_type: wf.workflow_type,
                 });
             }
             for (const e of docsEdited) {

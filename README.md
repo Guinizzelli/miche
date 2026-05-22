@@ -501,6 +501,15 @@ Known V1 limitations:
 - Pipelex run output reading is more robust:
   - Mike now searches Pipelex output files such as `main_stuff.md`, `main_stuff.json`, `live_run.json`, and `working_memory.json`;
   - failed output reads keep produced temp files when possible for debugging instead of deleting the evidence immediately.
+- Canvas workflows can now be launched from the classic assistant chat:
+  - the chat input has a dedicated `Canvas` button next to project documents and assistant workflows;
+  - selecting a Canvas sends a `[Canvas: ...]` marker, so the backend calls `run_canvas_workflow` instead of the legacy `read_workflow`;
+  - Canvas launch events are surfaced as `Launched Canvas` rather than `Applied Workflow`, so assistant workflows and Pipelex Canvas runs are distinguishable in the chat timeline;
+  - chat-launched Canvas runs also create `workflow_runs` rows, so the Canvas UI history shows runs started from chat with their final output and generated DOCX metadata.
+- Chat-launched Canvas DOCX behavior now follows the Canvas/MTHDS instructions:
+  - if the user explicitly asks for no DOCX/Word output, no DOCX is generated;
+  - otherwise Mike generates a DOCX when the stored `.mthds`, Canvas prompts, or user request call for Word/DOCX/export output;
+  - direct `doc_created` events from Canvas execution render as the same downloadable DOCX cards used by classic `generate_docx`.
 - Canvas DOCX export now uses a dedicated plain-note Safe DOCX rendering path:
   - no automatic legal clause numbering for analysis notes;
   - no accidental `1.`, `3.1`, `(a)` list hierarchy on normal paragraphs;
@@ -524,8 +533,10 @@ Known V1 limitations:
   - true/false and switch-case labels;
   - larger map area.
 - Added contextual `...` menus on blocks.
+- Replaced the crowded always-visible add buttons with a compact `Ajouter un bloc` menu.
 - Added direct inline title/subtitle editing on blocks.
 - Added draggable note/arrow annotations for explaining a canvas without affecting runtime.
+- Fixed dark-mode contrast in Canvas/Pipelex modal controls, especially the allowed-tools selector.
 - Improved card accessibility labels:
   - `Question posée`;
   - `Analyse IA`;
