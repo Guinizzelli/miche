@@ -9,6 +9,7 @@ import {
     Library,
     Wand2,
     Bot,
+    FlaskConical,
     User,
     ChevronsUpDown,
     ChevronDown,
@@ -49,6 +50,7 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
         { href: "/workflows", label: t("nav.workflows"), icon: Library },
         { href: "/canvas", label: t("nav.canvas"), icon: Wand2 },
         { href: "/automations", label: t("nav.automations"), icon: Bot },
+        { href: "/atelier", label: t("nav.workshop"), icon: FlaskConical },
     ];
 
     useEffect(() => {

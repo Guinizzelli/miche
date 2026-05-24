@@ -38,6 +38,7 @@ import {
     normalizeCanvasVarName,
     type CanvasFlowConfigV1,
 } from "./canvasWorkflowExecution";
+import { loadDocxAnalysisTemplate } from "./docxAnalysisTemplates";
 
 type DocxEditMode = "standard" | "two_pass";
 type DocxToolMode = "edit_only" | "generate_only" | "both" | "neither";
@@ -2871,6 +2872,7 @@ export async function runToolCalls(
                 executed = await executePipelexCanvasWorkflow({
                     db,
                     userId,
+                    userEmail,
                     projectId: projectId ?? null,
                     workflowId: wf.id,
                     workflowTitle: wf.title,
@@ -2878,6 +2880,11 @@ export async function runToolCalls(
                     inputs,
                     openaiApiKey,
                     generateDocx: shouldGenerateDocx,
+                    docxTemplate: await loadDocxAnalysisTemplate(
+                        db,
+                        userId,
+                        wf.flow_config.docx_template_id,
+                    ),
                     runId: workflowRunId ?? undefined,
                     onEvent: (event) => {
                         write(`data: ${JSON.stringify(event)}\n\n`);
@@ -2933,6 +2940,7 @@ export async function runToolCalls(
                     title: wf.title,
                     final: executed.finalText,
                     docx: executed.docx,
+                    html: executed.html,
                 }),
             });
         } else if (tc.function.name === "read_table_cells" && tabularStore) {

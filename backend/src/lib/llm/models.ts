@@ -9,7 +9,7 @@ export const GEMINI_MAIN_MODELS = [
     "gemini-3.1-pro-preview",
     "gemini-3-flash-preview",
 ] as const;
-export const OPENAI_MAIN_MODELS = ["gpt-5.5", "gpt-5.4-mini"] as const;
+export const OPENAI_MAIN_MODELS = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"] as const;
 export const MINIMAX_MAIN_MODELS = ["MiniMax-M2.7"] as const;
 export const DEEPSEEK_MAIN_MODELS = ["deepseek-v4-flash"] as const;
 

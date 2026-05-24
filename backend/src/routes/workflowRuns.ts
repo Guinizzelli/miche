@@ -21,6 +21,8 @@ import { buildDownloadUrl } from "../lib/downloadTokens";
 import { executePipelexCanvasWorkflow } from "../lib/canvasWorkflowExecution";
 import { generatedDocKey, uploadFile } from "../lib/storage";
 import { getUserApiKeys } from "../lib/userSettings";
+import { loadDocxAnalysisTemplate } from "../lib/docxAnalysisTemplates";
+import { renderHtmlTemplateForProject, resolveHtmlTemplateProjectId, type GeneratedWorkflowHtml } from "../lib/htmlTemplates";
 
 export const workflowRunsRouter = Router();
 
@@ -42,6 +44,10 @@ type FlowConfigV1 = {
   version: 1;
   steps: FlowStepV1[];
   pipelex_mthds?: string;
+  docx_template_id?: string;
+  html_template_document_id?: string;
+  html_template_project_id?: string;
+  html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 };
 
 type FlowStepV1 =
@@ -129,6 +135,17 @@ type GeneratedWorkflowDocx = {
   version_id: string;
   version_number: number;
 };
+
+function parseStrictJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    /* handled below */
+  }
+  throw new Error("Canvas HTML template expected a valid JSON final output, but the workflow returned free text.");
+}
 
 function isFlowConfigV1(value: unknown): value is FlowConfigV1 {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -627,6 +644,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       const executed = await executePipelexCanvasWorkflow({
         db,
         userId,
+        userEmail,
         projectId,
         workflowId: run.workflow_id,
         workflowTitle: typeof wf.title === "string" ? wf.title : "Mike Canvas Pipelex Run",
@@ -635,6 +653,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
         openaiApiKey,
         dryRun: pipelex_dry_run === true,
         generateDocx: generate_docx === true,
+        docxTemplate: await loadDocxAnalysisTemplate(db, userId, flowConfigRaw.docx_template_id),
         runId,
         onEvent: sendEvent,
       });
@@ -937,6 +956,34 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       });
       Object.assign(outputs, { docx });
     }
+    let html: GeneratedWorkflowHtml | null = null;
+    if (flowConfigRaw.html_template_document_id) {
+      if (!projectId) throw new Error("Canvas HTML template rendering requires a project_id.");
+      const templateProjectId = flowConfigRaw.html_template_project_id?.trim()
+        || await resolveHtmlTemplateProjectId({
+          db,
+          userId,
+          userEmail,
+          documentId: flowConfigRaw.html_template_document_id,
+        });
+      if (!templateProjectId) throw new Error("HTML template document not found or not ready.");
+      sendEvent({ type: "tool_call_start", name: "render_html_template", isStreaming: true });
+      html = await renderHtmlTemplateForProject({
+        db,
+        userId,
+        userEmail,
+        projectId: templateProjectId,
+        outputProjectId: projectId,
+        templateDocumentId: flowConfigRaw.html_template_document_id,
+        data: parseStrictJsonObject(finalText),
+        disabledZoneIds: Object.entries(flowConfigRaw.html_template_zone_mapping ?? {})
+          .filter(([, mapping]) => mapping?.disabled === true)
+          .map(([zoneId]) => zoneId),
+        outputTitle: `${typeof wf.title === "string" ? wf.title : "Canvas"} - rendu HTML`,
+        saveToProject: true,
+      });
+      Object.assign(outputs, { html });
+    }
     await db
       .from("workflow_runs")
       .update({ status: "completed", outputs, updated_at: new Date().toISOString() })
@@ -944,6 +991,7 @@ workflowRunsRouter.post("/workflow-runs/:runId/execute", requireAuth, async (req
       .eq("user_id", userId);
 
     if (docx) sendEvent({ type: "doc_created", ...docx });
+    if (html) sendEvent({ type: "html_created", ...html });
     sendEvent({ type: "final_output", text: finalText });
     sendEvent({ type: "workflow_run_completed", run_id: runId });
     write("data: [DONE]\n\n");

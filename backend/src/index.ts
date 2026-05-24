@@ -14,6 +14,8 @@ import { downloadsRouter } from "./routes/downloads";
 import { workflowRunsRouter } from "./routes/workflowRuns";
 import { automationsRouter } from "./routes/automations";
 import { projectNotesRouter } from "./routes/projectNotes";
+import { docxAnalysisTemplatesRouter } from "./routes/docxAnalysisTemplates";
+import { atelierRouter } from "./routes/atelier";
 
 const app = express();
 const PORT = process.env.PORT ?? 3001;
@@ -137,6 +139,8 @@ app.use("/user", userRouter);
 app.use("/users", userRouter);
 app.use("/download", downloadsRouter);
 app.use("/automations", automationsRouter);
+app.use("/docx-analysis-templates", docxAnalysisTemplatesRouter);
+app.use("/atelier", atelierRouter);
 app.use("/", workflowRunsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

@@ -7,6 +7,7 @@ export type I18nKey =
     | "nav.workflows"
     | "nav.canvas"
     | "nav.automations"
+    | "nav.workshop"
     | "sidebar.open"
     | "sidebar.close"
     | "sidebar.history"
@@ -172,6 +173,7 @@ export const DICTS: Record<Locale, Dict> = {
         "nav.workflows": "Workflows",
         "nav.canvas": "Canvas",
         "nav.automations": "Automations",
+        "nav.workshop": "Workshop",
         "sidebar.open": "Open menu",
         "sidebar.close": "Close menu",
         "sidebar.history": "History",
@@ -346,6 +348,7 @@ export const DICTS: Record<Locale, Dict> = {
         "nav.workflows": "Workflows",
         "nav.canvas": "Canvas",
         "nav.automations": "Automatisation",
+        "nav.workshop": "Atelier",
         "sidebar.open": "Ouvrir le menu",
         "sidebar.close": "Fermer le menu",
         "sidebar.history": "Historique",

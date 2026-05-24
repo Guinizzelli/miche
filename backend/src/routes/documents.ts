@@ -23,6 +23,7 @@ import {
 } from "../lib/documentVersions";
 import { ensureDocAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
+import { ensureHtmlCanvasTemplate } from "../lib/htmlTemplates";
 
 export const documentsRouter = Router();
 const ALLOWED_TYPES = new Set(["pdf", "docx", "doc", "typ"]);
@@ -428,18 +429,24 @@ documentsRouter.post(
       versionSlug,
       file.originalname,
     );
+    const versionBuffer =
+      (doc.file_type as string | null) === "html" || suffix === "html"
+        ? Buffer.from(ensureHtmlCanvasTemplate(file.buffer.toString("utf8")), "utf8")
+        : file.buffer;
     const contentType =
       suffix === "pdf"
         ? "application/pdf"
         : suffix === "typ"
           ? "text/plain; charset=utf-8"
+          : suffix === "html"
+            ? "text/html; charset=utf-8"
         : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     try {
       await uploadFile(
         key,
-        file.buffer.buffer.slice(
-          file.buffer.byteOffset,
-          file.buffer.byteOffset + file.buffer.byteLength,
+        versionBuffer.buffer.slice(
+          versionBuffer.byteOffset,
+          versionBuffer.byteOffset + versionBuffer.byteLength,
         ) as ArrayBuffer,
         contentType,
       );
