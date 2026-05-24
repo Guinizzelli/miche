@@ -1,9 +1,20 @@
 import crypto from "crypto";
 import { buildDownloadUrl } from "./downloadTokens";
 import { renderGeneratedDocxWithSafeDocx, type GeneratedSection } from "./docxGeneration";
+import {
+  parseTemplateJsonOutput,
+  renderAnalysisTemplateSections,
+  templateTitle,
+  type DocxAnalysisTemplate,
+} from "./docxAnalysisTemplates";
 import { runFlowWithPipelex } from "./pipelexCanvas";
 import { createServerSupabase } from "./supabase";
 import { generatedDocKey, uploadFile } from "./storage";
+import {
+  renderHtmlTemplateForProject,
+  resolveHtmlTemplateProjectId,
+  type GeneratedWorkflowHtml,
+} from "./htmlTemplates";
 
 type Db = ReturnType<typeof createServerSupabase>;
 
@@ -11,6 +22,10 @@ export type CanvasFlowConfigV1 = {
   version: 1;
   steps: CanvasFlowStepV1[];
   pipelex_mthds?: string;
+  docx_template_id?: string;
+  html_template_document_id?: string;
+  html_template_project_id?: string;
+  html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 };
 
 export type CanvasFlowStepV1 =
@@ -85,6 +100,17 @@ export type GeneratedWorkflowDocx = {
   version_id: string;
   version_number: number;
 };
+
+function parseStrictJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    /* handled below */
+  }
+  throw new Error("Canvas HTML template expected a valid JSON final output, but the workflow returned free text.");
+}
 
 export type CanvasWorkflowEvent = Record<string, unknown>;
 
@@ -190,14 +216,26 @@ function finalTextToDocxSections(text: string): GeneratedSection[] {
 export async function createCanvasWorkflowDocx(params: {
   db: Db;
   userId: string;
+  userEmail?: string | null;
   projectId: string | null;
   workflowTitle: string;
   finalText: string;
+  template?: DocxAnalysisTemplate | null;
 }): Promise<GeneratedWorkflowDocx> {
+  const parsedTemplateData = params.template ? parseTemplateJsonOutput(params.finalText) : null;
+  if (params.template && !parsedTemplateData) {
+    throw new Error(`Canvas DOCX template "${params.template.title}" expected a valid JSON final output, but the workflow returned free text.`);
+  }
+  const title = params.template && parsedTemplateData
+    ? templateTitle(params.template, parsedTemplateData, params.workflowTitle || "Analyse workflow")
+    : params.workflowTitle || "Analyse workflow";
   const filename = safeDocxFilename(`${params.workflowTitle} - analyse`);
+  const sections = params.template && parsedTemplateData
+    ? renderAnalysisTemplateSections(params.template, parsedTemplateData)
+    : finalTextToDocxSections(params.finalText);
   const buffer = await renderGeneratedDocxWithSafeDocx(
-    params.workflowTitle || "Analyse workflow",
-    finalTextToDocxSections(params.finalText),
+    title,
+    sections,
     { numberingStyle: "plain" },
   );
   const documentId = crypto.randomUUID();
@@ -250,6 +288,7 @@ export async function createCanvasWorkflowDocx(params: {
 export async function executePipelexCanvasWorkflow(params: {
   db: Db;
   userId: string;
+  userEmail?: string | null;
   projectId: string | null;
   workflowId: string;
   workflowTitle: string;
@@ -258,12 +297,14 @@ export async function executePipelexCanvasWorkflow(params: {
   openaiApiKey: string;
   dryRun?: boolean;
   generateDocx?: boolean;
+  docxTemplate?: DocxAnalysisTemplate | null;
   runId?: string;
   onEvent?: (event: CanvasWorkflowEvent) => void;
 }) {
   const {
     db,
     userId,
+    userEmail,
     projectId,
     workflowId,
     workflowTitle,
@@ -272,6 +313,7 @@ export async function executePipelexCanvasWorkflow(params: {
     openaiApiKey,
     dryRun = false,
     generateDocx = false,
+    docxTemplate = null,
     runId,
     onEvent,
   } = params;
@@ -337,9 +379,11 @@ export async function executePipelexCanvasWorkflow(params: {
     docx = await createCanvasWorkflowDocx({
       db,
       userId,
+      userEmail,
       projectId,
       workflowTitle: workflowTitle || "Analyse workflow",
       finalText: result.finalText,
+      template: docxTemplate,
     });
     outputs.docx = docx;
     onEvent?.({
@@ -347,6 +391,50 @@ export async function executePipelexCanvasWorkflow(params: {
       phase: "docx",
       status: "done",
       message: "DOCX final genere.",
+    });
+  }
+
+  let html: (GeneratedWorkflowHtml & { variables?: unknown }) | null = null;
+  if (flow.html_template_document_id) {
+    if (!projectId) throw new Error("Canvas HTML template rendering requires a project_id.");
+    const templateProjectId = flow.html_template_project_id?.trim()
+      || await resolveHtmlTemplateProjectId({
+        db,
+        userId,
+        userEmail,
+        documentId: flow.html_template_document_id,
+      });
+    if (!templateProjectId) throw new Error("HTML template document not found or not ready.");
+    onEvent?.({
+      type: "pipelex_status",
+      phase: "html",
+      status: "start",
+      message: "Rendu du template HTML final...",
+    });
+    html = await renderHtmlTemplateForProject({
+      db,
+      userId,
+      userEmail,
+      projectId: templateProjectId,
+      outputProjectId: projectId,
+      templateDocumentId: flow.html_template_document_id,
+      data: parseStrictJsonObject(result.finalText),
+      disabledZoneIds: Object.entries(flow.html_template_zone_mapping ?? {})
+        .filter(([, mapping]) => mapping?.disabled === true)
+        .map(([zoneId]) => zoneId),
+      outputTitle: `${workflowTitle || "Canvas"} - rendu HTML`,
+      saveToProject: true,
+    });
+    outputs.html = html;
+    onEvent?.({
+      type: "html_created",
+      ...html,
+    });
+    onEvent?.({
+      type: "pipelex_status",
+      phase: "html",
+      status: "done",
+      message: "HTML final genere.",
     });
   }
 
@@ -362,6 +450,7 @@ export async function executePipelexCanvasWorkflow(params: {
     finalText: result.finalText,
     outputs,
     docx,
+    html,
     pipelex: {
       outputDir: result.outputDir,
       methodPath: result.methodPath,

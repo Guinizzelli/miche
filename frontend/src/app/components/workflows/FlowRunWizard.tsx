@@ -2,15 +2,18 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import type { FlowConfig, FlowStep, MikeProject } from "@/app/components/shared/types";
+import type { FlowConfig, FlowStep, HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 import { FileDirectory } from "@/app/components/shared/FileDirectory";
 import { useDirectoryData } from "@/app/components/shared/useDirectoryData";
 import { useI18n } from "@/app/i18n/I18nProvider";
 import { useUserProfile } from "@/contexts/UserProfileContext";
 import { getModelProvider, isModelAvailable, providerLabel } from "@/app/lib/modelAvailability";
 import {
+    convertWorkflowHtmlToPdf,
     createWorkflowRun,
     downloadGeneratedFile,
+    listProjectHtmlTemplates,
+    uploadProjectDocument,
     updateWorkflowRunInputs,
     streamWorkflowRunExecute,
     updateWorkflow,
@@ -165,6 +168,44 @@ interface Props {
     onRunSaved?: () => void;
 }
 
+function downloadTextFile(filename: string, content: string, type = "text/plain;charset=utf-8") {
+    const blob = new Blob([content], { type });
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = blobUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+function downloadBase64File(filename: string, base64: string, type: string) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    const blob = new Blob([bytes], { type });
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = blobUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+function safeDownloadName(value: string, fallback: string) {
+    const cleaned = value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[\\/:*?"<>|]+/g, " ")
+        .replace(/\s+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .toLowerCase();
+    return cleaned || fallback;
+}
+
 export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: Props) {
     const { t } = useI18n();
     const { profile } = useUserProfile();
@@ -184,10 +225,21 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const [output, setOutput] = useState("");
     const [generateDocx, setGenerateDocx] = useState(false);
     const [docxDownload, setDocxDownload] = useState<{ filename: string; download_url: string } | null>(null);
+    const [htmlGenerated, setHtmlGenerated] = useState<{ filename: string; html: string; document_id?: string } | null>(null);
+    const [showHtmlPreview, setShowHtmlPreview] = useState(false);
     const [docxDownloadError, setDocxDownloadError] = useState("");
+    const [pdfConverting, setPdfConverting] = useState(false);
     const [showFullResult, setShowFullResult] = useState(false);
     const [fullResultSnapshot, setFullResultSnapshot] = useState("");
     const [pipelexStatuses, setPipelexStatuses] = useState<PipelexStatusEvent[]>([]);
+    const [currentRunId, setCurrentRunId] = useState("");
+    const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+    const [templateProjectId, setTemplateProjectId] = useState("");
+    const [htmlTemplates, setHtmlTemplates] = useState<HtmlTemplateDocument[]>([]);
+    const [htmlTemplatesLoading, setHtmlTemplatesLoading] = useState(false);
+    const [htmlTemplateError, setHtmlTemplateError] = useState("");
+    const [selectedHtmlTemplateId, setSelectedHtmlTemplateId] = useState("");
+    const [templateSaving, setTemplateSaving] = useState(false);
 
     const abortRef = useRef<AbortController | null>(null);
 
@@ -203,13 +255,69 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setOutput("");
         setGenerateDocx(false);
         setDocxDownload(null);
+        setHtmlGenerated(null);
+        setShowHtmlPreview(false);
         setDocxDownloadError("");
+        setPdfConverting(false);
         setShowFullResult(false);
         setFullResultSnapshot("");
         setPipelexStatuses([]);
+        setCurrentRunId("");
+        setTemplatePickerOpen(false);
+        setTemplateProjectId(flow.html_template_project_id ?? "");
+        setSelectedHtmlTemplateId(flow.html_template_document_id ?? "");
+        setHtmlTemplates([]);
+        setHtmlTemplateError("");
+        setTemplateSaving(false);
         abortRef.current?.abort();
         abortRef.current = null;
-    }, [open]);
+    }, [flow.html_template_document_id, flow.html_template_project_id, open]);
+
+    useEffect(() => {
+        if (selectedHtmlTemplateId.trim()) {
+            setGenerateDocx(false);
+        }
+    }, [selectedHtmlTemplateId]);
+
+    useEffect(() => {
+        if (!open || loading) return;
+        if (!templateProjectId && projects.length > 0) {
+            setTemplateProjectId(flow.html_template_project_id || selectedProjectId || projects[0].id);
+        }
+    }, [flow.html_template_project_id, loading, open, projects, selectedProjectId, templateProjectId]);
+
+    useEffect(() => {
+        if (!open || !templateProjectId) {
+            setHtmlTemplates([]);
+            return;
+        }
+        let cancelled = false;
+        setHtmlTemplatesLoading(true);
+        setHtmlTemplateError("");
+        listProjectHtmlTemplates(templateProjectId)
+            .then((templates) => {
+                if (cancelled) return;
+                setHtmlTemplates(templates);
+                setSelectedHtmlTemplateId((current) => {
+                    if (current && templates.some((template) => template.id === current)) return current;
+                    if (flow.html_template_document_id && templates.some((template) => template.id === flow.html_template_document_id)) {
+                        return flow.html_template_document_id;
+                    }
+                    return "";
+                });
+            })
+            .catch((err) => {
+                if (cancelled) return;
+                setHtmlTemplates([]);
+                setHtmlTemplateError(err instanceof Error ? err.message : String(err));
+            })
+            .finally(() => {
+                if (!cancelled) setHtmlTemplatesLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [flow.html_template_document_id, open, templateProjectId]);
 
     if (!open) return null;
 
@@ -221,6 +329,13 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const selectionVar = (selection?.config?.var ?? "").trim();
     const responseVar = (responseStep?.config?.source_var ?? "final").trim() || "final";
     const requiresDocuments = flow.steps.some((s) => s.type === "documents");
+    const hasHtmlTemplate = selectedHtmlTemplateId.trim().length > 0;
+    const selectedHtmlTemplate = htmlTemplates.find((template) => template.id === selectedHtmlTemplateId) ?? null;
+    const effectiveFlow: FlowConfig = {
+        ...flow,
+        html_template_document_id: selectedHtmlTemplateId.trim() || undefined,
+        html_template_project_id: selectedHtmlTemplateId.trim() ? (templateProjectId || undefined) : undefined,
+    };
 
     const canNext1 = !requiresDocuments || noDocMode || (!!selectedProjectId && selectedDocIds.size > 0);
     const canNext2 = !selectionVar || !!choice;
@@ -230,6 +345,60 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         abortRef.current?.abort();
         abortRef.current = null;
         onClose();
+    }
+
+    async function saveTemplateChoice() {
+        setHtmlTemplateError("");
+        setTemplateSaving(true);
+        try {
+            await updateWorkflow(workflowId, { flow_config: effectiveFlow });
+        } catch (err) {
+            setHtmlTemplateError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setTemplateSaving(false);
+        }
+    }
+
+    async function loadHtmlTemplateFile(file: File | null) {
+        if (!file) return;
+        setHtmlTemplateError("");
+        if (!file.name.toLowerCase().endsWith(".html")) {
+            setHtmlTemplateError("Choisis un fichier .html.");
+            return;
+        }
+        const projectId = templateProjectId || selectedProjectId || projects[0]?.id || "";
+        if (!projectId) {
+            setHtmlTemplateError("Selectionne d'abord un projet pour stocker le template HTML.");
+            return;
+        }
+        setTemplateSaving(true);
+        try {
+            const uploaded = await uploadProjectDocument(projectId, file);
+            const templates = await listProjectHtmlTemplates(projectId);
+            setTemplateProjectId(projectId);
+            setHtmlTemplates(templates);
+            const nextTemplate = templates.find((template) => template.id === uploaded.id)
+                ?? templates.find((template) => template.filename === uploaded.filename)
+                ?? templates[0]
+                ?? null;
+            if (!nextTemplate) {
+                setHtmlTemplateError("Template importe, mais pas encore disponible comme template HTML. Verifie qu'il contient des zones/variables Mike.");
+                return;
+            }
+            setSelectedHtmlTemplateId(nextTemplate.id);
+            await updateWorkflow(workflowId, {
+                flow_config: {
+                    ...flow,
+                    html_template_document_id: nextTemplate.id,
+                    html_template_project_id: projectId,
+                },
+            });
+            setTemplatePickerOpen(true);
+        } catch (err) {
+            setHtmlTemplateError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setTemplateSaving(false);
+        }
     }
 
     async function run() {
@@ -253,7 +422,10 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setRunning(true);
         setOutput("");
         setDocxDownload(null);
+        setHtmlGenerated(null);
+        setShowHtmlPreview(false);
         setDocxDownloadError("");
+        setPdfConverting(false);
         setFullResultSnapshot("");
         setPipelexStatuses([]);
         const controller = new AbortController();
@@ -261,7 +433,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
         try {
             // 0) Persist latest flow config so execution uses current canvas state.
-            await updateWorkflow(workflowId, { flow_config: flow });
+            await updateWorkflow(workflowId, { flow_config: effectiveFlow });
 
             // 1) Create run
             const runRow = await createWorkflowRun({
@@ -269,6 +441,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                 project_id: project?.id ?? null,
                 document_ids: Array.from(selectedDocIds),
             });
+            setCurrentRunId(runRow.id);
 
             // 2) Store selection answer (inputs)
             if (selectionVar) {
@@ -281,7 +454,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
             const resp = await streamWorkflowRunExecute({
                 runId: runRow.id,
                 engine: "pipelex",
-                generate_docx: generateDocx,
+                generate_docx: hasHtmlTemplate ? false : generateDocx,
                 signal: controller.signal,
             });
             if (!resp.ok) {
@@ -328,6 +501,19 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                             download_url: (obj as { download_url: string }).download_url,
                         });
                     }
+                    if (obj.type === "html_created" && typeof (obj as { html?: unknown }).html === "string") {
+                        setHtmlGenerated({
+                            filename:
+                                typeof (obj as { filename?: unknown }).filename === "string"
+                                    ? (obj as { filename: string }).filename
+                                    : "workflow-result.html",
+                            html: (obj as { html: string }).html,
+                            document_id:
+                                typeof (obj as { document_id?: unknown }).document_id === "string"
+                                    ? (obj as { document_id: string }).document_id
+                                    : undefined,
+                        });
+                    }
                     if (obj.type === "error" && typeof obj.message === "string") {
                         setError(obj.message);
                     }
@@ -361,6 +547,53 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         }
     }
 
+    function downloadHtml() {
+        if (!htmlGenerated) return;
+        downloadTextFile(htmlGenerated.filename || "workflow-result.html", htmlGenerated.html, "text/html;charset=utf-8");
+    }
+
+    async function convertHtmlToPdf() {
+        if (!htmlGenerated || pdfConverting) return;
+        setDocxDownloadError("");
+        setPdfConverting(true);
+        try {
+            const result = await convertWorkflowHtmlToPdf({
+                html: htmlGenerated.html,
+                filename: htmlGenerated.filename || "workflow-result.html",
+            });
+            downloadBase64File(result.filename, result.base64, result.mime_type || "application/pdf");
+        } catch (error) {
+            setDocxDownloadError(error instanceof Error ? error.message : "Conversion PDF impossible.");
+        } finally {
+            setPdfConverting(false);
+        }
+    }
+
+    function downloadRunLogs() {
+        const payload = {
+            run_id: currentRunId || null,
+            workflow_id: workflowId,
+            project_id: selectedProjectId,
+            document_ids: Array.from(selectedDocIds),
+            selected_choice: choice || null,
+            status: running ? "running" : error ? "error" : output ? "completed" : "idle",
+            error: error || null,
+            pipelex_statuses: pipelexStatuses,
+            output,
+            html: htmlGenerated
+                ? {
+                    filename: htmlGenerated.filename,
+                    document_id: htmlGenerated.document_id ?? null,
+                    bytes: htmlGenerated.html.length,
+                }
+                : null,
+            docx: docxDownload,
+            downloaded_at: new Date().toISOString(),
+        };
+        const filename = `canvas-run-${safeDownloadName(currentRunId || workflowId, "run")}-logs.json`;
+        downloadTextFile(filename, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
+    }
+
     function formatElapsed(ms?: number) {
         if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
         const seconds = Math.max(0, Math.round(ms / 1000));
@@ -374,32 +607,32 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
     return (
         <div className="fixed inset-0 z-101 flex items-center justify-center bg-black/20 backdrop-blur-xs">
-            <div className="w-full max-w-5xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col" style={{ height: 680 }}>
-                <div className="flex items-center justify-between px-6 pt-5 pb-3 shrink-0 border-b border-gray-100">
+            <div className="flex w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]" style={{ height: 680 }}>
+                <div className="flex shrink-0 items-center justify-between border-b border-gray-100 px-6 pb-3 pt-5 dark:border-white/10">
                     <div>
-                        <p className="text-xs text-gray-400">Flow run</p>
-                        <p className="text-lg font-medium text-gray-800">
+                        <p className="text-xs text-gray-400 dark:text-neutral-500">Flow run</p>
+                        <p className="text-lg font-medium text-gray-800 dark:text-neutral-100">
                             Exécuter le workflow
                         </p>
                     </div>
                     <button
                         onClick={close}
-                        className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors"
+                        className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:text-neutral-500 dark:hover:bg-white/10 dark:hover:text-neutral-200"
                     >
                         <X className="h-4 w-4" />
                     </button>
                 </div>
 
                 <div className="flex-1 min-h-0 grid grid-cols-12 gap-0">
-                    <div className="col-span-5 border-r border-gray-100 p-5 overflow-y-auto">
+                    <div className="col-span-5 overflow-y-auto border-r border-gray-100 p-5 dark:border-white/10">
                         <div className="flex items-center justify-between">
-                            <p className="text-sm font-medium text-gray-700">Step {step} of 3</p>
+                            <p className="text-sm font-medium text-gray-700 dark:text-neutral-200">Step {step} of 3</p>
                             <div className="flex gap-2">
                                 {step > 1 && (
                                     <button
                                         type="button"
                                         onClick={() => setStep((s) => (s - 1) as StepId)}
-                                        className="rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50"
+                                        className="rounded-md border border-gray-200 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                                     >
                                         Retour
                                     </button>
@@ -409,7 +642,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                         type="button"
                                         disabled={(step === 1 && !canNext1) || (step === 2 && !canNext2)}
                                         onClick={() => setStep((s) => (s + 1) as StepId)}
-                                        className="rounded-md bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+                                        className="rounded-md bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                     >
                                         Suivant
                                     </button>
@@ -419,7 +652,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
                         {step === 1 && (
                             <div className="mt-4 space-y-3">
-                                <p className="text-xs text-gray-500">
+                                <p className="text-xs text-gray-500 dark:text-neutral-400">
                                     Choose a project and select document(s) from it.
                                 </p>
                                 {!requiresDocuments && (
@@ -515,33 +748,130 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 <p className="text-xs text-gray-500">
                                     Lance l'analyse avec les modèles configurés dans les blocs prompt.
                                 </p>
-                                <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-500">
+                                <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-400">
                                     Les prompts sans modèle dédié utilisent GPT-5.5 par défaut.
                                 </div>
-                                <label className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700">
-                                    <input
-                                        type="checkbox"
-                                        checked={generateDocx}
-                                        onChange={(event) => setGenerateDocx(event.target.checked)}
-                                    />
-                                    Generer un DOCX final
-                                </label>
+                                {hasHtmlTemplate && (
+                                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-100">
+                                        Template HTML actif : {selectedHtmlTemplate?.filename ?? "template selectionne"}. Le run demandera un JSON final a Pipelex puis Mike rendra le HTML automatiquement.
+                                    </div>
+                                )}
+                                {!hasHtmlTemplate && (
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                        Aucun template HTML n'est attache a ce Canvas. Le .mthds peut parler de DOCX/HTML, mais Mike ne fera le rendu HTML automatique que si un template HTML est selectionne dans la configuration Canvas.
+                                    </div>
+                                )}
+                                {!hasHtmlTemplate && (
+                                    <label className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200">
+                                        <input
+                                            type="checkbox"
+                                            checked={generateDocx}
+                                            onChange={(event) => setGenerateDocx(event.target.checked)}
+                                        />
+                                        Generer un DOCX final
+                                    </label>
+                                )}
+                                <div className="rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div>
+                                            <p className="text-xs font-medium text-gray-700 dark:text-neutral-200">Template HTML du Canvas</p>
+                                            <p className="mt-0.5 text-[11px] text-gray-400 dark:text-neutral-500">
+                                                {selectedHtmlTemplate?.filename ?? "Aucun template HTML selectionne"}
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setTemplatePickerOpen((current) => !current)}
+                                            className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                        >
+                                            Changer template
+                                        </button>
+                                    </div>
+                                    {templatePickerOpen && (
+                                        <div className="mt-3 space-y-2">
+                                            <div className="grid gap-2 sm:grid-cols-2">
+                                                <select
+                                                    value={templateProjectId}
+                                                    disabled={htmlTemplatesLoading || templateSaving}
+                                                    onChange={(event) => {
+                                                        setTemplateProjectId(event.target.value);
+                                                        setSelectedHtmlTemplateId("");
+                                                    }}
+                                                    className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#111110] dark:text-neutral-100 dark:focus:border-white/25"
+                                                >
+                                                    {projects.map((project) => (
+                                                        <option key={project.id} value={project.id}>
+                                                            {project.name}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <select
+                                                    value={selectedHtmlTemplateId}
+                                                    disabled={htmlTemplatesLoading || templateSaving || htmlTemplates.length === 0}
+                                                    onChange={(event) => setSelectedHtmlTemplateId(event.target.value)}
+                                                    className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#111110] dark:text-neutral-100 dark:focus:border-white/25"
+                                                >
+                                                    <option value="">Aucun template HTML</option>
+                                                    {htmlTemplates.map((template) => (
+                                                        <option key={template.id} value={template.id}>
+                                                            {template.filename}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            {selectedHtmlTemplate && (
+                                                <p className="text-[11px] text-gray-500 dark:text-neutral-500">
+                                                    Variables: {[...selectedHtmlTemplate.variables.escaped, ...selectedHtmlTemplate.variables.raw.map((item) => `${item} (HTML)`)].join(", ") || "aucune"}
+                                                </p>
+                                            )}
+                                            <label className="block rounded-md border border-dashed border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600 hover:bg-gray-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-300 dark:hover:bg-white/[0.07]">
+                                                <span className="font-medium">Charger un autre template HTML</span>
+                                                <span className="mt-0.5 block text-[11px] text-gray-400 dark:text-neutral-500">
+                                                    Le fichier sera ajoute au projet selectionne puis choisi pour ce Canvas.
+                                                </span>
+                                                <input
+                                                    type="file"
+                                                    accept=".html,text/html"
+                                                    disabled={htmlTemplatesLoading || templateSaving}
+                                                    onChange={(event) => {
+                                                        void loadHtmlTemplateFile(event.target.files?.[0] ?? null);
+                                                        event.currentTarget.value = "";
+                                                    }}
+                                                    className="sr-only"
+                                                />
+                                            </label>
+                                            {htmlTemplateError && (
+                                                <pre className="whitespace-pre-wrap rounded-md border border-red-100 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
+                                                    {htmlTemplateError}
+                                                </pre>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => void saveTemplateChoice()}
+                                                disabled={templateSaving || htmlTemplatesLoading}
+                                                className="rounded-md bg-gray-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                            >
+                                                {templateSaving ? "Enregistrement..." : "Enregistrer sur ce Canvas"}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                                 <button
                                     type="button"
                                     onClick={() => void run()}
                                     disabled={!canRun}
-                                    className="w-full rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+                                    className="w-full rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                 >
                                     {running ? "Running…" : "Run"}
                                 </button>
                                 {error && <p className="text-sm text-red-600">{error}</p>}
                                 {!error && running && latestPipelexStatus && (
-                                    <div className="rounded-lg border border-gray-200 bg-white px-3 py-2">
-                                        <p className="text-xs font-medium text-gray-700">
+                                    <div className="rounded-lg border border-gray-200 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#181817]">
+                                        <p className="text-xs font-medium text-gray-700 dark:text-neutral-200">
                                             {latestPipelexStatus.message || "Execution Pipelex en cours..."}
                                         </p>
                                         {latestPipelexStatus.elapsedMs != null && (
-                                            <p className="mt-1 text-[11px] text-gray-400">
+                                            <p className="mt-1 text-[11px] text-gray-400 dark:text-neutral-500">
                                                 Temps ecoule: {formatElapsed(latestPipelexStatus.elapsedMs)}
                                                 {latestPipelexStatus.outputFileCount != null
                                                     ? ` · fichiers Pipelex: ${latestPipelexStatus.outputFileCount}`
@@ -551,7 +881,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                     </div>
                                 )}
                                 {!error && running && !latestPipelexStatus && (
-                                    <p className="text-xs text-gray-400">
+                                    <p className="text-xs text-gray-400 dark:text-neutral-500">
                                         The workflow is reading your documents and generating the result…
                                     </p>
                                 )}
@@ -559,7 +889,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         )}
                     </div>
 
-                    <div className="col-span-7 p-5 overflow-y-auto">
+                    <div className="col-span-7 overflow-y-auto p-5">
                         <div className="flex items-center justify-between">
                             <p className="text-sm font-medium text-gray-700">Résultat</p>
                             <button
@@ -569,14 +899,22 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                     setShowFullResult(true);
                                 }}
                                 disabled={!output || running}
-                                className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                                className="rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                             >
                                 Result complet
                             </button>
+                            <button
+                                type="button"
+                                onClick={downloadRunLogs}
+                                disabled={!currentRunId && pipelexStatuses.length === 0 && !output && !error}
+                                className="ml-2 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                            >
+                                Telecharger logs
+                            </button>
                         </div>
-                        <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                        <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-white/10 dark:bg-white/[0.04]">
                             {pipelexStatuses.length > 0 && (
-                                <div className="mb-3 rounded-lg border border-gray-200 bg-white p-3">
+                                <div className="mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
                                     <div className="flex items-center justify-between gap-3">
                                         <p className="text-xs font-semibold text-gray-700">Etat Pipelex</p>
                                         {latestPipelexStatus?.elapsedMs != null && (
@@ -588,7 +926,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                             {pipelexPlan.map((item) => (
                                                 <span
                                                     key={item.id}
-                                                    className="rounded-md border border-gray-100 bg-gray-50 px-2 py-1 text-[11px] text-gray-600"
+                                                    className="rounded-md border border-gray-100 bg-gray-50 px-2 py-1 text-[11px] text-gray-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-300"
                                                     title={item.output_var ? `Sortie: ${item.output_var}` : undefined}
                                                 >
                                                     {item.index}. {item.title}
@@ -608,7 +946,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                                               : "bg-gray-400"
                                                     }`}
                                                 />
-                                                <span className="min-w-0 flex-1 text-gray-500">
+                                                <span className="min-w-0 flex-1 text-gray-500 dark:text-neutral-400">
                                                     {event.message || event.phase}
                                                     {event.outputFileCount != null ? ` · ${event.outputFileCount} fichier(s)` : ""}
                                                 </span>
@@ -621,16 +959,42 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 <button
                                     type="button"
                                     onClick={() => void downloadDocx()}
-                                    className="mb-3 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                    className="mb-3 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200 dark:hover:bg-white/[0.06]"
                                 >
                                     Telecharger {docxDownload.filename}
                                 </button>
+                            )}
+                            {htmlGenerated && (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowHtmlPreview(true)}
+                                        className="mb-3 ml-2 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                    >
+                                        Ouvrir HTML {htmlGenerated.filename}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={downloadHtml}
+                                        className="mb-3 ml-2 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                    >
+                                        Telecharger HTML
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => void convertHtmlToPdf()}
+                                        disabled={pdfConverting}
+                                        className="mb-3 ml-2 inline-flex rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                    >
+                                        {pdfConverting ? "Conversion..." : "Convertir PDF"}
+                                    </button>
+                                </>
                             )}
                             {docxDownloadError && (
                                 <p className="mb-3 text-xs text-red-600">{docxDownloadError}</p>
                             )}
                             {output ? (
-                                <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap text-sm text-gray-800 font-sans">
+                                <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap font-sans text-sm text-gray-800 dark:text-neutral-200">
                                     {output}
                                 </pre>
                             ) : running ? (
@@ -648,13 +1012,13 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 <p className="text-xs font-medium text-gray-500 mb-1">
                                     {t("flow.run.prompt_from_workflow")}
                                 </p>
-                                <pre className="whitespace-pre-wrap text-xs text-gray-600 font-mono border border-gray-200 rounded-md p-3 bg-white">
+                                <pre className="whitespace-pre-wrap rounded-md border border-gray-200 bg-white p-3 font-mono text-xs text-gray-600 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300">
                                     {previewPromptFromFlow(flow, choice || "") || promptStep?.config?.prompt_md}
                                 </pre>
                             </div>
                         )}
                         {responseVar && (
-                            <p className="mt-2 text-xs text-gray-400">
+                            <p className="mt-2 text-xs text-gray-400 dark:text-neutral-500">
                                 {t("flow.run.response_shows_variable")}{" "}
                                 <code>{responseVar}</code>.
                             </p>
@@ -665,22 +1029,64 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
             {showFullResult && (
                 <div className="fixed inset-0 z-110 flex items-center justify-center bg-black/35 p-4">
-                    <div className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl overflow-hidden">
-                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
-                            <p className="text-sm font-medium text-gray-800">Result complet</p>
+                    <div className="w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                            <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Result complet</p>
                             <button
                                 type="button"
                                 onClick={() => setShowFullResult(false)}
-                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                             >
                                 Fermer
                             </button>
                         </div>
                         <div className="max-h-[72vh] overflow-auto p-5">
-                            <pre className="whitespace-pre-wrap text-sm text-gray-800 font-sans">
+                            <pre className="whitespace-pre-wrap font-sans text-sm text-gray-800 dark:text-neutral-200">
                                 {fullResultSnapshot || "No output."}
                             </pre>
                         </div>
+                    </div>
+                </div>
+            )}
+            {showHtmlPreview && htmlGenerated && (
+                <div className="fixed inset-0 z-110 flex items-center justify-center bg-black/35 p-4">
+                    <div className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                            <div>
+                                <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Preview HTML</p>
+                                <p className="text-xs text-gray-400 dark:text-neutral-500">{htmlGenerated.filename}</p>
+                            </div>
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={downloadHtml}
+                                    className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                >
+                                    Telecharger HTML
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => void convertHtmlToPdf()}
+                                    disabled={pdfConverting}
+                                    className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                >
+                                    {pdfConverting ? "Conversion..." : "Convertir PDF"}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowHtmlPreview(false)}
+                                    className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                >
+                                    Fermer
+                                </button>
+                            </div>
+                        </div>
+                        <iframe
+                            title="Preview HTML workflow"
+                            sandbox=""
+                            srcDoc={htmlGenerated.html}
+                            className="min-h-0 flex-1 bg-white"
+                        />
                     </div>
                 </div>
             )}

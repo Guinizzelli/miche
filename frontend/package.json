@@ -15,6 +15,9 @@
     "dependencies": {
         "@aws-sdk/client-s3": "^3.1025.0",
         "@aws-sdk/s3-request-presigner": "^3.1025.0",
+        "@fontsource/cormorant-garamond": "^5.2.11",
+        "@fontsource/source-serif-4": "^5.2.9",
+        "@fontsource/stix-two-text": "^5.2.8",
         "@opennextjs/cloudflare": "^1.13.1",
         "@openrouter/sdk": "^0.3.11",
         "@radix-ui/react-dropdown-menu": "^2.1.16",

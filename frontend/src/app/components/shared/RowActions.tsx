@@ -24,6 +24,7 @@ interface Props {
     onDelete?: () => void;
     onHide?: () => void;
     onUnhide?: () => void;
+    onPreview?: () => void;
     onDownload?: () => void;
     onRemoveFromFolder?: () => void;
     onShowAllVersions?: () => void;
@@ -41,6 +42,7 @@ export function RowActionMenuItems({
     onDelete,
     onHide,
     onUnhide,
+    onPreview,
     onDownload,
     onRemoveFromFolder,
     onShowAllVersions,
@@ -90,6 +92,15 @@ export function RowActionMenuItems({
                 >
                     <Download className="h-3.5 w-3.5" />
                     Télécharger
+                </button>
+            )}
+            {onPreview && (
+                <button
+                    onClick={() => { onClose(); onPreview(); }}
+                    className="flex items-center gap-2 w-full px-3 py-2 text-xs text-left text-gray-600 hover:bg-gray-50 transition-colors"
+                >
+                    <Eye className="h-3.5 w-3.5 shrink-0" />
+                    PrÃ©visualiser HTML
                 </button>
             )}
             {onShowAllVersions && (

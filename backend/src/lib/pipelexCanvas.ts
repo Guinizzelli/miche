@@ -9,6 +9,10 @@ type PipelexFlowConfig = {
   version: 1;
   steps: PipelexFlowStep[];
   pipelex_mthds?: string;
+  docx_template_id?: string;
+  html_template_document_id?: string;
+  html_template_project_id?: string;
+  html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 };
 
 type PipelexFlowStep =
@@ -17,7 +21,7 @@ type PipelexFlowStep =
   | { id: string; type: "selection"; title?: string; next_step_id?: string; config?: { prompt?: string; choices?: string[]; var?: string } & Record<string, unknown> }
   | { id: string; type: "condition"; title?: string; config?: { var?: string; equals?: string; if_true_step_id?: string; if_false_step_id?: string } & Record<string, unknown> }
   | { id: string; type: "switch"; title?: string; config?: { var?: string; cases?: { value?: string; step_id?: string }[]; default_step_id?: string } & Record<string, unknown> }
-  | { id: string; type: "parallel"; title?: string; next_step_id?: string; config?: { branch_step_ids?: string[] } & Record<string, unknown> }
+  | { id: string; type: "parallel"; title?: string; next_step_id?: string; config?: { branch_step_ids?: string[]; output_var?: string } & Record<string, unknown> }
   | { id: string; type: "prompt"; title?: string; next_step_id?: string; config?: { prompt_md?: string; output_var?: string; model?: string } & Record<string, unknown> }
   | { id: string; type: "response"; title?: string; next_step_id?: string; config?: { source_var?: string } & Record<string, unknown> };
 
@@ -294,7 +298,10 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
         id: pipe.id,
         type: "parallel",
         title: pipe.description ?? pipe.id,
-        config: { branch_step_ids: branchIds },
+        config: {
+          branch_step_ids: branchIds,
+          output_var: promptOutputVars.get(pipe.id) ?? sanitizeIdentifier(`${pipe.id}_result`, "result"),
+        },
       });
       return [pipe.id];
     }
@@ -308,7 +315,7 @@ export function parseMthdsToFlowConfig(method: string): PipelexFlowConfig {
       config: {
         prompt_md: pipelexPromptToMike(pipe.prompt ?? ""),
         output_var: outputVar,
-        model: DEFAULT_PROMPT_MODEL_ID,
+        model: pipe.model?.trim() || DEFAULT_PROMPT_MODEL_ID,
       },
     });
     return [pipe.id];
@@ -467,6 +474,63 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
   const useMainSequence = switchSteps.length === 0 && sequenceSteps.length > 1;
   const mainStep = switchSteps[0] ?? sequenceSteps[0] ?? promptSteps[0];
   const mainPipe = useMainSequence ? sequencePipeId : sanitizeIdentifier(mainStep.id, "main");
+  const knownInputVars = new Set<string>([
+    "documents",
+    ...Array.from(selectionVars.keys()),
+  ]);
+  const knownOutputVarsBefore = (targetStepId: string): Set<string> => {
+    const result = new Set<string>(knownInputVars);
+    for (const step of steps) {
+      if (step.id === targetStepId) break;
+      if (step.type !== "prompt" && step.type !== "parallel") continue;
+      const outputVar = asString(step.config?.output_var);
+      if (outputVar) result.add(outputVar);
+    }
+    return result;
+  };
+  const inferParallelOutputVar = (parallelStep: Extract<PipelexFlowStep, { type: "parallel" }>): string | null => {
+    const explicit = asString(parallelStep.config?.output_var);
+    if (explicit) return explicit;
+    const parallelIndex = steps.findIndex((step) => step.id === parallelStep.id);
+    if (parallelIndex < 0) return null;
+    const branchOutputs = new Set<string>();
+    for (const branchId of parallelStep.config?.branch_step_ids ?? []) {
+      const branch = byId.get(branchId.trim());
+      if (branch?.type === "prompt") {
+        const outputVar = asString(branch.config?.output_var);
+        if (outputVar) branchOutputs.add(outputVar);
+      }
+    }
+    for (const laterStep of steps.slice(parallelIndex + 1)) {
+      if (laterStep.type !== "prompt") continue;
+      const refs = referencedTemplateVars(asString(laterStep.config?.prompt_md) ?? "");
+      const known = knownOutputVarsBefore(laterStep.id);
+      for (const ref of refs) {
+        if (known.has(ref) || branchOutputs.has(ref)) continue;
+        return ref;
+      }
+    }
+    return null;
+  };
+  const parallelBranchOutputVars = (parallelStep: Extract<PipelexFlowStep, { type: "parallel" }>): string[] => {
+    const branchOutputs: string[] = [];
+    for (const branchId of parallelStep.config?.branch_step_ids ?? []) {
+      const branch = byId.get(branchId.trim());
+      if (branch?.type !== "prompt") continue;
+      const outputVar = asString(branch.config?.output_var);
+      if (outputVar) branchOutputs.push(outputVar);
+    }
+    return branchOutputs;
+  };
+  const parallelAggregateAliases = new Map<string, string[]>();
+  const expandParallelAggregateRefs = (template: string): string =>
+    template.replace(/{{\s*([A-Za-z0-9_-]{1,64})\s*}}/g, (match, name: string) => {
+      const branchOutputs = parallelAggregateAliases.get(name);
+      if (!branchOutputs?.length) return match;
+      return branchOutputs
+        .map((outputVar) => `${outputVar}:\n{{${outputVar}}}`)
+        .join("\n\n");
+    });
   const lines: string[] = [
     'domain      = "mike_canvas"',
     `description = ${tomlString(title)}`,
@@ -497,7 +561,9 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
     for (const step of sequenceSteps) {
       const pipeId = sanitizeIdentifier(step.id, "prompt");
       const resultName = sanitizeIdentifier(
-        step.type === "prompt" ? asString(step.config?.output_var) ?? pipeId : `${pipeId}_result`,
+        step.type === "prompt"
+          ? asString(step.config?.output_var) ?? pipeId
+          : inferParallelOutputVar(step) ?? `${pipeId}_result`,
         "result",
       );
       lines.push(`  { pipe = ${tomlString(pipeId)}, result = ${tomlString(resultName)} },`);
@@ -540,6 +606,7 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
 
   for (const step of parallelSteps) {
     const pipeId = sanitizeIdentifier(step.id, "parallel");
+    const parallelOutputVar = inferParallelOutputVar(step);
     const branchIds = (step.config?.branch_step_ids ?? []).map((id) => id.trim()).filter(Boolean);
     if (branchIds.length === 0) throw new Error(`Parallel block "${step.title ?? step.id}" has no branches.`);
     const branchPrompts = branchIds.map((id) => byId.get(id)).filter((item): item is Extract<PipelexFlowStep, { type: "prompt" }> => item?.type === "prompt");
@@ -556,7 +623,9 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
     for (const varName of selectionVars.keys()) {
       if (refs.has(varName)) inputs.push(`${sanitizeIdentifier(varName, "selection")} = "UserSelection"`);
     }
-    for (const previousStep of promptSteps) {
+    for (const previousStep of steps) {
+      if (previousStep.id === step.id) break;
+      if (previousStep.type !== "prompt" && previousStep.type !== "parallel") continue;
       const outputVar = asString(previousStep.config?.output_var);
       if (outputVar && refs.has(outputVar)) {
         inputs.push(`${sanitizeIdentifier(outputVar, "result")} = "CanvasResult"`);
@@ -578,20 +647,29 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
       lines.push(`  { pipe = ${tomlString(branchPipeId)}, result = ${tomlString(resultName)} },`);
     }
     lines.push("]", "");
+    if (parallelOutputVar) {
+      const branchOutputs = parallelBranchOutputVars(step);
+      if (branchOutputs.length) parallelAggregateAliases.set(parallelOutputVar, branchOutputs);
+      if (!step.config?.output_var) {
+        step.config = { ...step.config, output_var: parallelOutputVar };
+      }
+    }
   }
 
   for (const step of promptSteps) {
     const pipeId = sanitizeIdentifier(step.id, "prompt");
     const prompt = asString(step.config?.prompt_md);
     if (!prompt) throw new Error(`Prompt "${step.title ?? step.id}" is empty.`);
-    const refs = referencedTemplateVars(prompt);
+    const expandedPrompt = expandParallelAggregateRefs(prompt);
+    const refs = referencedTemplateVars(expandedPrompt);
     const inputs: string[] = [];
     if (usesDocuments && refs.has("documents")) inputs.push('documents = "DocumentText"');
     for (const varName of selectionVars.keys()) {
       if (refs.has(varName)) inputs.push(`${sanitizeIdentifier(varName, "selection")} = "UserSelection"`);
     }
-    for (const previousStep of promptSteps) {
+    for (const previousStep of steps) {
       if (previousStep.id === step.id) break;
+      if (previousStep.type !== "prompt" && previousStep.type !== "parallel") continue;
       const outputVar = asString(previousStep.config?.output_var);
       if (outputVar && refs.has(outputVar)) {
         inputs.push(`${sanitizeIdentifier(outputVar, "result")} = "CanvasResult"`);
@@ -604,8 +682,8 @@ export function compileFlowToMthds(flow: PipelexFlowConfig, title = "Mike Canvas
       `description = ${tomlString(step.title ?? "Canvas prompt")}`,
       `inputs = { ${inputs.join(", ")} }`,
       'output = "CanvasResult"',
-      'model = "$writing-factual-cheap"',
-      `prompt = ${multilineToml(mikeTemplateToPipelex(prompt))}`,
+      `model = ${tomlString(asString(step.config?.model) ?? DEFAULT_PROMPT_MODEL_ID)}`,
+      `prompt = ${multilineToml(mikeTemplateToPipelex(expandedPrompt))}`,
       "",
     );
   }
@@ -979,7 +1057,7 @@ export async function runFlowWithPipelex(params: {
       outputFileCount,
       message: error instanceof Error ? error.message : String(error),
     });
-    if (outputFileCount === 0) {
+    if (outputFileCount === 0 && !(error instanceof Error && error.message.includes("validate bundle"))) {
       await rm(workDir, { recursive: true, force: true });
     }
     throw error;

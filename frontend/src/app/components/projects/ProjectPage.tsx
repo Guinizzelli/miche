@@ -12,6 +12,7 @@ import {
     ChevronDown,
     ChevronRight,
     Download,
+    Eye,
     Folder,
     FolderOpen,
     FolderPlus,
@@ -19,6 +20,7 @@ import {
     Pencil,
     Table2,
     Users,
+    X,
 } from "lucide-react";
 import { HeaderSearchBtn } from "@/app/components/shared/HeaderSearchBtn";
 import {
@@ -122,6 +124,11 @@ function formatDate(iso: string) {
         month: "short",
         year: "numeric",
     });
+}
+
+function isHtmlDocument(doc: MikeDocument | null | undefined) {
+    const fileType = doc?.file_type?.toLowerCase();
+    return fileType === "html" || Boolean(doc?.filename.toLowerCase().endsWith(".html"));
 }
 
 function DocIcon({ fileType }: { fileType: string | null }) {
@@ -329,6 +336,12 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
         id: string;
         label: string;
     } | null>(null);
+    const [htmlPreview, setHtmlPreview] = useState<{
+        filename: string;
+        html: string;
+    } | null>(null);
+    const [htmlPreviewLoading, setHtmlPreviewLoading] = useState(false);
+    const [htmlPreviewError, setHtmlPreviewError] = useState("");
     const [creatingChat, setCreatingChat] = useState(false);
     const [creatingReview, setCreatingReview] = useState(false);
     const [newTRModalOpen, setNewTRModalOpen] = useState(false);
@@ -400,6 +413,23 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
             a.click();
         } catch (e) {
             console.error("downloadDocVersion failed", e);
+        }
+    }
+
+    async function openHtmlPreview(doc: MikeDocument, versionId?: string | null) {
+        setHtmlPreviewLoading(true);
+        setHtmlPreviewError("");
+        setHtmlPreview({ filename: doc.filename, html: "" });
+        try {
+            const resolved = await getDocumentUrl(doc.id, versionId ?? null);
+            const response = await fetch(resolved.url, { cache: "no-store" });
+            if (!response.ok) throw new Error(await response.text());
+            const html = await response.text();
+            setHtmlPreview({ filename: resolved.filename || doc.filename, html });
+        } catch (error) {
+            setHtmlPreviewError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setHtmlPreviewLoading(false);
         }
     }
 
@@ -953,6 +983,10 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                     e.dataTransfer.effectAllowed = "move";
                                 }}
                                 onClick={() => {
+                                    if (isHtmlDocument(doc)) {
+                                        void openHtmlPreview(doc);
+                                        return;
+                                    }
                                     setViewingDocVersion(null);
                                     setViewingDoc(doc);
                                 }}
@@ -1039,6 +1073,7 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                     {!isProcessing && (
                                         <RowActions
                                             onDownload={() => downloadDoc(doc.id)}
+                                            onPreview={isHtmlDocument(doc) ? () => void openHtmlPreview(doc) : undefined}
                                             onShowAllVersions={
                                                 hasVersions && !isVersionsOpen
                                                     ? () => void toggleVersions(doc.id)
@@ -1065,6 +1100,10 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                     depth={depth}
                                     onDownloadVersion={downloadDocVersion}
                                     onOpenVersion={(versionId, label) => {
+                                        if (isHtmlDocument(doc)) {
+                                            void openHtmlPreview({ ...doc, filename: label || doc.filename }, versionId);
+                                            return;
+                                        }
                                         setViewingDocVersion({ id: versionId, label });
                                         setViewingDoc(doc);
                                     }}
@@ -1483,9 +1522,13 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                             <div key={doc.id}>
                                                 <div
                                                     onClick={() => {
-                                    setViewingDocVersion(null);
-                                    setViewingDoc(doc);
-                                }}
+                                                        if (isHtmlDocument(doc)) {
+                                                            void openHtmlPreview(doc);
+                                                            return;
+                                                        }
+                                                        setViewingDocVersion(null);
+                                                        setViewingDoc(doc);
+                                                    }}
                                                     onContextMenu={(e) => {
                                                         e.preventDefault();
                                                         e.stopPropagation();
@@ -1546,6 +1589,7 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                                         {!isProcessing && (
                                                             <RowActions
                                                                 onDownload={() => downloadDoc(doc.id)}
+                                                                onPreview={isHtmlDocument(doc) ? () => void openHtmlPreview(doc) : undefined}
                                                                 onShowAllVersions={
                                                                     hasVersions && !isVersionsOpen
                                                                         ? () => void toggleVersions(doc.id)
@@ -1567,6 +1611,10 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                                         versions={versionsByDocId.get(doc.id) ?? []}
                                                         onDownloadVersion={downloadDocVersion}
                                                         onOpenVersion={(versionId, label) => {
+                                                            if (isHtmlDocument(doc)) {
+                                                                void openHtmlPreview({ ...doc, filename: label || doc.filename }, versionId);
+                                                                return;
+                                                            }
                                                             setViewingDocVersion({ id: versionId, label });
                                                             setViewingDoc(doc);
                                                         }}
@@ -1610,6 +1658,7 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                             <RowActionMenuItems
                                                 onClose={() => setContextMenu(null)}
                                                 onDownload={() => downloadDoc(menuDoc.id)}
+                                                onPreview={isHtmlDocument(menuDoc) ? () => void openHtmlPreview(menuDoc) : undefined}
                                                 onShowAllVersions={
                                                     menuDocHasVersions && !menuDocVersionsOpen
                                                         ? () => void toggleVersions(menuDoc.id)
@@ -1863,6 +1912,54 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                 )}
             </div>
             </div>
+
+            {htmlPreview && (
+                <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+                    <div className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-white/10">
+                            <div className="min-w-0">
+                                <p className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-neutral-100">
+                                    <Eye className="h-4 w-4 text-gray-500" />
+                                    Preview HTML
+                                </p>
+                                <p className="truncate text-xs text-gray-500 dark:text-neutral-400">
+                                    {htmlPreview.filename}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setHtmlPreview(null);
+                                    setHtmlPreviewError("");
+                                }}
+                                className="rounded-md border border-gray-200 p-2 text-gray-500 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                aria-label="Fermer"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="min-h-0 flex-1 bg-gray-100 p-3 dark:bg-black/30">
+                            {htmlPreviewLoading ? (
+                                <div className="flex h-full items-center justify-center gap-2 text-sm text-gray-500 dark:text-neutral-400">
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                    Chargement du HTML...
+                                </div>
+                            ) : htmlPreviewError ? (
+                                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
+                                    {htmlPreviewError}
+                                </div>
+                            ) : (
+                                <iframe
+                                    title={`Preview HTML - ${htmlPreview.filename}`}
+                                    sandbox=""
+                                    srcDoc={htmlPreview.html}
+                                    className="h-full w-full rounded-lg border border-gray-200 bg-white shadow-sm dark:border-white/10"
+                                />
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
 
             <AddDocumentsModal
                 open={addDocsOpen}

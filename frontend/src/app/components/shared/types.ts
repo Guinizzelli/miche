@@ -111,6 +111,16 @@ export type AssistantEvent =
         version_number?: number | null;
         isStreaming?: boolean;
     }
+  | {
+        type: "html_created";
+        filename: string;
+        html: string;
+        document_id?: string;
+        version_id?: string;
+        version_number?: number | null;
+        download_url?: string;
+        isStreaming?: boolean;
+    }
   | { type: "doc_download"; filename: string; download_url: string }
   | {
         type: "doc_replicated";
@@ -386,6 +396,50 @@ export interface FlowConfig {
     version: 1;
     steps: FlowStep[];
     pipelex_mthds?: string;
+    docx_template_id?: string;
+    html_template_document_id?: string;
+    html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}
+
+export interface HtmlTemplateZoneMapping {
+    role: string;
+    format: string;
+    instruction?: string;
+    disabled?: boolean;
+}
+
+export interface HtmlTemplateZone {
+    id: string;
+    kind: "title" | "text" | "html" | "table" | "list" | "aside" | "footer";
+    label: string;
+    preview: string;
+    required: boolean;
+}
+
+export interface HtmlTemplateDocument {
+    id: string;
+    filename: string;
+    updated_at: string | null;
+    html_preview?: string;
+    variables: {
+        escaped: string[];
+        raw: string[];
+    };
+    zones?: HtmlTemplateZone[];
+}
+
+export interface DocxAnalysisTemplate {
+    id: string;
+    title: string;
+    description: string;
+    kind: string;
+    schema_json: Record<string, unknown>;
+    template_mthds: string;
+    render_config: Record<string, unknown>;
+    is_system: boolean;
+    created_at?: string;
+    updated_at?: string;
 }
 
 export type AutomationFieldType = "text" | "choice" | "date" | "number" | "currency" | "boolean";

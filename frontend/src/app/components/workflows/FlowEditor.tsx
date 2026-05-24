@@ -17,9 +17,24 @@ import {
     Trash2,
     X,
 } from "lucide-react";
-import type { FlowConfig, FlowStep, FlowStepType } from "@/app/components/shared/types";
+import type { DocxAnalysisTemplate, FlowConfig, FlowStep, FlowStepType, HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
-import { editWorkflowWithPipelex, generateWorkflowWithPipelex, mapWorkflowToPipelex } from "@/app/lib/mikeApi";
+import {
+    applyWorkflowPipelexModels,
+    auditWorkflowPipelexModels,
+    editWorkflowWithPipelex,
+    generateDocxAnalysisTemplate,
+    generateWorkflowWithPipelex,
+    iterateDocxAnalysisTemplate,
+    listDocxAnalysisTemplates,
+    listProjectHtmlTemplates,
+    listProjects,
+    mapWorkflowToPipelex,
+    previewDocxAnalysisTemplate,
+    saveDocxAnalysisTemplate,
+    uploadProjectDocument,
+    type PipelexModelAuditItem,
+} from "@/app/lib/mikeApi";
 import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
 import { useUserProfile } from "@/contexts/UserProfileContext";
 import { buildFlowGraph, flowBranchChildren } from "./flowGraph";
@@ -88,11 +103,37 @@ const CANVAS_TOOL_OPTIONS = [
     { id: "jurisprudence", label: "Jurisprudence", description: "Planifie une recherche de decisions." },
     { id: "mcp_external", label: "MCP externe", description: "Planifie un appel a un connecteur externe." },
     { id: "docx", label: "Generation DOCX", description: "Autoriser une sortie finale preparee pour DOCX." },
+    { id: "render_html_template", label: "Template HTML", description: "Rendre le JSON final dans un template HTML du projet." },
 ] as const;
 
 const DEFAULT_CANVAS_TOOL_IDS = ["documents", "docx"];
 
 type CanvasToolId = (typeof CANVAS_TOOL_OPTIONS)[number]["id"];
+const CANVAS_OPENAI_MODEL_IDS = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano"] as const;
+
+const HTML_ZONE_ROLES = [
+    { value: "title", label: "Titre" },
+    { value: "subtitle", label: "Sous-titre" },
+    { value: "executive_summary", label: "Resume" },
+    { value: "facts", label: "Faits" },
+    { value: "analysis", label: "Analyse" },
+    { value: "risks", label: "Risques" },
+    { value: "clauses", label: "Clauses" },
+    { value: "questions", label: "Questions" },
+    { value: "recommendations", label: "Recommandations" },
+    { value: "conclusion", label: "Conclusion" },
+    { value: "free", label: "Libre" },
+] as const;
+
+const HTML_ZONE_FORMATS = [
+    { value: "text", label: "Texte" },
+    { value: "html", label: "Corps HTML" },
+    { value: "table", label: "Tableau" },
+    { value: "list", label: "Liste" },
+    { value: "title", label: "Titre" },
+    { value: "aside", label: "Encadre" },
+    { value: "footer", label: "Footer" },
+] as const;
 
 function currentLocale(): Locale {
     if (typeof window === "undefined") return "en";
@@ -206,6 +247,220 @@ function CanvasToolSelector({
                     );
                 })}
             </div>
+        </div>
+    );
+}
+
+function hasDocxTool(values: string[]) {
+    return values.includes("docx");
+}
+
+function hasHtmlTemplateTool(values: string[]) {
+    return values.includes("render_html_template");
+}
+
+function templateSummary(template: DocxAnalysisTemplate | null) {
+    if (!template) return "";
+    const sectionCount = Array.isArray(template.render_config?.sections)
+        ? template.render_config.sections.length
+        : 0;
+    return `${template.kind} - ${sectionCount} section(s)`;
+}
+
+type DocxPreviewSection = {
+    heading?: string;
+    content?: string;
+    level?: number;
+    table?: { headers: string[]; rows: string[][] };
+};
+
+function sampleContentForSection(kind: string, heading: string) {
+    if (kind === "verdict") return "Renegocier avant signature, avec priorite sur les clauses critiques.";
+    if (kind === "list") return "- Point prioritaire a verifier\n- Clause a clarifier\n- Action a demander";
+    if (kind === "table") return "";
+    return `Exemple de contenu pour ${heading.toLowerCase()}. Le rendu final sera genere depuis le JSON produit par Pipelex.`;
+}
+
+function sectionsFromTemplate(template: DocxAnalysisTemplate | null): DocxPreviewSection[] {
+    if (!template) return [];
+    const sections = Array.isArray(template.render_config?.sections) ? template.render_config.sections : [];
+    return sections
+        .map((raw): DocxPreviewSection | null => {
+            if (!raw || typeof raw !== "object") return null;
+            const section = raw as Record<string, unknown>;
+            const heading = typeof section.heading === "string" ? section.heading : "Section";
+            const kind = typeof section.kind === "string" ? section.kind : "text";
+            const level = typeof section.level === "number" ? section.level : 1;
+            if (kind === "table") {
+                const columns = Array.isArray(section.columns)
+                    ? section.columns
+                          .map((column) => {
+                              if (!column || typeof column !== "object") return null;
+                              const value = column as Record<string, unknown>;
+                              return typeof value.label === "string" ? value.label : null;
+                          })
+                          .filter((label): label is string => Boolean(label))
+                    : [];
+                return {
+                    heading,
+                    level,
+                    table: {
+                        headers: columns.length ? columns : ["Sujet", "Priorite", "Action"],
+                        rows: [["Clause sensible", "Elevee", "Clarifier la redaction"]],
+                    },
+                };
+            }
+            return { heading, level, content: sampleContentForSection(kind, heading) };
+        })
+        .filter((section): section is DocxPreviewSection => Boolean(section));
+}
+
+function normalizePreviewSections(value: unknown[] | null, fallback: DocxPreviewSection[]): DocxPreviewSection[] {
+    if (!value?.length) return fallback;
+    return value
+        .map((raw): DocxPreviewSection | null => {
+            if (!raw || typeof raw !== "object") return null;
+            const section = raw as Record<string, unknown>;
+            const heading = typeof section.heading === "string" ? section.heading : undefined;
+            const content = typeof section.content === "string" ? section.content : undefined;
+            const level = typeof section.level === "number" ? section.level : 1;
+            const tableRaw = section.table;
+            const table =
+                tableRaw && typeof tableRaw === "object"
+                    ? (tableRaw as { headers?: unknown; rows?: unknown })
+                    : null;
+            const headers = Array.isArray(table?.headers)
+                ? table.headers.map((header) => String(header))
+                : [];
+            const rows = Array.isArray(table?.rows)
+                ? table.rows.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell)) : []))
+                : [];
+            return { heading, content, level, table: headers.length ? { headers, rows } : undefined };
+        })
+        .filter((section): section is DocxPreviewSection => Boolean(section));
+}
+
+function DocxTemplatePreview({
+    template,
+    sections,
+    loading,
+}: {
+    template: DocxAnalysisTemplate | null;
+    sections: DocxPreviewSection[];
+    loading?: boolean;
+}) {
+    return (
+        <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-100 bg-gray-100/80 p-3 dark:border-white/10 dark:bg-black/20">
+            <div className="mb-3 flex items-center justify-between gap-3">
+                <div>
+                    <p className="text-xs font-semibold text-gray-800 dark:text-neutral-100">Apercu DOCX</p>
+                    <p className="text-[11px] text-gray-500 dark:text-neutral-500">{template ? template.title : "Aucun template selectionne"}</p>
+                </div>
+                {loading && <span className="text-[11px] text-gray-400 dark:text-neutral-500">Preview...</span>}
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto">
+                <div className="mx-auto min-h-[640px] w-full max-w-[660px] bg-white px-10 py-9 font-serif text-gray-950 shadow-sm dark:bg-neutral-100 dark:text-neutral-950">
+                    <h1 className="mb-6 text-center text-lg font-bold tracking-wide">{template?.title ?? "Template DOCX"}</h1>
+                    {sections.length ? (
+                        <div className="space-y-5">
+                            {sections.map((section, index) => (
+                                <section key={`${section.heading ?? "section"}-${index}`} className="space-y-2">
+                                    {section.heading && (
+                                        <h2 className={`${(section.level ?? 1) > 1 ? "text-sm" : "text-base"} font-bold`}>
+                                            {section.heading}
+                                        </h2>
+                                    )}
+                                    {section.table ? (
+                                        <table className="w-full border-collapse text-[11px]">
+                                            <thead>
+                                                <tr>
+                                                    {section.table.headers.map((header) => (
+                                                        <th key={header} className="border border-gray-300 bg-gray-100 px-2 py-1 text-left font-bold">
+                                                            {header}
+                                                        </th>
+                                                    ))}
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {section.table.rows.map((row, rowIndex) => (
+                                                    <tr key={rowIndex}>
+                                                        {section.table?.headers.map((_, cellIndex) => (
+                                                            <td key={cellIndex} className="border border-gray-300 px-2 py-1 align-top">
+                                                                {row[cellIndex] ?? ""}
+                                                            </td>
+                                                        ))}
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    ) : (
+                                        <div className="whitespace-pre-line text-sm leading-6">{section.content}</div>
+                                    )}
+                                </section>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="rounded border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500">
+                            Selectionne ou genere un template pour voir sa structure.
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function htmlTemplatePreviewDocument(template: HtmlTemplateDocument | null, showZones = false): string {
+    const source = template?.html_preview?.trim();
+    if (!source) {
+        return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#fff;font:16px system-ui,sans-serif;color:#222}.page{max-width:760px;margin:64px auto;padding:48px;border:1px dashed #ccc;border-radius:10px;text-align:center}</style></head><body><main class="page"><h1>Template HTML</h1><p>Selectionne un fichier .html du projet pour voir son rendu.</p></main></body></html>`;
+    }
+    if (!showZones || !(template?.zones?.length)) return source;
+    const zoneStyle = `<style id="mike-zone-debug-style">
+[data-mike-zone-id]{position:relative!important;outline:2px solid #10b981!important;outline-offset:3px!important;background-image:linear-gradient(rgba(16,185,129,.08),rgba(16,185,129,.08))!important}
+[data-mike-zone-id]::before{content:attr(data-mike-zone-id) " · " attr(data-mike-zone-kind);position:absolute;top:-22px;left:0;z-index:999999;background:#10b981;color:#fff;font:700 11px/1.2 Arial,sans-serif;padding:4px 6px;border-radius:4px;letter-spacing:0;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.16)}
+</style>`;
+    if (/<\/head>/i.test(source)) return source.replace(/<\/head>/i, `${zoneStyle}</head>`);
+    return `${zoneStyle}${source}`;
+}
+
+function defaultRoleForZone(zone: NonNullable<HtmlTemplateDocument["zones"]>[number]): string {
+    const text = `${zone.id} ${zone.kind} ${zone.label} ${zone.preview}`.toLowerCase();
+    if (zone.kind === "title" || text.includes("titre") || text.includes("title")) return "title";
+    if (text.includes("sous") || text.includes("subtitle")) return "subtitle";
+    if (text.includes("risque") || text.includes("risk")) return "risks";
+    if (text.includes("clause")) return "clauses";
+    if (text.includes("question")) return "questions";
+    if (text.includes("recommand") || text.includes("action")) return "recommendations";
+    if (text.includes("conclu")) return "conclusion";
+    if (text.includes("fait") || text.includes("fact")) return "facts";
+    if (text.includes("resume") || text.includes("synth")) return "executive_summary";
+    return zone.kind === "table" ? "risks" : zone.kind === "list" ? "recommendations" : "analysis";
+}
+
+function defaultFormatForZone(zone: NonNullable<HtmlTemplateDocument["zones"]>[number]): string {
+    if (zone.kind === "title" || zone.kind === "text" || zone.kind === "footer") return zone.kind;
+    return zone.kind;
+}
+
+function HtmlTemplatePreview({ template, loading, showZones = false }: { template: HtmlTemplateDocument | null; loading?: boolean; showZones?: boolean }) {
+    return (
+        <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-100 bg-gray-100/80 p-3 dark:border-white/10 dark:bg-black/20">
+            <div className="mb-3 flex items-center justify-between gap-3">
+                <div>
+                    <p className="text-xs font-semibold text-gray-800 dark:text-neutral-100">Apercu HTML</p>
+                    <p className="text-[11px] text-gray-500 dark:text-neutral-500">
+                        {template ? `${template.filename}${showZones && template.zones?.length ? " - zones visibles" : ""}` : "Aucun template HTML selectionne"}
+                    </p>
+                </div>
+                {loading && <span className="text-[11px] text-gray-400 dark:text-neutral-500">Chargement...</span>}
+            </div>
+            <iframe
+                title="Apercu template HTML"
+                sandbox=""
+                srcDoc={htmlTemplatePreviewDocument(template, showZones)}
+                className="min-h-0 flex-1 rounded-lg border border-gray-200 bg-white dark:border-white/10"
+            />
         </div>
     );
 }
@@ -471,12 +726,30 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     const [pipelexGenerateAllowedTools, setPipelexGenerateAllowedTools] = useState<string[]>(DEFAULT_CANVAS_TOOL_IDS);
     const [pipelexGenerateLoading, setPipelexGenerateLoading] = useState(false);
     const [pipelexGenerateError, setPipelexGenerateError] = useState("");
+    const [docxTemplates, setDocxTemplates] = useState<DocxAnalysisTemplate[]>([]);
+    const [docxTemplatesLoading, setDocxTemplatesLoading] = useState(false);
+    const [docxTemplateError, setDocxTemplateError] = useState("");
+    const [selectedDocxTemplateId, setSelectedDocxTemplateId] = useState(value.docx_template_id ?? "system-note-avocat");
+    const [projects, setProjects] = useState<MikeProject[]>([]);
+    const [selectedHtmlTemplateProjectId, setSelectedHtmlTemplateProjectId] = useState(value.html_template_project_id ?? "");
+    const [htmlTemplates, setHtmlTemplates] = useState<HtmlTemplateDocument[]>([]);
+    const [htmlTemplatesLoading, setHtmlTemplatesLoading] = useState(false);
+    const [htmlTemplateError, setHtmlTemplateError] = useState("");
+    const [selectedHtmlTemplateId, setSelectedHtmlTemplateId] = useState(value.html_template_document_id ?? "");
+    const [htmlTemplateMappingOpen, setHtmlTemplateMappingOpen] = useState(false);
+    const [templateGeneratorOpen, setTemplateGeneratorOpen] = useState(false);
+    const [templatePrompt, setTemplatePrompt] = useState("");
+    const [templateInstruction, setTemplateInstruction] = useState("");
+    const [templateDraft, setTemplateDraft] = useState<DocxAnalysisTemplate | null>(null);
+    const [templateBusy, setTemplateBusy] = useState(false);
+    const [templatePreview, setTemplatePreview] = useState<unknown[] | null>(null);
     const [pipelexEditOpen, setPipelexEditOpen] = useState(false);
     const [pipelexEditInstruction, setPipelexEditInstruction] = useState("");
     const [pipelexEditAllowedTools, setPipelexEditAllowedTools] = useState<string[]>(DEFAULT_CANVAS_TOOL_IDS);
     const [pipelexEditLoading, setPipelexEditLoading] = useState(false);
     const [pipelexEditApplying, setPipelexEditApplying] = useState(false);
     const [pipelexEditError, setPipelexEditError] = useState("");
+    const [pipelexEditTemplateLocked, setPipelexEditTemplateLocked] = useState(false);
     const [pipelexEditPreview, setPipelexEditPreview] = useState<{
         flow_config: unknown;
         current_method?: string;
@@ -489,6 +762,24 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
             error?: string;
         };
     } | null>(null);
+    const [modelAuditOpen, setModelAuditOpen] = useState(false);
+    const [modelAuditLoading, setModelAuditLoading] = useState(false);
+    const [modelAuditApplying, setModelAuditApplying] = useState(false);
+    const [modelAuditError, setModelAuditError] = useState("");
+    const [modelAuditResult, setModelAuditResult] = useState<{
+        source: "api" | "heuristic";
+        audit_model: string;
+        method: string;
+        items: PipelexModelAuditItem[];
+        summary: {
+            total_pipes: number;
+            proposed_changes: number;
+            auto_apply_changes: number;
+            current_models: string[];
+            suggested_models: string[];
+        };
+    } | null>(null);
+    const [modelAuditSelections, setModelAuditSelections] = useState<Record<string, { enabled: boolean; model: string }>>({});
     const panStartRef = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const addBlockMenuRef = useRef<HTMLDivElement>(null);
@@ -518,6 +809,90 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     }, []);
 
     useEffect(() => {
+        setSelectedDocxTemplateId(value.docx_template_id ?? "system-note-avocat");
+    }, [value.docx_template_id]);
+
+    useEffect(() => {
+        setSelectedHtmlTemplateId(value.html_template_document_id ?? "");
+    }, [value.html_template_document_id]);
+
+    useEffect(() => {
+        if (value.html_template_project_id) setSelectedHtmlTemplateProjectId(value.html_template_project_id);
+    }, [value.html_template_project_id]);
+
+    useEffect(() => {
+        let cancelled = false;
+        setDocxTemplatesLoading(true);
+        setDocxTemplateError("");
+        listDocxAnalysisTemplates()
+            .then((templates) => {
+                if (cancelled) return;
+                setDocxTemplates(templates);
+                if (!templates.some((template) => template.id === selectedDocxTemplateId)) {
+                    setSelectedDocxTemplateId(templates[0]?.id ?? "system-note-avocat");
+                }
+            })
+            .catch((error) => {
+                if (!cancelled) setDocxTemplateError(error instanceof Error ? error.message : String(error));
+            })
+            .finally(() => {
+                if (!cancelled) setDocxTemplatesLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        listProjects()
+            .then((rows) => {
+                if (cancelled) return;
+                setProjects(rows);
+                setSelectedHtmlTemplateProjectId((current) => current || rows[0]?.id || "");
+            })
+            .catch((error) => {
+                if (!cancelled) setHtmlTemplateError(error instanceof Error ? error.message : String(error));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!selectedHtmlTemplateProjectId) {
+            setHtmlTemplates([]);
+            return;
+        }
+        let cancelled = false;
+        setHtmlTemplatesLoading(true);
+        setHtmlTemplateError("");
+        listProjectHtmlTemplates(selectedHtmlTemplateProjectId)
+            .then((templates) => {
+                if (cancelled) return;
+                setHtmlTemplates(templates);
+                if (!templates.some((template) => template.id === selectedHtmlTemplateId)) {
+                    const nextId = value.html_template_document_id && templates.some((template) => template.id === value.html_template_document_id)
+                        ? value.html_template_document_id
+                        : templates[0]?.id ?? "";
+                    setSelectedHtmlTemplateId(nextId);
+                }
+            })
+            .catch((error) => {
+                if (!cancelled) {
+                    setHtmlTemplates([]);
+                    setHtmlTemplateError(error instanceof Error ? error.message : String(error));
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setHtmlTemplatesLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedHtmlTemplateProjectId, selectedHtmlTemplateId, value.html_template_document_id]);
+
+    useEffect(() => {
         if (!centerFirstBlockOnMount || centeredOnMountRef.current) return;
         const firstNode = graph.nodes[0];
         const rect = canvasRef.current?.getBoundingClientRect();
@@ -540,6 +915,31 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     const selected = useMemo(() => steps.find((s) => s.id === selectedId) ?? null, [selectedId, steps]);
     const editing = useMemo(() => steps.find((s) => s.id === editingId) ?? null, [editingId, steps]);
     const variables = useMemo(() => availableVariables(steps), [steps]);
+    const selectedDocxTemplate = useMemo(
+        () => docxTemplates.find((template) => template.id === selectedDocxTemplateId) ?? null,
+        [docxTemplates, selectedDocxTemplateId],
+    );
+    const selectedHtmlTemplate = useMemo(
+        () => htmlTemplates.find((template) => template.id === selectedHtmlTemplateId) ?? null,
+        [htmlTemplates, selectedHtmlTemplateId],
+    );
+    const selectedHtmlTemplateVariables = useMemo(
+        () => selectedHtmlTemplate
+            ? [...selectedHtmlTemplate.variables.escaped, ...selectedHtmlTemplate.variables.raw.map((v) => `${v} (HTML)`)]
+            : [],
+        [selectedHtmlTemplate],
+    );
+    const selectedHtmlTemplateZones = selectedHtmlTemplate?.zones ?? [];
+    const selectedHtmlTemplateHasVariables = selectedHtmlTemplateVariables.length > 0 || selectedHtmlTemplateZones.length > 0;
+    const htmlTemplateGenerateInvalid =
+        hasHtmlTemplateTool(pipelexGenerateAllowedTools) && (!selectedHtmlTemplate || !selectedHtmlTemplateHasVariables);
+    const htmlTemplateEditInvalid =
+        hasHtmlTemplateTool(pipelexEditAllowedTools) && selectedHtmlTemplate ? !selectedHtmlTemplateHasVariables : false;
+    const previewTemplate = templateDraft ?? selectedDocxTemplate;
+    const docxPreviewSections = useMemo(
+        () => normalizePreviewSections(templatePreview, sectionsFromTemplate(previewTemplate)),
+        [previewTemplate, templatePreview],
+    );
     const EditingIcon = editing
         ? iconFor(editing.config?.visual_icon?.trim() || defaultVisualIcon(editing.type))
         : Circle;
@@ -557,6 +957,167 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         }
         return map;
     }, [steps]);
+
+    function ensureHtmlZoneMapping(template: HtmlTemplateDocument | null = selectedHtmlTemplate) {
+        const zones = template?.zones ?? [];
+        if (!zones.length) return value.html_template_zone_mapping ?? {};
+        const current = value.html_template_zone_mapping ?? {};
+        const next = { ...current };
+        let changed = false;
+        for (const zone of zones) {
+            if (!next[zone.id]) {
+                next[zone.id] = {
+                    role: defaultRoleForZone(zone),
+                    format: defaultFormatForZone(zone),
+                    instruction: "",
+                    disabled: false,
+                };
+                changed = true;
+            }
+        }
+        for (const key of Object.keys(next)) {
+            if (!zones.some((zone) => zone.id === key)) {
+                delete next[key];
+                changed = true;
+            }
+        }
+        if (changed) onChange({ ...value, html_template_zone_mapping: next });
+        return next;
+    }
+
+    function updateHtmlZoneMapping(zoneId: string, patch: Partial<{ role: string; format: string; instruction: string; disabled: boolean }>) {
+        const current = value.html_template_zone_mapping ?? ensureHtmlZoneMapping();
+        const next = {
+            ...current,
+            [zoneId]: {
+                role: current[zoneId]?.role ?? "free",
+                format: current[zoneId]?.format ?? "html",
+                instruction: current[zoneId]?.instruction ?? "",
+                disabled: current[zoneId]?.disabled ?? false,
+                ...patch,
+            },
+        };
+        onChange({ ...value, html_template_zone_mapping: next });
+    }
+
+    function applyHtmlTemplateSelection(templateId: string, projectId = selectedHtmlTemplateProjectId) {
+        setSelectedHtmlTemplateId(templateId);
+        const nextTemplate = htmlTemplates.find((template) => template.id === templateId) ?? null;
+        const zoneMapping = nextTemplate?.zones?.length
+            ? Object.fromEntries(nextTemplate.zones.map((zone) => [zone.id, {
+                role: defaultRoleForZone(zone),
+                format: defaultFormatForZone(zone),
+                instruction: "",
+                disabled: false,
+            }]))
+            : undefined;
+        onChange({
+            ...value,
+            html_template_document_id: templateId || undefined,
+            html_template_project_id: templateId ? (projectId || undefined) : undefined,
+            html_template_zone_mapping: zoneMapping,
+        });
+    }
+
+    async function loadHtmlTemplateFileForMapping(file: File | null) {
+        if (!file) return;
+        setHtmlTemplateError("");
+        if (!file.name.toLowerCase().endsWith(".html")) {
+            setHtmlTemplateError("Choisis un fichier .html.");
+            return;
+        }
+        const projectId = selectedHtmlTemplateProjectId || projects[0]?.id || "";
+        if (!projectId) {
+            setHtmlTemplateError("Selectionne d'abord un projet pour stocker le template HTML.");
+            return;
+        }
+        setHtmlTemplatesLoading(true);
+        try {
+            const uploaded = await uploadProjectDocument(projectId, file);
+            const templates = await listProjectHtmlTemplates(projectId);
+            setSelectedHtmlTemplateProjectId(projectId);
+            setHtmlTemplates(templates);
+            const nextTemplate = templates.find((template) => template.id === uploaded.id)
+                ?? templates.find((template) => template.filename === uploaded.filename)
+                ?? null;
+            if (!nextTemplate) {
+                setHtmlTemplateError("Template importe, mais il n'est pas encore detecte comme template HTML. Verifie qu'il contient des zones/variables Mike.");
+                return;
+            }
+            const zoneMapping = nextTemplate.zones?.length
+                ? Object.fromEntries(nextTemplate.zones.map((zone) => [zone.id, {
+                    role: defaultRoleForZone(zone),
+                    format: defaultFormatForZone(zone),
+                    instruction: "",
+                    disabled: false,
+                }]))
+                : undefined;
+            setSelectedHtmlTemplateId(nextTemplate.id);
+            onChange({
+                ...value,
+                html_template_document_id: nextTemplate.id,
+                html_template_project_id: projectId,
+                html_template_zone_mapping: zoneMapping,
+            });
+        } catch (error) {
+            setHtmlTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setHtmlTemplatesLoading(false);
+        }
+    }
+
+    function buildHtmlTemplatePipelexEditInstruction(template: HtmlTemplateDocument | null = selectedHtmlTemplate) {
+        const zones = template?.zones ?? [];
+        const mapping = ensureHtmlZoneMapping(template);
+        const lines = zones.map((zone) => {
+            const mapped = mapping[zone.id] ?? {
+                role: defaultRoleForZone(zone),
+                format: defaultFormatForZone(zone),
+                instruction: "",
+                disabled: false,
+            };
+            if (mapped.disabled) {
+                return `- ${zone.id}: zone supprimee. Dans template_orchestrator, renvoyer exactement "__MIKE_ZONE_UNUSED__".`;
+            }
+            return `- ${zone.id}: role=${mapped.role}; format=${mapped.format}; label="${zone.label}"; instruction="${mapped.instruction || ""}".`;
+        });
+
+        return `Mets a jour uniquement la partie template HTML du bundle Pipelex existant.
+
+Objectif :
+- conserver la logique metier existante ;
+- conserver ou ajouter les deux dernieres pipes content_orchestrator puis template_orchestrator ;
+- adapter template_orchestrator au template HTML actif ;
+- respecter exactement le mapping des zones ci-dessous.
+
+Template HTML actif : ${template?.filename ?? "template actif"}
+
+Mapping des zones :
+${lines.join("\n")}
+
+Regles obligatoires :
+- template_orchestrator doit retourner uniquement un JSON strict avec un objet "zones".
+- Toutes les zones listees doivent etre presentes dans "zones".
+- Pour les zones supprimees, la valeur doit etre exactement "__MIKE_ZONE_UNUSED__".
+- Pour les zones en format title, text ou footer : texte brut uniquement, aucun HTML.
+- Pour les zones en format html ou aside : HTML simple uniquement avec p, ul, li, h2, h3, strong.
+- Pour les zones en format table : table HTML simple avec table, thead, tbody, tr, th, td.
+- Ne modifie pas les autres pipes sauf si c'est necessaire pour faire consommer content_json par template_orchestrator.
+- Ne change pas les modeles API existants.`;
+    }
+
+    function openPipelexEditFromHtmlTemplateConfig() {
+        setPipelexEditAllowedTools((current) => {
+            const base = current.filter((tool) => tool !== "docx");
+            return Array.from(new Set([...base, "documents", "render_html_template"]));
+        });
+        setPipelexEditInstruction(buildHtmlTemplatePipelexEditInstruction());
+        setPipelexEditPreview(null);
+        setPipelexEditError("");
+        setPipelexEditTemplateLocked(true);
+        setHtmlTemplateMappingOpen(false);
+        setPipelexEditOpen(true);
+    }
 
     function setStep(next: FlowStep) {
         const nextSteps = steps.map((s) => (s.id === next.id ? next : s)).map((s) => {
@@ -595,6 +1156,14 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
 
     async function generateCurrentCanvasWithPipelex() {
         if (!workflowId || !pipelexGeneratePrompt.trim()) return;
+        if (htmlTemplateGenerateInvalid) {
+            setPipelexGenerateError(
+                selectedHtmlTemplate
+                    ? "Template HTML statique : aucune variable Mike detectee. Retourne dans Atelier et enregistre-le comme template Canvas, ou ajoute des placeholders comme {{{risk_table_html}}}."
+                    : "Selectionne un template HTML du projet avant de generer ce Canvas.",
+            );
+            return;
+        }
         setPipelexGenerateLoading(true);
         setPipelexGenerateError("");
         try {
@@ -602,8 +1171,21 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                 workflowId,
                 prompt: pipelexGeneratePrompt,
                 allowed_tools: pipelexGenerateAllowedTools,
+                docx_template_id: hasDocxTool(pipelexGenerateAllowedTools) ? selectedDocxTemplateId : undefined,
+                html_template_document_id: hasHtmlTemplateTool(pipelexGenerateAllowedTools) ? selectedHtmlTemplateId : undefined,
+                html_template_project_id: hasHtmlTemplateTool(pipelexGenerateAllowedTools) ? selectedHtmlTemplateProjectId : undefined,
+                html_template_zone_mapping: hasHtmlTemplateTool(pipelexGenerateAllowedTools) ? ensureHtmlZoneMapping() : undefined,
             });
-            onChange(result.flow_config as FlowConfig);
+            const nextFlow = result.flow_config as FlowConfig;
+            if (hasDocxTool(pipelexGenerateAllowedTools) && selectedDocxTemplateId) {
+                nextFlow.docx_template_id = selectedDocxTemplateId;
+            }
+            if (hasHtmlTemplateTool(pipelexGenerateAllowedTools) && selectedHtmlTemplateId) {
+                nextFlow.html_template_document_id = selectedHtmlTemplateId;
+                nextFlow.html_template_project_id = selectedHtmlTemplateProjectId;
+                nextFlow.html_template_zone_mapping = ensureHtmlZoneMapping();
+            }
+            onChange(nextFlow);
             setPipelexMapResult(result.pipelex);
             setPipelexMapOpen(true);
             setPipelexGenerateOpen(false);
@@ -626,6 +1208,10 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                 flow_config: value,
                 preview_only: true,
                 allowed_tools: pipelexEditAllowedTools,
+                docx_template_id: value.docx_template_id,
+                html_template_document_id: value.html_template_document_id,
+                html_template_project_id: selectedHtmlTemplateProjectId,
+                html_template_zone_mapping: value.html_template_zone_mapping,
             });
             setPipelexEditPreview(result);
         } catch (error) {
@@ -644,17 +1230,167 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                 workflowId,
                 method: pipelexEditPreview.pipelex.method,
                 flow_config: value,
+                docx_template_id: value.docx_template_id,
+                html_template_document_id: value.html_template_document_id,
+                html_template_project_id: selectedHtmlTemplateProjectId,
+                html_template_zone_mapping: value.html_template_zone_mapping,
             });
-            onChange(result.flow_config as FlowConfig);
+            const nextFlow = result.flow_config as FlowConfig;
+            if (value.docx_template_id && !nextFlow.docx_template_id) nextFlow.docx_template_id = value.docx_template_id;
+            if (value.html_template_document_id && !nextFlow.html_template_document_id) nextFlow.html_template_document_id = value.html_template_document_id;
+            if (value.html_template_project_id && !nextFlow.html_template_project_id) nextFlow.html_template_project_id = value.html_template_project_id;
+            onChange(nextFlow);
             setPipelexMapResult(result.pipelex);
             setPipelexMapOpen(true);
             setPipelexEditOpen(false);
+            setPipelexEditTemplateLocked(false);
             setPipelexEditInstruction("");
             setPipelexEditPreview(null);
         } catch (error) {
             setPipelexEditError(error instanceof Error ? error.message : String(error));
         } finally {
             setPipelexEditApplying(false);
+        }
+    }
+
+    async function auditPipelexModels() {
+        if (!workflowId) return;
+        setModelAuditOpen(true);
+        setModelAuditLoading(true);
+        setModelAuditError("");
+        setModelAuditResult(null);
+        try {
+            const result = await auditWorkflowPipelexModels({
+                workflowId,
+                flow_config: value,
+            });
+            setModelAuditResult(result);
+            setModelAuditSelections(Object.fromEntries(result.items.map((item) => [
+                item.pipe_id,
+                {
+                    enabled: item.apply && item.suggested_model !== item.current_model,
+                    model: item.suggested_model,
+                },
+            ])));
+        } catch (error) {
+            setModelAuditError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setModelAuditLoading(false);
+        }
+    }
+
+    function updateModelAuditSelection(pipeId: string, patch: Partial<{ enabled: boolean; model: string }>) {
+        setModelAuditSelections((current) => ({
+            ...current,
+            [pipeId]: {
+                enabled: current[pipeId]?.enabled ?? false,
+                model: current[pipeId]?.model ?? modelAuditResult?.items.find((item) => item.pipe_id === pipeId)?.suggested_model ?? DEFAULT_PROMPT_MODEL_ID,
+                ...patch,
+            },
+        }));
+    }
+
+    async function applyPipelexModelAudit() {
+        if (!workflowId || !modelAuditResult) return;
+        const changes = modelAuditResult.items
+            .map((item) => ({
+                pipe_id: item.pipe_id,
+                model: modelAuditSelections[item.pipe_id]?.model ?? item.suggested_model,
+                enabled: modelAuditSelections[item.pipe_id]?.enabled ?? false,
+                current_model: item.current_model,
+            }))
+            .filter((item) => item.enabled && item.model && item.model !== item.current_model)
+            .map((item) => ({ pipe_id: item.pipe_id, model: item.model }));
+        if (!changes.length) {
+            setModelAuditError("Aucun changement selectionne.");
+            return;
+        }
+        setModelAuditApplying(true);
+        setModelAuditError("");
+        try {
+            const result = await applyWorkflowPipelexModels({
+                workflowId,
+                flow_config: value,
+                changes,
+            });
+            const nextFlow = result.flow_config as FlowConfig;
+            onChange(nextFlow);
+            setPipelexMapResult(result.pipelex);
+            setPipelexMapOpen(true);
+            setModelAuditOpen(false);
+        } catch (error) {
+            setModelAuditError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setModelAuditApplying(false);
+        }
+    }
+
+    async function generateTemplateDraft() {
+        if (!templatePrompt.trim()) return;
+        setTemplateBusy(true);
+        setDocxTemplateError("");
+        setTemplatePreview(null);
+        try {
+            const template = await generateDocxAnalysisTemplate({ prompt: templatePrompt });
+            setTemplateDraft(template);
+        } catch (error) {
+            setDocxTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setTemplateBusy(false);
+        }
+    }
+
+    async function iterateTemplateDraft() {
+        if (!templateDraft || !templateInstruction.trim()) return;
+        setTemplateBusy(true);
+        setDocxTemplateError("");
+        setTemplatePreview(null);
+        try {
+            const template = await iterateDocxAnalysisTemplate({
+                templateId: templateDraft.id,
+                template: templateDraft,
+                instruction: templateInstruction,
+            });
+            setTemplateDraft(template);
+            setTemplateInstruction("");
+        } catch (error) {
+            setDocxTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setTemplateBusy(false);
+        }
+    }
+
+    async function previewTemplateDraft() {
+        const template = templateDraft ?? selectedDocxTemplate;
+        if (!template) return;
+        setTemplateBusy(true);
+        setDocxTemplateError("");
+        try {
+            const preview = await previewDocxAnalysisTemplate({
+                templateId: template.id,
+                template: templateDraft ?? undefined,
+            });
+            setTemplatePreview(preview.sections);
+        } catch (error) {
+            setDocxTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setTemplateBusy(false);
+        }
+    }
+
+    async function saveTemplateDraft() {
+        if (!templateDraft) return;
+        setTemplateBusy(true);
+        setDocxTemplateError("");
+        try {
+            const saved = await saveDocxAnalysisTemplate({ templateId: templateDraft.id, template: templateDraft });
+            setDocxTemplates((current) => [saved, ...current.filter((template) => template.id !== saved.id)]);
+            setSelectedDocxTemplateId(saved.id);
+            setTemplateDraft(saved);
+        } catch (error) {
+            setDocxTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setTemplateBusy(false);
         }
     }
 
@@ -1127,6 +1863,27 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                         <>
                             <button
                                 type="button"
+                                onClick={() => void auditPipelexModels()}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Optimiser les modeles API
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!value.html_template_document_id}
+                                onClick={() => {
+                                    ensureHtmlZoneMapping();
+                                    setHtmlTemplateMappingOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                title={value.html_template_document_id ? "Configurer les zones HTML du template" : "Aucun template HTML associe a ce Canvas"}
+                            >
+                                <FileText className="h-3.5 w-3.5" />
+                                Modifier template
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => setPipelexGenerateOpen(true)}
                                 className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
                             >
@@ -1135,7 +1892,10 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setPipelexEditOpen(true)}
+                                onClick={() => {
+                                    setPipelexEditTemplateLocked(false);
+                                    setPipelexEditOpen(true);
+                                }}
                                 className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"
                             >
                                 <Sparkles className="h-3.5 w-3.5" />
@@ -2401,9 +3161,157 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                     </div>
                 </div>
             )}
+            {modelAuditOpen && (
+                <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
+                    <div className="flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                            <div>
+                                <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Optimiser les modeles API</p>
+                                <p className="text-xs text-gray-400 dark:text-neutral-500">
+                                    Scan des bulles Pipelex et proposition de downgrade sans trop perdre en qualite.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setModelAuditOpen(false)}
+                                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                            >
+                                Fermer
+                            </button>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-auto p-5">
+                            {modelAuditLoading ? (
+                                <div className="rounded-xl border border-gray-100 bg-gray-50 p-4 text-sm text-gray-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-400">
+                                    Audit en cours...
+                                </div>
+                            ) : modelAuditError && !modelAuditResult ? (
+                                <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700 dark:border-red-400/30 dark:bg-red-400/10 dark:text-red-100">
+                                    {modelAuditError}
+                                </pre>
+                            ) : modelAuditResult ? (
+                                <div className="space-y-4">
+                                    <div className="grid gap-3 sm:grid-cols-4">
+                                        <div className="rounded-lg border border-gray-100 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">Bulles IA</p>
+                                            <p className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{modelAuditResult.summary.total_pipes}</p>
+                                        </div>
+                                        <div className="rounded-lg border border-gray-100 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">Reductions proposees</p>
+                                            <p className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{modelAuditResult.summary.proposed_changes}</p>
+                                        </div>
+                                        <div className="rounded-lg border border-gray-100 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">Source audit</p>
+                                            <p className="text-sm font-semibold text-gray-900 dark:text-neutral-100">
+                                                {modelAuditResult.source === "api" ? `API (${modelAuditResult.audit_model})` : "Heuristique locale"}
+                                            </p>
+                                        </div>
+                                        <div className="rounded-lg border border-gray-100 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">Modeles actuels</p>
+                                            <p className="text-xs font-medium text-gray-900 dark:text-neutral-100">{modelAuditResult.summary.current_models.join(", ")}</p>
+                                        </div>
+                                    </div>
+                                    <div className="overflow-hidden rounded-xl border border-gray-200 dark:border-white/10">
+                                        <div className="grid grid-cols-[44px_minmax(160px,1.1fr)_150px_170px_90px_minmax(220px,1.2fr)] border-b border-gray-200 bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-500">
+                                            <div className="px-3 py-2">Go</div>
+                                            <div className="px-3 py-2">Bulle</div>
+                                            <div className="px-3 py-2">Actuel</div>
+                                            <div className="px-3 py-2">Propose</div>
+                                            <div className="px-3 py-2">Risque</div>
+                                            <div className="px-3 py-2">Pourquoi</div>
+                                        </div>
+                                        {modelAuditResult.items.map((item) => {
+                                            const selection = modelAuditSelections[item.pipe_id] ?? {
+                                                enabled: item.apply && item.suggested_model !== item.current_model,
+                                                model: item.suggested_model,
+                                            };
+                                            const modelOptions = MODELS.filter((model) =>
+                                                (CANVAS_OPENAI_MODEL_IDS as readonly string[]).includes(model.id) ||
+                                                model.id === item.current_model ||
+                                                model.id === selection.model,
+                                            );
+                                            const riskClass =
+                                                item.risk_level === "low"
+                                                    ? "text-emerald-700 dark:text-emerald-300"
+                                                    : item.risk_level === "medium"
+                                                      ? "text-amber-700 dark:text-amber-300"
+                                                      : "text-red-700 dark:text-red-300";
+                                            return (
+                                                <div
+                                                    key={item.pipe_id}
+                                                    className="grid grid-cols-[44px_minmax(160px,1.1fr)_150px_170px_90px_minmax(220px,1.2fr)] border-b border-gray-100 text-xs last:border-b-0 dark:border-white/10"
+                                                >
+                                                    <div className="flex items-center px-3 py-3">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={selection.enabled}
+                                                            onChange={(event) => updateModelAuditSelection(item.pipe_id, { enabled: event.target.checked })}
+                                                            className="h-4 w-4"
+                                                        />
+                                                    </div>
+                                                    <div className="min-w-0 px-3 py-3">
+                                                        <p className="truncate font-medium text-gray-900 dark:text-neutral-100">{item.description || item.pipe_id}</p>
+                                                        <p className="truncate text-[11px] text-gray-400 dark:text-neutral-500">{item.pipe_id}</p>
+                                                    </div>
+                                                    <div className="px-3 py-3 font-mono text-[11px] text-gray-700 dark:text-neutral-300">{item.current_model}</div>
+                                                    <div className="px-3 py-2">
+                                                        <select
+                                                            value={selection.model}
+                                                            onChange={(event) => updateModelAuditSelection(item.pipe_id, {
+                                                                model: event.target.value,
+                                                                enabled: event.target.value !== item.current_model,
+                                                            })}
+                                                            className="w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                                        >
+                                                            {modelOptions.map((model) => (
+                                                                <option key={model.id} value={model.id}>
+                                                                    {model.label}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    <div className={`px-3 py-3 font-medium ${riskClass}`}>{item.risk_level}</div>
+                                                    <div className="px-3 py-3 text-gray-600 dark:text-neutral-400">{item.reason}</div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                    {modelAuditError && (
+                                        <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700 dark:border-red-400/30 dark:bg-red-400/10 dark:text-red-100">
+                                            {modelAuditError}
+                                        </pre>
+                                    )}
+                                </div>
+                            ) : null}
+                        </div>
+                        <div className="flex items-center justify-between border-t border-gray-100 px-5 py-3 dark:border-white/10">
+                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">
+                                Les changements appliques reecrivent uniquement les lignes model des PipeLLM et revalident le bundle.
+                            </p>
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => void auditPipelexModels()}
+                                    disabled={modelAuditLoading || modelAuditApplying}
+                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                >
+                                    Relancer scan
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => void applyPipelexModelAudit()}
+                                    disabled={modelAuditLoading || modelAuditApplying || !modelAuditResult}
+                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                >
+                                    {modelAuditApplying ? "Application..." : "Appliquer selection"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
             {pipelexGenerateOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-                    <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                    <div className="flex max-h-[calc(100vh-2rem)] w-full max-w-[92rem] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
                                 <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Creer un canvas</p>
@@ -2417,48 +3325,412 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 Fermer
                             </button>
                         </div>
-                        <div className="space-y-3 p-5">
-                            <textarea
-                                value={pipelexGeneratePrompt}
-                                onChange={(event) => setPipelexGeneratePrompt(event.target.value)}
-                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
-                                placeholder="Ex: Cree un canvas pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
-                            />
-                            <CanvasToolSelector
-                                value={pipelexGenerateAllowedTools}
-                                onChange={setPipelexGenerateAllowedTools}
-                                disabled={pipelexGenerateLoading}
-                            />
-                            {pipelexGenerateError && (
-                                <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
-                                    {pipelexGenerateError}
-                                </pre>
+                        <div className="grid min-h-0 flex-1 gap-4 overflow-hidden p-5 lg:grid-cols-[minmax(0,1fr)_680px]">
+                            <div className="min-h-0 space-y-3 overflow-auto pr-1">
+                                <textarea
+                                    value={pipelexGeneratePrompt}
+                                    onChange={(event) => setPipelexGeneratePrompt(event.target.value)}
+                                    className="min-h-40 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                    placeholder="Ex: Cree un canvas pour analyser un contrat. L'utilisateur choisit resume, risques ou clauses importantes. Chaque branche doit lire les documents et produire une reponse claire."
+                                />
+                                <CanvasToolSelector
+                                    value={pipelexGenerateAllowedTools}
+                                    onChange={setPipelexGenerateAllowedTools}
+                                    disabled={pipelexGenerateLoading}
+                                />
+                                {hasDocxTool(pipelexGenerateAllowedTools) && (
+                                    <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                    <div className="mb-2 flex items-center justify-between gap-3">
+                                        <div>
+                                            <p className="text-xs font-medium text-gray-700 dark:text-neutral-200">Template DOCX</p>
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">
+                                                Le Canvas devra produire le JSON attendu par ce rendu SafeDOCX.
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={pipelexGenerateLoading}
+                                            onClick={() => setTemplateGeneratorOpen((open) => !open)}
+                                            className="shrink-0 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                        >
+                                            {templateGeneratorOpen ? "Masquer" : "Generer un template"}
+                                        </button>
+                                    </div>
+                                    <select
+                                        value={selectedDocxTemplateId}
+                                        disabled={pipelexGenerateLoading || docxTemplatesLoading}
+                                        onChange={(event) => setSelectedDocxTemplateId(event.target.value)}
+                                        className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                    >
+                                        {docxTemplates.map((template) => (
+                                            <option key={template.id} value={template.id}>
+                                                {template.title}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {selectedDocxTemplate && (
+                                        <p className="mt-2 text-[11px] text-gray-500 dark:text-neutral-500">
+                                            {selectedDocxTemplate.description} ({templateSummary(selectedDocxTemplate)})
+                                        </p>
+                                    )}
+                                    {templateGeneratorOpen && (
+                                        <div className="mt-3 space-y-2 border-t border-gray-200 pt-3 dark:border-white/10">
+                                            <textarea
+                                                value={templatePrompt}
+                                                onChange={(event) => setTemplatePrompt(event.target.value)}
+                                                className="min-h-20 w-full resize-y rounded-md border border-gray-200 bg-white p-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                                placeholder="Ex: note cabinet avec verdict, tableau des risques, clauses a negocier, citations et annexe."
+                                            />
+                                            <div className="flex flex-wrap gap-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={templateBusy || !templatePrompt.trim()}
+                                                    onClick={() => void generateTemplateDraft()}
+                                                    className="rounded-md bg-gray-900 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                                >
+                                                    Generer
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={templateBusy || !templateDraft}
+                                                    onClick={() => void previewTemplateDraft()}
+                                                    className="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-200"
+                                                >
+                                                    Actualiser apercu
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={templateBusy || !templateDraft}
+                                                    onClick={() => void saveTemplateDraft()}
+                                                    className="rounded-md border border-gray-900 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-900 disabled:opacity-40 dark:border-white/20 dark:bg-white/10 dark:text-neutral-100"
+                                                >
+                                                    Sauvegarder
+                                                </button>
+                                            </div>
+                                            {templateDraft && (
+                                                <div className="space-y-2 rounded-md border border-gray-200 bg-white p-2 dark:border-white/10 dark:bg-[#181817]">
+                                                    <div>
+                                                        <p className="text-xs font-medium text-gray-800 dark:text-neutral-100">{templateDraft.title}</p>
+                                                        <p className="text-[11px] text-gray-500 dark:text-neutral-500">{templateDraft.description}</p>
+                                                    </div>
+                                                    <textarea
+                                                        value={templateInstruction}
+                                                        onChange={(event) => setTemplateInstruction(event.target.value)}
+                                                        className="min-h-16 w-full resize-y rounded-md border border-gray-200 bg-white p-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                                        placeholder="Iterer: mets le tableau avant, style cabinet, ajoute citations..."
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        disabled={templateBusy || !templateInstruction.trim()}
+                                                        onClick={() => void iterateTemplateDraft()}
+                                                        className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
+                                                    >
+                                                        Iterer
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                    </div>
+                                )}
+                                {hasHtmlTemplateTool(pipelexGenerateAllowedTools) && (
+                                    <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                        <div className="mb-2">
+                                            <p className="text-xs font-medium text-gray-700 dark:text-neutral-200">Template HTML projet</p>
+                                            <p className="text-[11px] text-gray-400 dark:text-neutral-500">
+                                                Pipelex produira un JSON, Mike remplira ce HTML de facon deterministe.
+                                            </p>
+                                        </div>
+                                        <div className="grid gap-2 sm:grid-cols-2">
+                                            <select
+                                                value={selectedHtmlTemplateProjectId}
+                                                disabled={pipelexGenerateLoading || htmlTemplatesLoading}
+                                                onChange={(event) => setSelectedHtmlTemplateProjectId(event.target.value)}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                            >
+                                                {projects.map((project) => (
+                                                    <option key={project.id} value={project.id}>
+                                                        {project.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            <select
+                                                value={selectedHtmlTemplateId}
+                                                disabled={pipelexGenerateLoading || htmlTemplatesLoading || htmlTemplates.length === 0}
+                                                onChange={(event) => {
+                                                    setSelectedHtmlTemplateId(event.target.value);
+                                                    const nextTemplate = htmlTemplates.find((template) => template.id === event.target.value) ?? null;
+                                                    const zoneMapping = nextTemplate?.zones?.length
+                                                        ? Object.fromEntries(nextTemplate.zones.map((zone) => [zone.id, {
+                                                            role: defaultRoleForZone(zone),
+                                                            format: defaultFormatForZone(zone),
+                                                            instruction: "",
+                                                            disabled: false,
+                                                        }]))
+                                                        : undefined;
+                                                    onChange({
+                                                        ...value,
+                                                        html_template_document_id: event.target.value || undefined,
+                                                        html_template_project_id: selectedHtmlTemplateProjectId || undefined,
+                                                        html_template_zone_mapping: zoneMapping,
+                                                    });
+                                                }}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                            >
+                                                {htmlTemplates.length === 0 ? (
+                                                    <option value="">Aucun fichier .html</option>
+                                                ) : (
+                                                    htmlTemplates.map((template) => (
+                                                        <option key={template.id} value={template.id}>
+                                                            {template.filename}
+                                                        </option>
+                                                    ))
+                                                )}
+                                            </select>
+                                        </div>
+                                        {selectedHtmlTemplate && (
+                                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                                <p className="text-[11px] text-gray-500 dark:text-neutral-500">
+                                                    {selectedHtmlTemplateZones.length
+                                                        ? `Zones: ${selectedHtmlTemplateZones.map((zone) => zone.id).join(", ")}`
+                                                        : `Variables: ${selectedHtmlTemplateVariables.join(", ") || "aucune"}`}
+                                                </p>
+                                                {selectedHtmlTemplateZones.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            ensureHtmlZoneMapping();
+                                                            setHtmlTemplateMappingOpen(true);
+                                                        }}
+                                                        className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-medium text-gray-700 hover:bg-white dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                                    >
+                                                        Configurer la sortie HTML
+                                                    </button>
+                                                )}
+                                            </div>
+                                        )}
+                                        {selectedHtmlTemplate && !selectedHtmlTemplateHasVariables && (
+                                            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                                Ce fichier HTML est statique : il ne contient aucune variable Mike. Il serait rendu tel quel. Enregistre-le depuis Atelier comme template Canvas, ou ajoute des placeholders comme {"{{{risk_table_html}}}"}.
+                                            </div>
+                                        )}
+                                        {htmlTemplateError && (
+                                            <pre className="mt-2 whitespace-pre-wrap rounded-md border border-red-100 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
+                                                {htmlTemplateError}
+                                            </pre>
+                                        )}
+                                    </div>
+                                )}
+                                {docxTemplateError && (
+                                    <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
+                                        {docxTemplateError}
+                                    </pre>
+                                )}
+                                {pipelexGenerateError && (
+                                    <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
+                                        {pipelexGenerateError}
+                                    </pre>
+                                )}
+                                <div className="flex justify-end gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setPipelexGenerateOpen(false)}
+                                        className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                    >
+                                        Annuler
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={pipelexGenerateLoading || !pipelexGeneratePrompt.trim() || htmlTemplateGenerateInvalid}
+                                        onClick={() => void generateCurrentCanvasWithPipelex()}
+                                        className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                    >
+                                        {pipelexGenerateLoading ? "Creation..." : "Generer"}
+                                    </button>
+                                </div>
+                            </div>
+                            {hasHtmlTemplateTool(pipelexGenerateAllowedTools) ? (
+                                <HtmlTemplatePreview
+                                    template={selectedHtmlTemplate}
+                                    loading={htmlTemplatesLoading}
+                                />
+                            ) : (
+                                <DocxTemplatePreview
+                                    template={hasDocxTool(pipelexGenerateAllowedTools) ? previewTemplate : null}
+                                    sections={hasDocxTool(pipelexGenerateAllowedTools) ? docxPreviewSections : []}
+                                    loading={templateBusy}
+                                />
                             )}
-                            <div className="flex justify-end gap-2">
+                        </div>
+                    </div>
+                </div>
+            )}
+            {htmlTemplateMappingOpen && selectedHtmlTemplate && (
+                <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/35 p-4 backdrop-blur-xs">
+                    <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
+                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                            <div>
+                                <p className="text-sm font-semibold text-gray-900 dark:text-neutral-100">Configurer la sortie HTML</p>
+                                <p className="text-xs text-gray-500 dark:text-neutral-500">{selectedHtmlTemplate.filename}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
                                 <button
                                     type="button"
-                                    onClick={() => setPipelexGenerateOpen(false)}
-                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                    onClick={() => openPipelexEditFromHtmlTemplateConfig()}
+                                    className="rounded-md border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:border-white/20 dark:bg-white dark:text-neutral-950"
                                 >
-                                    Annuler
+                                    Reecrire le prompt Pipelex
                                 </button>
                                 <button
                                     type="button"
-                                    disabled={pipelexGenerateLoading || !pipelexGeneratePrompt.trim()}
-                                    onClick={() => void generateCurrentCanvasWithPipelex()}
-                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                    onClick={() => setHtmlTemplateMappingOpen(false)}
+                                    className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                                 >
-                                    {pipelexGenerateLoading ? "Creation..." : "Generer"}
+                                    Fermer
                                 </button>
                             </div>
+                        </div>
+                        <div className="border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                            <div className="grid gap-2 md:grid-cols-[minmax(160px,0.8fr)_minmax(220px,1fr)_auto]">
+                                <select
+                                    value={selectedHtmlTemplateProjectId}
+                                    disabled={htmlTemplatesLoading || pipelexGenerateLoading || pipelexEditLoading}
+                                    onChange={(event) => setSelectedHtmlTemplateProjectId(event.target.value)}
+                                    className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                >
+                                    {projects.map((project) => (
+                                        <option key={project.id} value={project.id}>
+                                            {project.name}
+                                        </option>
+                                    ))}
+                                </select>
+                                <select
+                                    value={selectedHtmlTemplateId}
+                                    disabled={htmlTemplatesLoading || htmlTemplates.length === 0}
+                                    onChange={(event) => applyHtmlTemplateSelection(event.target.value)}
+                                    className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                >
+                                    {htmlTemplates.length === 0 ? (
+                                        <option value="">Aucun fichier .html</option>
+                                    ) : (
+                                        htmlTemplates.map((template) => (
+                                            <option key={template.id} value={template.id}>
+                                                {template.filename}
+                                            </option>
+                                        ))
+                                    )}
+                                </select>
+                                <label className="inline-flex cursor-pointer items-center justify-center rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]">
+                                    Charger un .html
+                                    <input
+                                        type="file"
+                                        accept=".html,text/html"
+                                        disabled={htmlTemplatesLoading}
+                                        onChange={(event) => {
+                                            void loadHtmlTemplateFileForMapping(event.target.files?.[0] ?? null);
+                                            event.currentTarget.value = "";
+                                        }}
+                                        className="sr-only"
+                                    />
+                                </label>
+                            </div>
+                            {htmlTemplateError && (
+                                <pre className="mt-2 whitespace-pre-wrap rounded-md border border-red-100 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
+                                    {htmlTemplateError}
+                                </pre>
+                            )}
+                        </div>
+                        <div className="grid min-h-0 flex-1 gap-4 overflow-hidden p-4 lg:grid-cols-[420px_1fr]">
+                            <div className="min-h-0 overflow-auto rounded-xl border border-gray-100 bg-gray-50/80 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                <p className="mb-2 text-xs font-medium text-gray-700 dark:text-neutral-200">Zones du template</p>
+                                <div className="space-y-3">
+                                    {selectedHtmlTemplateZones.map((zone) => {
+                                        const mapping = value.html_template_zone_mapping?.[zone.id] ?? {
+                                            role: defaultRoleForZone(zone),
+                                            format: defaultFormatForZone(zone),
+                                            instruction: "",
+                                            disabled: false,
+                                        };
+                                        return (
+                                            <div key={zone.id} className={`rounded-lg border p-3 ${mapping.disabled ? "border-red-200 bg-red-50/70 dark:border-red-400/20 dark:bg-red-400/10" : "border-gray-200 bg-white dark:border-white/10 dark:bg-[#181817]"}`}>
+                                                <div className="mb-2 flex items-start justify-between gap-3">
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-semibold text-gray-900 dark:text-neutral-100">
+                                                            {zone.id} <span className="font-normal text-gray-400">- {zone.label}</span>
+                                                        </p>
+                                                        {zone.preview && <p className="mt-1 line-clamp-2 text-[11px] text-gray-500 dark:text-neutral-500">{zone.preview}</p>}
+                                                        {mapping.disabled && (
+                                                            <p className="mt-1 text-[11px] font-medium text-red-600 dark:text-red-300">
+                                                                Bloc supprime au rendu HTML.
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => updateHtmlZoneMapping(zone.id, { disabled: !mapping.disabled })}
+                                                        className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                                            mapping.disabled
+                                                                ? "border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50 dark:border-emerald-400/30 dark:bg-white/10 dark:text-emerald-200"
+                                                                : "border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-400/30 dark:bg-white/10 dark:text-red-200"
+                                                        }`}
+                                                    >
+                                                        {mapping.disabled ? "Reutiliser" : "Supprimer"}
+                                                    </button>
+                                                </div>
+                                                <div className={`grid gap-2 sm:grid-cols-2 ${mapping.disabled ? "opacity-45" : ""}`}>
+                                                    <label className="space-y-1">
+                                                        <span className="text-[11px] text-gray-500 dark:text-neutral-500">Role</span>
+                                                        <select
+                                                            value={mapping.role}
+                                                            disabled={mapping.disabled}
+                                                            onChange={(event) => updateHtmlZoneMapping(zone.id, { role: event.target.value })}
+                                                            className="w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100"
+                                                        >
+                                                            {HTML_ZONE_ROLES.map((role) => (
+                                                                <option key={role.value} value={role.value}>{role.label}</option>
+                                                            ))}
+                                                        </select>
+                                                    </label>
+                                                    <label className="space-y-1">
+                                                        <span className="text-[11px] text-gray-500 dark:text-neutral-500">Format</span>
+                                                        <select
+                                                            value={mapping.format}
+                                                            disabled={mapping.disabled}
+                                                            onChange={(event) => updateHtmlZoneMapping(zone.id, { format: event.target.value })}
+                                                            className="w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100"
+                                                        >
+                                                            {HTML_ZONE_FORMATS.map((format) => (
+                                                                <option key={format.value} value={format.value}>{format.label}</option>
+                                                            ))}
+                                                        </select>
+                                                    </label>
+                                                </div>
+                                                <textarea
+                                                    value={mapping.instruction ?? ""}
+                                                    disabled={mapping.disabled}
+                                                    onChange={(event) => updateHtmlZoneMapping(zone.id, { instruction: event.target.value })}
+                                                    className={`mt-2 min-h-14 w-full resize-y rounded-md border border-gray-200 bg-white p-2 text-xs text-gray-800 outline-hidden dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100 ${mapping.disabled ? "opacity-45" : ""}`}
+                                                    placeholder="Instruction optionnelle, ex: mettre l'angle avocat ici."
+                                                />
+                                            </div>
+                                        );
+                                    })}
+                                    {!selectedHtmlTemplateZones.length && (
+                                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                            Ce template n'a pas encore de zones neutres. Retourne dans Atelier et clique sur Ajouter variables Canvas.
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                            <HtmlTemplatePreview template={selectedHtmlTemplate} loading={htmlTemplatesLoading} showZones />
                         </div>
                     </div>
                 </div>
             )}
             {pipelexEditOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4 backdrop-blur-xs">
-                    <div className={`w-full overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e] ${pipelexEditPreview ? "max-w-6xl" : "max-w-2xl"}`}>
-                        <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
+                    <div className={`flex max-h-[calc(100vh-2rem)] w-full flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e] ${pipelexEditPreview ? "max-w-7xl" : "max-w-4xl"}`}>
+                        <div className="shrink-0 flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
                                 <p className="text-sm font-medium text-gray-800 dark:text-neutral-100">Modifier Pipelex</p>
                                 <p className="text-xs text-gray-400 dark:text-neutral-500">Genere une proposition, verifie le .mthds, puis applique seulement si c'est bon.</p>
@@ -2468,17 +3740,18 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 onClick={() => {
                                     setPipelexEditOpen(false);
                                     setPipelexEditPreview(null);
+                                    setPipelexEditTemplateLocked(false);
                                 }}
                                 className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
                             >
                                 Fermer
                             </button>
                         </div>
-                        <div className="space-y-3 p-5">
+                        <div className="min-h-0 flex-1 space-y-3 overflow-auto p-5">
                             <textarea
                                 value={pipelexEditInstruction}
                                 onChange={(event) => setPipelexEditInstruction(event.target.value)}
-                                className="min-h-40 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                className="min-h-44 max-h-[44vh] w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
                                 placeholder="Ex: transforme les trois analyses avocat/stratege/froussard en branches PipeParallel, puis ajoute une synthese finale qui consomme les trois sorties."
                             />
                             <CanvasToolSelector
@@ -2486,6 +3759,81 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                 onChange={setPipelexEditAllowedTools}
                                 disabled={pipelexEditLoading || pipelexEditApplying}
                             />
+                            {hasHtmlTemplateTool(pipelexEditAllowedTools) && (
+                                <div className="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                    <p className="mb-2 text-xs font-medium text-gray-700 dark:text-neutral-200">Template HTML conserve</p>
+                                    {pipelexEditTemplateLocked ? (
+                                        <div className="rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300">
+                                            <span className="font-medium text-gray-900 dark:text-neutral-100">
+                                                {selectedHtmlTemplate?.filename ?? "Template HTML actif"}
+                                            </span>
+                                            <span className="ml-2 text-gray-400 dark:text-neutral-500">
+                                                verrouille depuis la configuration HTML
+                                            </span>
+                                        </div>
+                                    ) : (
+                                        <div className="grid gap-2 sm:grid-cols-2">
+                                            <select
+                                                value={selectedHtmlTemplateProjectId}
+                                                disabled={pipelexEditLoading || pipelexEditApplying || htmlTemplatesLoading}
+                                                onChange={(event) => setSelectedHtmlTemplateProjectId(event.target.value)}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                            >
+                                                {projects.map((project) => (
+                                                    <option key={project.id} value={project.id}>
+                                                        {project.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            <select
+                                                value={value.html_template_document_id ?? selectedHtmlTemplateId}
+                                                disabled={pipelexEditLoading || pipelexEditApplying || htmlTemplatesLoading || htmlTemplates.length === 0}
+                                                onChange={(event) => {
+                                                    setSelectedHtmlTemplateId(event.target.value);
+                                                    const nextTemplate = htmlTemplates.find((template) => template.id === event.target.value) ?? null;
+                                                    const zoneMapping = nextTemplate?.zones?.length
+                                                        ? Object.fromEntries(nextTemplate.zones.map((zone) => [zone.id, {
+                                                            role: defaultRoleForZone(zone),
+                                                            format: defaultFormatForZone(zone),
+                                                            instruction: "",
+                                                            disabled: false,
+                                                        }]))
+                                                        : undefined;
+                                                    onChange({
+                                                        ...value,
+                                                        html_template_document_id: event.target.value || undefined,
+                                                        html_template_project_id: selectedHtmlTemplateProjectId || undefined,
+                                                        html_template_zone_mapping: zoneMapping,
+                                                    });
+                                                }}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2.5 py-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100 dark:focus:border-white/25"
+                                            >
+                                                {htmlTemplates.length === 0 ? (
+                                                    <option value="">Aucun fichier .html</option>
+                                                ) : (
+                                                    htmlTemplates.map((template) => (
+                                                        <option key={template.id} value={template.id}>
+                                                            {template.filename}
+                                                        </option>
+                                                    ))
+                                                )}
+                                            </select>
+                                        </div>
+                                    )}
+                                    {selectedHtmlTemplate && (
+                                        <p className="mt-2 text-[11px] text-gray-500 dark:text-neutral-500">
+                                            {selectedHtmlTemplateZones.length
+                                                ? `Zones: ${selectedHtmlTemplateZones.map((zone) => zone.id).join(", ")}`
+                                                : `Variables: ${selectedHtmlTemplateVariables.join(", ") || "aucune"}`}
+                                        </p>
+                                    )}
+                                    {htmlTemplateEditInvalid && (
+                                        <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                            Ce fichier HTML est statique : aucune variable Mike detectee. Il faut le re-sauvegarder depuis Atelier comme template Canvas avant de l'utiliser.
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                             {pipelexEditError && (
                                 <pre className="whitespace-pre-wrap rounded-lg border border-red-100 bg-red-50 p-3 text-xs text-red-700">
                                     {pipelexEditError}
@@ -2515,36 +3863,37 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
                                     </div>
                                 </div>
                             )}
-                            <div className="flex justify-end gap-2">
+                        </div>
+                        <div className="shrink-0 flex justify-end gap-2 border-t border-gray-100 bg-white px-5 py-3 dark:border-white/10 dark:bg-[#1f1f1e]">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setPipelexEditOpen(false);
+                                    setPipelexEditPreview(null);
+                                    setPipelexEditTemplateLocked(false);
+                                }}
+                                className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                            >
+                                Annuler
+                            </button>
+                            {pipelexEditPreview && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setPipelexEditOpen(false);
-                                        setPipelexEditPreview(null);
-                                    }}
-                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                    disabled={pipelexEditApplying || !pipelexEditPreview.pipelex.ok}
+                                    onClick={() => void applyPipelexEditPreview()}
+                                    className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40 dark:border-white/20 dark:bg-white/10 dark:text-neutral-100"
                                 >
-                                    Annuler
+                                    {pipelexEditApplying ? "Application..." : "Appliquer"}
                                 </button>
-                                {pipelexEditPreview && (
-                                    <button
-                                        type="button"
-                                        disabled={pipelexEditApplying || !pipelexEditPreview.pipelex.ok}
-                                        onClick={() => void applyPipelexEditPreview()}
-                                        className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40 dark:border-white/20 dark:bg-white/10 dark:text-neutral-100"
-                                    >
-                                        {pipelexEditApplying ? "Application..." : "Appliquer"}
-                                    </button>
-                                )}
-                                <button
-                                    type="button"
-                                    disabled={pipelexEditLoading || !pipelexEditInstruction.trim()}
-                                    onClick={() => void editCurrentCanvasWithPipelex()}
-                                    className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
-                                >
-                                    {pipelexEditLoading ? "Generation..." : pipelexEditPreview ? "Regenerer une proposition" : "Previsualiser"}
-                                </button>
-                            </div>
+                            )}
+                            <button
+                                type="button"
+                                disabled={pipelexEditLoading || !pipelexEditInstruction.trim()}
+                                onClick={() => void editCurrentCanvasWithPipelex()}
+                                className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                            >
+                                {pipelexEditLoading ? "Generation..." : pipelexEditPreview ? "Regenerer une proposition" : "Previsualiser"}
+                            </button>
                         </div>
                     </div>
                 </div>

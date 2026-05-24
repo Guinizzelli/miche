@@ -18,6 +18,8 @@ import type {
     MikeWorkflow,
     AutomationGenerateResult,
     AutomationVariable,
+    DocxAnalysisTemplate,
+    HtmlTemplateDocument,
     TabularReview,
     TabularReviewDetailOut,
     WorkflowRun,
@@ -427,6 +429,12 @@ export async function uploadProjectDocument(
     );
     if (!response.ok) throw new Error(await response.text());
     return response.json() as Promise<MikeDocument>;
+}
+
+export async function listProjectHtmlTemplates(projectId: string): Promise<HtmlTemplateDocument[]> {
+    return apiRequest<HtmlTemplateDocument[]>(
+        `/projects/${encodeURIComponent(projectId)}/html-templates`,
+    );
 }
 
 export async function uploadStandaloneDocument(
@@ -955,6 +963,10 @@ export async function generateWorkflowWithPipelex(payload: {
     prompt: string;
     model?: string;
     allowed_tools?: string[];
+    docx_template_id?: string;
+    html_template_document_id?: string;
+    html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 }): Promise<{
     flow_config: unknown;
     pipelex: {
@@ -973,6 +985,10 @@ export async function generateWorkflowWithPipelex(payload: {
             prompt: payload.prompt,
             model: payload.model,
             allowed_tools: payload.allowed_tools,
+            docx_template_id: payload.docx_template_id,
+            html_template_document_id: payload.html_template_document_id,
+            html_template_project_id: payload.html_template_project_id,
+            html_template_zone_mapping: payload.html_template_zone_mapping,
         }),
     });
 }
@@ -985,6 +1001,10 @@ export async function editWorkflowWithPipelex(payload: {
     model?: string;
     preview_only?: boolean;
     allowed_tools?: string[];
+    docx_template_id?: string;
+    html_template_document_id?: string;
+    html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 }): Promise<{
     flow_config: unknown;
     current_method?: string;
@@ -1007,7 +1027,279 @@ export async function editWorkflowWithPipelex(payload: {
             model: payload.model,
             preview_only: payload.preview_only,
             allowed_tools: payload.allowed_tools,
+            docx_template_id: payload.docx_template_id,
+            html_template_document_id: payload.html_template_document_id,
+            html_template_project_id: payload.html_template_project_id,
+            html_template_zone_mapping: payload.html_template_zone_mapping,
         }),
+    });
+}
+
+export type PipelexModelAuditItem = {
+    pipe_id: string;
+    description: string;
+    current_model: string;
+    suggested_model: string;
+    risk_level: "low" | "medium" | "high";
+    reason: string;
+    apply: boolean;
+};
+
+export async function auditWorkflowPipelexModels(payload: {
+    workflowId: string;
+    flow_config?: unknown;
+    model?: string;
+}): Promise<{
+    source: "api" | "heuristic";
+    audit_model: string;
+    method: string;
+    items: PipelexModelAuditItem[];
+    summary: {
+        total_pipes: number;
+        proposed_changes: number;
+        auto_apply_changes: number;
+        current_models: string[];
+        suggested_models: string[];
+    };
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/pipelex-model-audit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            flow_config: payload.flow_config,
+            model: payload.model,
+        }),
+    });
+}
+
+export async function applyWorkflowPipelexModels(payload: {
+    workflowId: string;
+    flow_config?: unknown;
+    changes: { pipe_id: string; model: string }[];
+}): Promise<{
+    flow_config: unknown;
+    pipelex: {
+        ok: boolean;
+        method: string;
+        methodPath: string;
+        stdout: string;
+        stderr: string;
+        error?: string;
+    };
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/pipelex-model-apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            flow_config: payload.flow_config,
+            changes: payload.changes,
+        }),
+    });
+}
+
+export async function renderWorkflowHtmlTemplate(payload: {
+    project_id: string;
+    template_document_id: string;
+    data_json: Record<string, unknown> | string;
+    output_title?: string;
+    save_to_project?: boolean;
+}): Promise<{
+    filename: string;
+    html: string;
+    document_id?: string;
+    version_id?: string;
+    version_number?: number | null;
+    download_url?: string;
+}> {
+    return apiRequest("/workflows/render-html-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function convertWorkflowHtmlToPdf(payload: {
+    html: string;
+    filename?: string;
+}): Promise<{ filename: string; mime_type: string; base64: string; bytes: number }> {
+    return apiRequest("/workflows/html-to-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function listDocxAnalysisTemplates(): Promise<DocxAnalysisTemplate[]> {
+    return apiRequest<DocxAnalysisTemplate[]>("/docx-analysis-templates");
+}
+
+export async function generateDocxAnalysisTemplate(payload: {
+    prompt: string;
+    model?: string;
+}): Promise<DocxAnalysisTemplate> {
+    return apiRequest<DocxAnalysisTemplate>("/docx-analysis-templates/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function iterateDocxAnalysisTemplate(payload: {
+    templateId: string;
+    template?: DocxAnalysisTemplate;
+    instruction: string;
+    model?: string;
+}): Promise<DocxAnalysisTemplate> {
+    return apiRequest<DocxAnalysisTemplate>(
+        `/docx-analysis-templates/${payload.templateId}/iterate`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                template: payload.template,
+                instruction: payload.instruction,
+                model: payload.model,
+            }),
+        },
+    );
+}
+
+export async function previewDocxAnalysisTemplate(payload: {
+    templateId: string;
+    template?: DocxAnalysisTemplate;
+    sample_data?: Record<string, unknown>;
+}): Promise<{ sections: unknown[] }> {
+    return apiRequest<{ sections: unknown[] }>(
+        `/docx-analysis-templates/${payload.templateId}/preview`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                template: payload.template,
+                sample_data: payload.sample_data,
+            }),
+        },
+    );
+}
+
+export async function saveDocxAnalysisTemplate(payload: {
+    templateId: string;
+    template: DocxAnalysisTemplate;
+}): Promise<DocxAnalysisTemplate> {
+    return apiRequest<DocxAnalysisTemplate>(
+        `/docx-analysis-templates/${payload.templateId}/save`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ template: payload.template }),
+        },
+    );
+}
+
+export type AtelierMoodboardImage = {
+    id: string;
+    label: string;
+    title?: string;
+    direction_id?: string;
+    data_url: string;
+    revised_prompt?: string | null;
+};
+
+export async function generateAtelierStyleMoodboard(payload: {
+    prompt: string;
+    notes?: string;
+    count?: number;
+    image_model?: string;
+    image_quality?: "medium" | "high";
+    output_format?: string;
+    strong_randomization?: boolean;
+}): Promise<{ images: AtelierMoodboardImage[] }> {
+    return apiRequest<{ images: AtelierMoodboardImage[] }>("/atelier/style-moodboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function optimizeAtelierPrompt(payload: {
+    prompt?: string;
+    notes?: string;
+    target?: "prompt" | "notes" | "both";
+    model?: string;
+}): Promise<{ prompt: string; notes: string; model: string }> {
+    return apiRequest<{ prompt: string; notes: string; model: string }>("/atelier/optimize-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function generateAtelierTestDocx(payload: {
+    style_title: string;
+    profile?: Record<string, unknown>;
+    selected_image_data_url?: string;
+    selected_direction_id?: string;
+    prompt?: string;
+    notes?: string;
+}): Promise<{ filename: string; mime_type: string; base64: string; style_profile?: Record<string, unknown> }> {
+    return apiRequest<{ filename: string; mime_type: string; base64: string; style_profile?: Record<string, unknown> }>("/atelier/test-docx", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function generateAtelierDocwowDocx(payload: {
+    style_title: string;
+    html: string;
+}): Promise<{ filename: string; mime_type: string; base64: string; bytes?: number; canonical_html?: string }> {
+    return apiRequest<{ filename: string; mime_type: string; base64: string; bytes?: number; canonical_html?: string }>("/atelier/test-docx-docwow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function generateAtelierDocwowHtmlFromImage(payload: {
+    selected_image_data_url: string;
+    prompt?: string;
+    notes?: string;
+    direction_title?: string;
+    moodboard_prompt?: string;
+    output_format?: string;
+}): Promise<{ html: string }> {
+    return apiRequest<{ html: string }>("/atelier/docwow-html-from-image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function templateizeAtelierHtml(payload: {
+    html: string;
+    source?: "image" | "prompt" | "html";
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/templateize-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function checkAtelierHtmlTemplate(payload: {
+    html: string;
+}): Promise<{
+    variables: { escaped: string[]; raw: string[] };
+    zones?: unknown[];
+    has_mike_zones?: boolean;
+    has_mike_variables: boolean;
+    unknown_variables: string[];
+    is_standard: boolean;
+}> {
+    return apiRequest("/atelier/check-html-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
     });
 }
 

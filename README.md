@@ -131,6 +131,124 @@ It is a document-centric legal AI workspace with assistant chat, project documen
   internal `flow_config`.
 - Blueprint prompts can write named variables and later prompts can assemble
   those variables into a final response variable.
+- Pipelex Canvas can now be generated with a selected DOCX analysis template.
+- DOCX analysis templates are stored as reusable objects: JSON output schema,
+  template pipe instructions, and SafeDOCX render config.
+- Built-in template presets are available for `Note avocat`, `Synthese client`,
+  and `Tableau risques`.
+- The Canvas creator includes a small template generator: prompt a template,
+  iterate it, preview the rendered section model, then save it to the template
+  library.
+- When a Canvas has `docx_template_id`, Pipelex is instructed to produce a
+  structured JSON final output. SafeDOCX renders from that JSON instead of
+  converting free Markdown into a Word note.
+- Canvas runs launched from either the Canvas UI or assistant chat reuse the
+  stored template choice, so generated DOCX output stays consistent.
+- HTML templates are now supported as a Canvas output mode:
+  - templates are stored as project `.html` documents;
+  - the Canvas stores `html_template_document_id`, `html_template_project_id`,
+    and optional `html_template_zone_mapping`;
+  - Pipelex produces structured JSON, and Mike fills the selected HTML template
+    deterministically after the run;
+  - HTML output is stored in the workflow run history and can be previewed,
+    downloaded, and converted to PDF from the run UI.
+- New neutral-zone HTML template mode:
+  - Atelier templates can expose visual slots through
+    `data-mike-zone-id="zone_1"` and `data-mike-zone-kind="title|text|html|table|list|aside|footer"`;
+  - zones are visual/layout slots, not business concepts;
+  - each Canvas maps those zones to legal/business roles such as title, facts,
+    analysis, risks, clauses, questions, recommendations, or conclusion;
+  - disabled zones are returned as `__MIKE_ZONE_UNUSED__` and removed by the
+    deterministic renderer.
+- HTML Canvas generation now uses two mandatory final Pipelex orchestrators:
+  - `content_orchestrator` normalizes the legal substance into a rich
+    template-independent JSON object;
+  - `template_orchestrator` maps that JSON into the selected template zones or
+    legacy template variables;
+  - this keeps the template responsible for visual form and the workflow
+    responsible for legal content.
+- The Canvas toolbar includes:
+  - `Modifier Pipelex` for natural-language edits to the saved `.mthds`;
+  - `Optimiser les modèles API` to audit PipeLLM model choices and downgrade
+    low-risk blocks from expensive defaults;
+  - `Modifier template` for rewriting the Pipelex prompt with the active HTML
+    template and zone mapping context.
+- Model optimization currently supports a compact OpenAI set:
+  - `gpt-5.5`;
+  - `gpt-5.4`;
+  - `gpt-5.4-mini`;
+  - `gpt-5.4-nano` for manual selection only where appropriate.
+
+Database note for this V1:
+
+- Fresh installs include `docx_analysis_templates` in `backend/schema.sql`.
+- Existing Supabase databases need that table added before custom templates can
+  be saved. The built-in system templates still load even if the table is absent.
+
+### Atelier / HTML Templates
+
+- Dedicated `Atelier` navigation tab for temporary document-template experiments.
+- The Atelier can generate visual moodboards from a prompt, then use the chosen
+  direction to generate HTML templates.
+- Supported template output formats:
+  - A4 document;
+  - dashboard;
+  - mind map;
+  - landscape slide;
+  - legal letter/courrier.
+- A4 templates are generated as print-first HTML:
+  - `@page { size: A4; margin: 0; }`;
+  - `.dw-document` or `.page` owns the page size and inner padding;
+  - current enforced frame uses `width:210mm`, `min-height:297mm`, and
+    `padding:18mm`;
+  - generated A4 HTML is post-processed server-side so the A4 frame is applied
+    even when the model returns a narrower web-like wrapper;
+  - generated A4 templates also receive Docwow-compatible page metadata
+    (`595.3pt x 841.9pt`, `51pt` margins);
+  - the PDF converter no longer adds large margins on top of the template.
+- The Atelier supports four creation modes:
+  - image moodboard -> HTML template;
+  - prompt-only -> HTML template;
+  - existing HTML -> neutral Canvas template;
+  - existing image -> HTML template.
+- Image moodboard generation now has a strong exploration mode:
+  - weak mode lets the style planner derive nearby visual directions;
+  - strong mode forces materially different form families such as academic
+    note, cabinet memo, two-column article, classic letter, modern letter,
+    dashboard, slide, or mind map;
+  - for user prompts such as `lettre`, `courrier`, `lettre de motivation`, or
+    `cover letter`, generated moodboards stay in the letter/correspondence
+    family instead of drifting back to legal-report/risk-table layouts.
+- The Image -> HTML mode can:
+  - upload an image file;
+  - paste an image through a dedicated `Ctrl+V` paste zone, avoiding browser
+    clipboard-read permission issues;
+  - reconstruct a faithful HTML template from the image without injecting the
+    moodboard prompt or default LaTeX style as hidden guidance.
+- Image -> HTML reconstruction now treats the image as the source of truth:
+  - it does not invent tables;
+  - it does not add default `Risk table`, `Verdict`, `Clauses`, or
+    `Recommendations` sections unless they are visible in the source image.
+- Existing HTML can be processed through a technical pass that adds neutral
+  Canvas zones without trying to decide legal meaning.
+- The Atelier includes checks for template variables/zones, and can save the
+  resulting `.html` into a project so it becomes selectable from Canvas.
+- HTML templates can use local premium fonts embedded directly in generated
+  HTML:
+  - `Mike LaTeX` from STIX Two Text for LaTeX-like notes;
+  - `Mike Editorial` from Source Serif 4 for premium readable reports;
+  - `Mike Premium Serif` from Cormorant Garamond for elegant titles and
+    letters;
+  - fonts are inlined as WOFF2 data URLs so local PDF export does not depend on
+    CDN/network availability.
+- The goal is now:
+
+```text
+Atelier = visual structure and reusable HTML template
+Canvas = business workflow and zone mapping
+Pipelex = deterministic orchestration and JSON outputs
+Mike = deterministic HTML render, history, preview, download, PDF export
+```
 
 ### Automatisation
 
@@ -563,6 +681,18 @@ Known V1 limitations:
   `final_output`, not intermediate prompt outputs from multi-prompt canvas runs.
 - Replaced workflow-run model selection with prompt-block model selection.
 - Improved handling of empty model responses and document-heavy prompts.
+- Added HTML run output actions:
+  - preview generated HTML in a modal;
+  - download generated HTML;
+  - download run logs;
+  - convert generated HTML to PDF.
+- HTML-to-PDF conversion uses local Chrome/Edge headless printing instead of
+  third-party web converters:
+  - Edge is preferred on Windows because it has been more stable locally;
+  - automatic browser print headers/footers are disabled;
+  - A4 page sizing is respected from the template;
+  - margins are owned by the generated HTML template, not added later by the
+    converter.
 
 ### Automatisation V1
 
@@ -669,6 +799,16 @@ Known V1 limitations:
   - visual `parallel` blocks currently support prompt branches;
   - nested parallel branches, parallel tool/MCP blocks, and richer branch result schemas are still future work;
   - switch cases still route to one branch, not several branches at once.
+- Canvas HTML templates are V1:
+  - new Atelier templates should use neutral zones, but older templates may
+    still contain semantic `data-mike-bind` / `data-mike-bind-html` variables;
+  - zone detection from arbitrary existing HTML is heuristic and may require
+    manual mapping or template cleanup;
+  - if an old template contains its own `max-width`, nested wrappers, or
+    oversized padding, PDF margins can still look too large until the template
+    is regenerated or re-templateized;
+  - HTML remains the primary visual output for this path; DOCX conversion from
+    HTML is intentionally deferred.
 - Pipelex-backed Canvas runs support deterministic `PipeSequence`,
   `PipeCondition`, and first-pass `PipeParallel` workflows, but the visual
   editor is still a Mike projection of the `.mthds` bundle rather than a full
@@ -866,6 +1006,9 @@ http://localhost:3000
   - `MINIMAX_API_KEY`;
   - `DEEPSEEK_API_KEY`.
 - LibreOffice for DOC/DOCX to PDF conversion.
+- Chrome or Edge for HTML-to-PDF conversion from Canvas/Atelier HTML outputs.
+  On Windows the backend tries Edge first, then Chrome; `CHROME_PATH` can be
+  set to force a specific executable.
 
 ## Validation Commands
 

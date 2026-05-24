@@ -10,9 +10,10 @@ import { downloadFile, uploadFile, storageKey } from "../lib/storage";
 import { docxToPdf, convertedPdfKey } from "../lib/convert";
 import { checkProjectAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
+import { ensureHtmlCanvasTemplate, extractTemplateVariables, extractTemplateZones, type HtmlTemplateZone } from "../lib/htmlTemplates";
 
 export const projectsRouter = Router();
-const ALLOWED_TYPES = new Set(["pdf", "docx", "doc", "typ", "tex"]);
+const ALLOWED_TYPES = new Set(["pdf", "docx", "doc", "typ", "tex", "html"]);
 
 // GET /projects
 projectsRouter.get("/", requireAuth, async (req, res) => {
@@ -308,6 +309,75 @@ projectsRouter.get("/:projectId/documents", requireAuth, async (req, res) => {
   }[];
   await attachActiveVersionPaths(db, docsTyped);
   res.json(docsTyped);
+});
+
+// GET /projects/:projectId/html-templates
+projectsRouter.get("/:projectId/html-templates", requireAuth, async (req, res) => {
+  const userId = res.locals.userId as string;
+  const userEmail = res.locals.userEmail as string | undefined;
+  const { projectId } = req.params;
+  const db = createServerSupabase();
+
+  const access = await checkProjectAccess(projectId, userId, userEmail, db);
+  if (!access.ok)
+    return void res.status(404).json({ detail: "Project not found" });
+
+  const { data: docs, error } = await db
+    .from("documents")
+    .select("id, filename, file_type, status, updated_at, current_version_id")
+    .eq("project_id", projectId)
+    .eq("file_type", "html")
+    .eq("status", "ready")
+    .order("updated_at", { ascending: false });
+  if (error) return void res.status(500).json({ detail: error.message });
+
+  const rows = (docs ?? []) as {
+    id: string;
+    filename: string;
+    updated_at: string | null;
+    current_version_id?: string | null;
+  }[];
+  const versionIds = rows
+    .map((doc) => doc.current_version_id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  const versionById = new Map<string, string>();
+  if (versionIds.length) {
+    const { data: versions } = await db
+      .from("document_versions")
+      .select("id, storage_path")
+      .in("id", versionIds);
+    for (const version of versions ?? []) {
+      if (version.id && version.storage_path) versionById.set(version.id as string, version.storage_path as string);
+    }
+  }
+
+  const result = await Promise.all(rows.map(async (doc) => {
+    let variables = { escaped: [] as string[], raw: [] as string[] };
+    let zones: HtmlTemplateZone[] = [];
+    let html_preview = "";
+    const storagePath = doc.current_version_id ? versionById.get(doc.current_version_id) : null;
+    if (storagePath) {
+      try {
+        const bytes = await downloadFile(storagePath);
+        if (bytes) {
+          html_preview = ensureHtmlCanvasTemplate(Buffer.from(bytes).toString("utf8"));
+          variables = extractTemplateVariables(html_preview);
+          zones = extractTemplateZones(html_preview);
+        }
+      } catch {
+        /* Template listing should not fail because one preview cannot be read. */
+      }
+    }
+    return {
+      id: doc.id,
+      filename: doc.filename,
+      updated_at: doc.updated_at,
+      variables,
+      zones,
+      html_preview,
+    };
+  }));
+  res.json(result);
 });
 
 // POST /projects/:projectId/documents/:documentId — assign or copy existing doc into project
@@ -628,10 +698,13 @@ export async function handleDocumentUpload(
     return void res
       .status(400)
       .json({
-        detail: `Unsupported file type: ${suffix}. Allowed: pdf, docx, doc, typ, tex`,
+        detail: `Unsupported file type: ${suffix}. Allowed: pdf, docx, doc, typ, tex, html`,
       });
 
-  const content = file.buffer;
+  const content =
+    suffix === "html"
+      ? Buffer.from(ensureHtmlCanvasTemplate(file.buffer.toString("utf8")), "utf8")
+      : file.buffer;
   const { data: doc, error: insertErr } = await db
     .from("documents")
     .insert({
@@ -658,6 +731,8 @@ export async function handleDocumentUpload(
         ? "application/pdf"
         : suffix === "typ" || suffix === "tex"
           ? "text/plain; charset=utf-8"
+          : suffix === "html"
+            ? "text/html; charset=utf-8"
         : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     await uploadFile(
       key,
