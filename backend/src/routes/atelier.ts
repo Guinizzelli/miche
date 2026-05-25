@@ -155,23 +155,25 @@ function atelierFormatInstruction(format: AtelierOutputFormat): string {
     return `Output format: LANDSCAPE SLIDE.
 - Create a 16:9 landscape slide template.
 - Use width: 297mm; min-height: 167mm or an equivalent 16:9 print-safe frame.
-- Include @page { size: A4 landscape; margin: 0; } or a clear landscape print rule.
+- Include @page { size: A4 landscape; margin: 12mm; } or a clear landscape print rule.
 - Use large title, strong hierarchy, sparse content, columns/cards suitable for presentation.`;
   }
   if (format === "letter") {
     return `Output format: LETTER / LEGAL CORRESPONDENCE.
 - Create an A4 print-first formal letter/courrier template.
 - Include sender, recipient, date, object, body, closing, signature zones.
-- Use width:210mm; min-height:297mm; padding around 22mm 18mm; @page A4 with margin:0.
+- Use a screen preview wrapper with width:210mm and padding around 22mm 18mm.
+- Use @page { size: A4; margin: 22mm 18mm; } and remove wrapper padding in print.
 - Style should be formal, sober, and suitable for legal correspondence.`;
   }
   return `Output format: A4 DOCUMENT.
 - Create print-first A4 HTML for notes, memos, analyses, or short reports.
-- Use @page { size: A4; margin: 0; }.
-- Use .dw-document or .page width:210mm; min-height:297mm; padding:18mm; box-sizing:border-box.
+- Use @page { size: A4; margin: 18mm; }.
+- Use .dw-document or .page width:210mm; min-height:297mm; padding:18mm; box-sizing:border-box for screen preview only.
 - These A4 margins are strict and invariant for every generated template: 18mm top, right, bottom, left.
 - Do not use a web max-width or extra outer page padding for A4 templates.
-- @media print must make the page occupy A4 cleanly without shrinking into a narrow centered web preview.`;
+- @media print must set .dw-document/.page to width:auto; min-height:auto; margin:0; padding:0; box-shadow:none so margins come from @page on every PDF page.
+- Do not put a very large body section inside a single non-breaking table row. Avoid page-break-inside: avoid on broad tables, table rows, and large content wrappers.`;
 }
 
 type AtelierStyleProfile = {
@@ -449,22 +451,24 @@ atelierRouter.post("/optimize-prompt", requireAuth, async (req, res) => {
       apiKeys: settings.api_keys,
       maxTokens: 1400,
       systemPrompt: `You are a prompt editor for a legal-tech design atelier.
-Rewrite rough French/English user inputs into precise prompts for generating professional legal document moodboards and HTML templates.
+Lightly rewrite rough French/English user inputs into a short, practical visual direction for generating professional document moodboards and HTML templates.
 Return only valid JSON. No markdown.
 Schema:
 {
-  "prompt": "optimized moodboard prompt",
-  "notes": "optimized style notes"
+  "prompt": "short optimized visual direction",
+  "notes": ""
 }
 
 Rules:
 - Preserve the user's intent.
 - Do not add personal names, real companies, or confidential content.
-- Make the prompt concrete: layout, typography, margins, hierarchy, tables, legal note style, density, constraints.
-- Keep it usable for image moodboard generation and later HTML template reconstruction.
-- If target is "prompt", optimize only prompt and keep notes close to the original.
-- If target is "notes", optimize only notes and keep prompt close to the original.
-- If target is "both", optimize both.`,
+- Keep the result close to the user's words and do not over-design.
+- Do not force legal/LaTeX/risk-table style unless the user asked for it.
+- Do not add taste words like "premium", "elegant", "generous margins", "minimalist", or "LaTeX" unless they already appear in the user input.
+- For print documents, say "A4 margins" or "print-safe A4 margins"; never say "generous margins" unless explicitly requested.
+- Mention only the essentials: document type, page format, layout, typography family, density, and one or two constraints.
+- Maximum 32 words for "prompt".
+- Always return "notes" as an empty string.`,
       user: `Target: ${selectedTarget}
 
 Current prompt:
@@ -714,22 +718,43 @@ function fontDataUrl(packageName: string, fileName: string): string | null {
   }
 }
 
+function nodeModuleFontDataUrl(...parts: string[]): string | null {
+  const filePath = path.join(projectRoot(), "frontend", "node_modules", ...parts);
+  try {
+    return `data:font/woff2;base64,${fs.readFileSync(filePath).toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
 function buildLocalPremiumFontCss(): string {
-  const faces = [
-    ["Mike LaTeX", "stix-two-text", "stix-two-text-latin-400-normal.woff2", 400, "normal"],
-    ["Mike LaTeX", "stix-two-text", "stix-two-text-latin-400-italic.woff2", 400, "italic"],
-    ["Mike LaTeX", "stix-two-text", "stix-two-text-latin-700-normal.woff2", 700, "normal"],
+  const fontsourceFaces = [
+    ["Mike Academic", "stix-two-text", "stix-two-text-latin-400-normal.woff2", 400, "normal"],
+    ["Mike Academic", "stix-two-text", "stix-two-text-latin-400-italic.woff2", 400, "italic"],
+    ["Mike Academic", "stix-two-text", "stix-two-text-latin-700-normal.woff2", 700, "normal"],
     ["Mike Editorial", "source-serif-4", "source-serif-4-latin-400-normal.woff2", 400, "normal"],
     ["Mike Editorial", "source-serif-4", "source-serif-4-latin-700-normal.woff2", 700, "normal"],
     ["Mike Premium Serif", "cormorant-garamond", "cormorant-garamond-latin-400-normal.woff2", 400, "normal"],
     ["Mike Premium Serif", "cormorant-garamond", "cormorant-garamond-latin-700-normal.woff2", 700, "normal"],
   ] as const;
-  return faces
-    .map(([family, packageName, fileName, weight, style]) => {
+  const computerModernFaces = [
+    ["Mike LaTeX", "cmu-serif-500-roman.woff2", 400, "normal"],
+    ["Mike LaTeX", "cmu-serif-500-italic.woff2", 400, "italic"],
+    ["Mike LaTeX", "cmu-serif-700-roman.woff2", 700, "normal"],
+    ["Mike LaTeX", "cmu-serif-700-italic.woff2", 700, "italic"],
+  ] as const;
+  return [
+    ...fontsourceFaces.map(([family, packageName, fileName, weight, style]) => {
       const src = fontDataUrl(packageName, fileName);
       if (!src) return "";
       return `@font-face{font-family:"${family}";src:url("${src}") format("woff2");font-weight:${weight};font-style:${style};font-display:swap;}`;
-    })
+    }),
+    ...computerModernFaces.map(([family, fileName, weight, style]) => {
+      const src = nodeModuleFontDataUrl("computer-modern", "fonts", fileName);
+      if (!src) return "";
+      return `@font-face{font-family:"${family}";src:url("${src}") format("woff2");font-weight:${weight};font-style:${style};font-display:swap;}`;
+    }),
+  ]
     .filter(Boolean)
     .join("\n");
 }
@@ -738,8 +763,9 @@ function injectLocalPremiumFonts(html: string): string {
   const fontCss = buildLocalPremiumFontCss();
   if (!fontCss || html.includes("font-family:\"Mike LaTeX\"")) return html;
   const css = `${fontCss}
-:root{--mike-font-latex:"Mike LaTeX","STIX Two Text","Times New Roman",serif;--mike-font-editorial:"Mike Editorial","Source Serif 4","Times New Roman",serif;--mike-font-premium:"Mike Premium Serif","Cormorant Garamond",Georgia,serif;}
+:root{--mike-font-latex:"Mike LaTeX","CMU Serif","Computer Modern Serif","Times New Roman",serif;--mike-font-academic:"Mike Academic","STIX Two Text","Times New Roman",serif;--mike-font-editorial:"Mike Editorial","Source Serif 4","Times New Roman",serif;--mike-font-premium:"Mike Premium Serif","Cormorant Garamond",Georgia,serif;}
 .mike-font-latex{font-family:var(--mike-font-latex);}
+.mike-font-academic{font-family:var(--mike-font-academic);}
 .mike-font-editorial{font-family:var(--mike-font-editorial);}
 .mike-font-premium{font-family:var(--mike-font-premium);}`;
   if (/<\/style>/i.test(html)) return html.replace(/<\/style>/i, `${css}\n</style>`);
@@ -747,11 +773,48 @@ function injectLocalPremiumFonts(html: string): string {
   return `<style>${css}</style>\n${html}`;
 }
 
+const MIKE_DOCUMENT_FONTS = {
+  latex: {
+    family: "Mike LaTeX",
+    fallback: '"CMU Serif","Computer Modern Serif","Times New Roman",serif',
+  },
+  academic: {
+    family: "Mike Academic",
+    fallback: '"STIX Two Text","Times New Roman",serif',
+  },
+  editorial: {
+    family: "Mike Editorial",
+    fallback: '"Source Serif 4","Times New Roman",serif',
+  },
+  premium: {
+    family: "Mike Premium Serif",
+    fallback: '"Cormorant Garamond",Georgia,serif',
+  },
+} as const;
+
+type MikeDocumentFontKey = keyof typeof MIKE_DOCUMENT_FONTS;
+
+function applyLocalDocumentFont(html: string, fontKey: string): string {
+  const font = MIKE_DOCUMENT_FONTS[fontKey as MikeDocumentFontKey] ?? MIKE_DOCUMENT_FONTS.latex;
+  const withFonts = injectLocalPremiumFonts(html);
+  const stack = `"${font.family}",${font.fallback}`;
+  const css = `
+/* Mike document font override */
+html, body, .dw-document, .page {
+  font-family: ${stack} !important;
+}
+h1, h2, h3, h4, h5, h6, table, th, td, p, li, blockquote {
+  font-family: inherit !important;
+}`;
+  if (/<\/head>/i.test(withFonts)) return withFonts.replace(/<\/head>/i, `<style>${css}</style>\n</head>`);
+  return `<style>${css}</style>\n${withFonts}`;
+}
+
 function enforceA4HtmlFrame(html: string): string {
   html = injectLocalPremiumFonts(html);
   const a4Css = `
 /* Mike enforced A4 frame */
-@page { size: A4; margin: 0; }
+@page { size: A4; margin: 18mm; }
 html, body { margin: 0 !important; padding: 0 !important; }
 .dw-document, .page {
   width: 210mm !important;
@@ -764,13 +827,17 @@ html, body { margin: 0 !important; padding: 0 !important; }
 @media print {
   body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
   .dw-document, .page {
-    width: 210mm !important;
-    min-height: 297mm !important;
+    width: auto !important;
+    min-height: auto !important;
     margin: 0 !important;
-    padding: 18mm !important;
+    padding: 0 !important;
     box-shadow: none !important;
     transform: none !important;
     zoom: 1 !important;
+  }
+  .dw-table, .dw-tr, .dw-td, .section-table {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
   }
 }`;
   let next = html;
@@ -993,13 +1060,15 @@ Critical constraints:
   - use explicit widths in pt or percentages on tables/cells.
 - Avoid CSS grid, flex, absolute positioning, transforms, shadows, external fonts, remote images, SVG, scripts other than docwow-style-meta, CSS variables, and advanced selectors.
 - Avoid border-radius if the shape matters in DOCX.
+- Do not set page-break-inside: avoid on broad tables, table rows, or large content wrappers. It creates blank PDF pages when long sections move as one block.
 - Use placeholder content only. Do not include personal names, companies, or confidential content.
 - Use exact A4 sizing:
-  - @page { size: A4; margin: 0; }
-  - .dw-document or .page width: 210mm; min-height: 297mm; padding: 18mm; box-sizing: border-box; margin: 0 auto;
-  - A4 margins are strict and invariant: 18mm on all sides. Do not vary margins by moodboard.
+  - @page { size: A4; margin: 18mm; }
+  - .dw-document or .page width: 210mm; min-height: 297mm; padding: 18mm; box-sizing: border-box; margin: 0 auto for screen preview.
+  - @media print must set .dw-document/.page to width:auto; min-height:auto; margin:0; padding:0; box-shadow:none.
+  - A4 margins are strict and invariant: 18mm on all sides and must come from @page in print.
   - do not add max-width, transform:scale, zoom, viewport-width sizing, or extra outer wrappers that shrink the A4 page.
-  - @media print { body { margin:0; background:white; } .dw-document, .page { width:210mm; min-height:297mm; margin:0; box-shadow:none; } }
+  - @media print { body { margin:0; background:white; } .dw-document, .page { width:auto; min-height:auto; margin:0; padding:0; box-shadow:none; } }
 - Never use fixed web widths like 680px, 760px, max-width: 595px, or percentage wrappers that shrink on print.
 - Body may center the page for screen preview, but print CSS must make the page occupy A4 cleanly.
 - Keep legal-note/professional-document style.
@@ -1011,8 +1080,8 @@ Recommended skeleton:
 <meta charset="UTF-8">
 <style>
 .dw-document { width:210mm; min-height:297mm; margin:0 auto; background:#fff; color:#111; font-family:"Mike LaTeX","Times New Roman", Times, serif; font-size:11pt; line-height:1.25; padding:18mm; box-sizing:border-box; }
-@page { size:A4; margin:0; }
-@media print { body{margin:0;background:#fff}.dw-document{width:210mm;min-height:297mm;margin:0;box-shadow:none} }
+@page { size:A4; margin:18mm; }
+@media print { body{margin:0;background:#fff}.dw-document{width:auto;min-height:auto;margin:0;padding:0;box-shadow:none} }
 .dw-p { margin:0 0 8pt 0; padding:0; }
 .dw-r { white-space:pre-wrap; }
 .dw-table { border-collapse:collapse; width:100%; margin:8pt 0; table-layout:fixed; }
@@ -1076,13 +1145,15 @@ The HTML must be optimized for docwow and Word conversion:
 - Local premium fonts are available in generated HTML: "Mike LaTeX" for LaTeX-like notes, "Mike Editorial" for premium readable reports, and "Mike Premium Serif" for elegant titles/letters.
 - Prefer "Mike LaTeX" when the user asks for LaTeX, academic, doctrinal, or note style.
 - Include data-dw-page-width, data-dw-page-height, data-dw-margin-* attributes on .dw-document.
-- Include @page { size: A4; margin: 0; } and @media print rules so browser PDF export uses the full A4 page.
-- .dw-document must use width:210mm; min-height:297mm; padding:18mm; box-sizing:border-box.
+- Include @page { size: A4; margin: 18mm; } and @media print rules so every PDF page keeps real margins.
+- .dw-document must use width:210mm; min-height:297mm; padding:18mm; box-sizing:border-box for screen preview.
 - A4 margins are strict and invariant: 18mm on all sides. Do not vary margins by style.
-- The HTML must not rely on the PDF converter for margins: never add @page margins other than 0 for A4 templates.
+- The HTML must not rely on the PDF converter for margins: the PDF margins must come from @page.
+- In @media print, set .dw-document/.page to width:auto; min-height:auto; margin:0; padding:0; box-shadow:none.
 - Never use fixed web widths like 680px, 760px, max-width:595px, or a centered narrow wrapper for the printable page.
 - Include a <script type="application/docwow-style-meta"> JSON block defining Normal, Title, Subtitle, Heading1, Heading2 styles.
 - Use tables for two-column layouts, author blocks, callouts, and risk tables.
+- Do not set page-break-inside: avoid on large table rows or large content wrappers.
 - Use font sizes and spacing in pt.
 - Avoid CSS grid, flex, absolute positioning, transforms, shadows, external fonts, remote images, SVG, scripts other than docwow-style-meta, CSS variables, and advanced selectors.
 - Use placeholder content only. Do not include personal names, companies, or confidential content.
@@ -1602,6 +1673,125 @@ atelierRouter.post("/templateize-html", requireAuth, async (req, res) => {
     res.json({ html: templateHtml, variables, zones });
   } catch (error) {
     console.error("[atelier] templateize_html_error", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+atelierRouter.post("/apply-font", requireAuth, async (req, res) => {
+  try {
+    const { html, font } = req.body as { html?: string; font?: string };
+    if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
+    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier font tool." });
+    const fontKey = font && font in MIKE_DOCUMENT_FONTS ? font : "latex";
+    res.json({ html: applyLocalDocumentFont(html, fontKey), font: fontKey });
+  } catch (error) {
+    console.error("[atelier] apply_font_error", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+atelierRouter.post("/edit-html", requireAuth, async (req, res) => {
+  try {
+    const userId = res.locals.userId as string;
+    const startedAt = Date.now();
+    const { html, prompt, preserve_variables, output_format } = req.body as {
+      html?: string;
+      prompt?: string;
+      preserve_variables?: boolean;
+      output_format?: string;
+    };
+    if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
+    if (!prompt?.trim()) return void res.status(400).json({ detail: "prompt is required" });
+    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier editor." });
+    if (prompt.length > 4_000) return void res.status(400).json({ detail: "prompt is too long for the Atelier editor." });
+
+    const settings = await getUserModelSettings(userId, createServerSupabase());
+    const model = resolveModel(settings.tabular_model || DEFAULT_MAIN_MODEL, settings.tabular_model || DEFAULT_MAIN_MODEL);
+    const preserveVariables = preserve_variables !== false;
+    const beforeVariables = extractTemplateVariables(html);
+    const beforeZones = extractTemplateZones(html);
+    console.info("[atelier] edit_html_start", {
+      user_id: userId,
+      model,
+      preserve_variables: preserveVariables,
+      html_length: html.length,
+      prompt_length: prompt.length,
+      zones: beforeZones.length,
+      variables: beforeVariables,
+    });
+
+    const output = await completeText({
+      model,
+      apiKeys: settings.api_keys,
+      maxTokens: 12000,
+      systemPrompt: `You are Mike's HTML template editor.
+Return only a complete HTML document. No markdown.
+
+Goal:
+- Modify the provided HTML according to the user's instruction.
+- Preserve the visual document nature: clean HTML/CSS, no external assets, no scripts.
+- Do not rewrite the whole document if a targeted edit is enough.
+
+Variable safety mode:
+${preserveVariables
+  ? `- PRESERVE VARIABLES IS ON.
+- You must preserve every existing Mike binding: data-mike-zone-id, data-mike-zone-kind, data-mike-zone-label, data-mike-zone-required, data-mike-bind, data-mike-bind-html, {{variables}}, and {{{variables}}}.
+- You may move a bound element only if the binding attributes stay attached to the same logical visual zone.
+- Do not rename zone ids or variable names.
+- Do not remove hidden Canvas metadata.`
+  : `- PRESERVE VARIABLES IS OFF.
+- You may simplify, rename, remove, or recreate Mike bindings if useful.
+- Still avoid visible unresolved {{variables}} unless the user explicitly asks for visible placeholders.`}
+
+Rules:
+- Keep the final HTML valid and complete.
+- If the format is A4, keep a print-safe A4 page with normal margins, not generous margins.
+- If the user asks for style changes, change typography, spacing, hierarchy, colors, columns, tables, or section rhythm.
+- If the user asks for content changes, use neutral placeholder content only; never add real personal data.`,
+      user: `Output format: ${normalizeAtelierOutputFormat(output_format)}
+
+User modification request:
+${prompt.trim()}
+
+HTML:
+${html}`,
+    });
+    let edited = extractHtmlDocument(output);
+    edited = normalizeAtelierOutputFormat(output_format) === "a4" ? enforceA4HtmlFrame(edited) : injectLocalPremiumFonts(edited);
+
+    const afterVariables = extractTemplateVariables(edited);
+    const afterZones = extractTemplateZones(edited);
+    if (preserveVariables) {
+      const missingZones = beforeZones
+        .map((zone) => zone.id)
+        .filter((id) => !afterZones.some((zone) => zone.id === id));
+      const missingEscaped = beforeVariables.escaped.filter((name) => !afterVariables.escaped.includes(name));
+      const missingRaw = beforeVariables.raw.filter((name) => !afterVariables.raw.includes(name));
+      if (missingZones.length || missingEscaped.length || missingRaw.length) {
+        return void res.status(422).json({
+          detail: `HTML edit removed protected Mike binding(s): ${[
+            missingZones.length ? `zones ${missingZones.join(", ")}` : "",
+            missingEscaped.length ? `text variables ${missingEscaped.join(", ")}` : "",
+            missingRaw.length ? `html variables ${missingRaw.join(", ")}` : "",
+          ].filter(Boolean).join("; ")}`,
+        });
+      }
+    }
+
+    console.info("[atelier] edit_html_done", {
+      user_id: userId,
+      elapsed_ms: Date.now() - startedAt,
+      html_length: edited.length,
+      zones: afterZones.length,
+      variables: afterVariables,
+    });
+    res.json({ html: edited, variables: afterVariables, zones: afterZones });
+  } catch (error) {
+    console.error("[atelier] edit_html_error", {
       message: error instanceof Error ? error.message : String(error),
     });
     res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });

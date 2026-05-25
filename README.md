@@ -173,6 +173,12 @@ It is a document-centric legal AI workspace with assistant chat, project documen
     low-risk blocks from expensive defaults;
   - `Modifier template` for rewriting the Pipelex prompt with the active HTML
     template and zone mapping context.
+- The HTML output configuration modal can auto-optimize zone mapping from the
+  active workflow context and a screenshot of the visible template zones, then
+  lets the user adjust or disable zones manually.
+- Changing the active HTML template preserves existing per-pipe model choices
+  where pipe names still match, so template iteration does not wipe model
+  optimization work.
 - Model optimization currently supports a compact OpenAI set:
   - `gpt-5.5`;
   - `gpt-5.4`;
@@ -197,15 +203,24 @@ Database note for this V1:
   - landscape slide;
   - legal letter/courrier.
 - A4 templates are generated as print-first HTML:
-  - `@page { size: A4; margin: 0; }`;
-  - `.dw-document` or `.page` owns the page size and inner padding;
-  - current enforced frame uses `width:210mm`, `min-height:297mm`, and
+  - `@page { size: A4; margin: 18mm; }` owns the real PDF margins;
+  - `.dw-document` or `.page` owns the screen preview frame and inner padding;
+  - current enforced preview frame uses `width:210mm`, `min-height:297mm`, and
     `padding:18mm`;
+  - print CSS resets `.dw-document` / `.page` to `width:auto`,
+    `min-height:auto`, `margin:0`, and `padding:0`, so every PDF page keeps
+    true page margins instead of only the first page;
   - generated A4 HTML is post-processed server-side so the A4 frame is applied
     even when the model returns a narrower web-like wrapper;
   - generated A4 templates also receive Docwow-compatible page metadata
     (`595.3pt x 841.9pt`, `51pt` margins);
-  - the PDF converter no longer adds large margins on top of the template.
+  - the PDF converter no longer injects browser margins on top of the template;
+  - rendered Canvas HTML receives a final A4 print-normalization guard, so older
+    saved templates with `@page margin:0` are safer when exported to PDF;
+  - broad table rows and large content wrappers are forced to allow page breaks,
+    avoiding the huge blank-page effect caused by `page-break-inside: avoid`;
+  - table zones that receive a complete `<table>` replace the original table
+    element instead of producing invalid nested tables.
 - The Atelier supports four creation modes:
   - image moodboard -> HTML template;
   - prompt-only -> HTML template;
@@ -231,6 +246,16 @@ Database note for this V1:
     `Recommendations` sections unless they are visible in the source image.
 - Existing HTML can be processed through a technical pass that adds neutral
   Canvas zones without trying to decide legal meaning.
+- Existing HTML can also be modified from the Atelier with variables protected by
+  default; edits create a pending preview and only overwrite the active HTML when
+  the user confirms.
+- The Atelier includes a dedicated font action for local document fonts:
+  `Mike LaTeX`, `Mike Editorial`, and `Mike Premium Serif`.
+- The Atelier UI has been simplified around three main paths:
+  - create from prompt;
+  - create from image;
+  - modify HTML;
+  with advanced settings collapsed behind a compact options panel.
 - The Atelier includes checks for template variables/zones, and can save the
   resulting `.html` into a project so it becomes selectable from Canvas.
 - HTML templates can use local premium fonts embedded directly in generated

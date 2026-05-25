@@ -21,8 +21,8 @@ export const metadata: Metadata = {
         "AI-powered legal document analysis and contract review platform.",
     icons: {
         icon: [
-            { url: "/icon.svg", type: "image/svg+xml" },
-            { url: "/favicon.ico" },
+            { url: "/icon.svg?v=20260525-blue-petals", type: "image/svg+xml" },
+            { url: "/favicon.ico?v=20260525-blue-petals", type: "image/x-icon" },
         ],
         apple: "/apple-touch-icon.png",
     },

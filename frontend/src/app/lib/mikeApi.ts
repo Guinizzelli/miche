@@ -1072,6 +1072,32 @@ export async function auditWorkflowPipelexModels(payload: {
     });
 }
 
+export async function autoMapWorkflowHtmlZones(payload: {
+    workflowId: string;
+    flow_config?: unknown;
+    html_template_document_id?: string;
+    html_template_project_id?: string;
+    current_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
+    canvas_prompt?: string;
+}): Promise<{
+    model: string;
+    mapping: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
+    notes?: string;
+    screenshot_data_url?: string;
+}> {
+    return apiRequest(`/workflows/${payload.workflowId}/html-zone-mapping-auto`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            flow_config: payload.flow_config,
+            html_template_document_id: payload.html_template_document_id,
+            html_template_project_id: payload.html_template_project_id,
+            current_mapping: payload.current_mapping,
+            canvas_prompt: payload.canvas_prompt,
+        }),
+    });
+}
+
 export async function applyWorkflowPipelexModels(payload: {
     workflowId: string;
     flow_config?: unknown;
@@ -1280,6 +1306,30 @@ export async function templateizeAtelierHtml(payload: {
     source?: "image" | "prompt" | "html";
 }): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
     return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/templateize-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function editAtelierHtml(payload: {
+    html: string;
+    prompt: string;
+    preserve_variables?: boolean;
+    output_format?: string;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/edit-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function applyAtelierDocumentFont(payload: {
+    html: string;
+    font: "latex" | "academic" | "editorial" | "premium";
+}): Promise<{ html: string; font: string }> {
+    return apiRequest<{ html: string; font: string }>("/atelier/apply-font", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

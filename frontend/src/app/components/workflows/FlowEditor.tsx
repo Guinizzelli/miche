@@ -22,6 +22,7 @@ import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
 import {
     applyWorkflowPipelexModels,
     auditWorkflowPipelexModels,
+    autoMapWorkflowHtmlZones,
     editWorkflowWithPipelex,
     generateDocxAnalysisTemplate,
     generateWorkflowWithPipelex,
@@ -737,6 +738,8 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
     const [htmlTemplateError, setHtmlTemplateError] = useState("");
     const [selectedHtmlTemplateId, setSelectedHtmlTemplateId] = useState(value.html_template_document_id ?? "");
     const [htmlTemplateMappingOpen, setHtmlTemplateMappingOpen] = useState(false);
+    const [htmlTemplateAutoMappingLoading, setHtmlTemplateAutoMappingLoading] = useState(false);
+    const [htmlTemplateAutoMappingNote, setHtmlTemplateAutoMappingNote] = useState("");
     const [templateGeneratorOpen, setTemplateGeneratorOpen] = useState(false);
     const [templatePrompt, setTemplatePrompt] = useState("");
     const [templateInstruction, setTemplateInstruction] = useState("");
@@ -1000,8 +1003,39 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         onChange({ ...value, html_template_zone_mapping: next });
     }
 
+    async function autoOptimizeHtmlZoneMapping() {
+        if (!workflowId || !selectedHtmlTemplateId || !selectedHtmlTemplateProjectId || !selectedHtmlTemplateZones.length) return;
+        setHtmlTemplateAutoMappingLoading(true);
+        setHtmlTemplateError("");
+        setHtmlTemplateAutoMappingNote("Capture du preview et optimisation avec GPT-5.4 mini...");
+        try {
+            const currentMapping = ensureHtmlZoneMapping();
+            const result = await autoMapWorkflowHtmlZones({
+                workflowId,
+                flow_config: value,
+                html_template_document_id: selectedHtmlTemplateId,
+                html_template_project_id: selectedHtmlTemplateProjectId,
+                current_mapping: currentMapping,
+                canvas_prompt: pipelexGeneratePrompt || pipelexEditInstruction || value.pipelex_mthds || "",
+            });
+            onChange({
+                ...value,
+                html_template_document_id: selectedHtmlTemplateId,
+                html_template_project_id: selectedHtmlTemplateProjectId,
+                html_template_zone_mapping: result.mapping,
+            });
+            setHtmlTemplateAutoMappingNote(result.notes?.trim() || `Assignation optimisee avec ${result.model}.`);
+        } catch (error) {
+            setHtmlTemplateAutoMappingNote("");
+            setHtmlTemplateError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setHtmlTemplateAutoMappingLoading(false);
+        }
+    }
+
     function applyHtmlTemplateSelection(templateId: string, projectId = selectedHtmlTemplateProjectId) {
         setSelectedHtmlTemplateId(templateId);
+        setHtmlTemplateAutoMappingNote("");
         const nextTemplate = htmlTemplates.find((template) => template.id === templateId) ?? null;
         const zoneMapping = nextTemplate?.zones?.length
             ? Object.fromEntries(nextTemplate.zones.map((zone) => [zone.id, {
@@ -3576,6 +3610,14 @@ Regles obligatoires :
                             <div className="flex items-center gap-2">
                                 <button
                                     type="button"
+                                    onClick={() => void autoOptimizeHtmlZoneMapping()}
+                                    disabled={htmlTemplateAutoMappingLoading || !workflowId || !selectedHtmlTemplateZones.length}
+                                    className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 disabled:opacity-40 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100"
+                                >
+                                    {htmlTemplateAutoMappingLoading ? "Auto-mapping..." : "Auto optimiser"}
+                                </button>
+                                <button
+                                    type="button"
                                     onClick={() => openPipelexEditFromHtmlTemplateConfig()}
                                     className="rounded-md border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:border-white/20 dark:bg-white dark:text-neutral-950"
                                 >
@@ -3638,6 +3680,11 @@ Regles obligatoires :
                                 <pre className="mt-2 whitespace-pre-wrap rounded-md border border-red-100 bg-red-50 p-2 text-[11px] text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
                                     {htmlTemplateError}
                                 </pre>
+                            )}
+                            {htmlTemplateAutoMappingNote && !htmlTemplateError && (
+                                <div className="mt-2 rounded-md border border-emerald-100 bg-emerald-50 p-2 text-[11px] text-emerald-800 dark:border-emerald-300/20 dark:bg-emerald-400/10 dark:text-emerald-100">
+                                    {htmlTemplateAutoMappingNote}
+                                </div>
                             )}
                         </div>
                         <div className="grid min-h-0 flex-1 gap-4 overflow-hidden p-4 lg:grid-cols-[420px_1fr]">

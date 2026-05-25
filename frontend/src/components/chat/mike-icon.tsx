@@ -64,48 +64,38 @@ function Blades({
     return (
         <g transform="translate(250, 250)">
             {DEGREES.map((deg, index) => {
+                const isRedPetal = index < 4;
+                const isBluePetal = index >= 5 && index <= 7;
                 const accent =
-                    index < 4
+                    isRedPetal
                         ? "#ef4135"
-                        : index === 4
-                          ? "#fecaca"
-                          : index === 5
-                            ? "#fee2e2"
-                          : index === 6
-                            ? "#0055a4"
-                            : index === 7
-                              ? "#bfdbfe"
-                              : index === 8
-                                ? "#bfdbfe"
-                                : "#ffffff";
+                        : isBluePetal
+                          ? "#0055a4"
+                          : index === 4
+                            ? "#fecaca"
+                            : index === 8
+                              ? "#dbeafe"
+                              : "#ffffff";
                 const baseFill =
-                    index < 4
+                    isRedPetal
                         ? "#fff0f0"
+                        : isBluePetal
+                          ? "#dbeafe"
                         : index === 4
                           ? "#fff8f8"
-                          : index === 5
-                          ? "#fffafa"
-                          : index === 6
-                            ? "#dbeafe"
-                            : index === 7
-                              ? "#eef6ff"
-                              : index === 8
-                                ? "#eef6ff"
-                                : "#ffffff";
+                          : index === 8
+                            ? "#eef6ff"
+                            : "#ffffff";
                 const accentOpacity =
-                    index < 4
+                    isRedPetal
                         ? 0.66
+                        : isBluePetal
+                          ? 0.58
                         : index === 4
                           ? 0.38
-                          : index === 5
-                            ? 0.24
-                          : index === 6
-                            ? 0.58
-                            : index === 7
-                              ? 0.34
-                              : index === 8
-                                ? 0.34
-                                : 0.72;
+                          : index === 8
+                            ? 0.34
+                            : 0.72;
 
                 return (
                     <g
@@ -128,34 +118,26 @@ function Blades({
                             <use
                                 href={`#${ids.blade}`}
                                 fill={
-                                    index < 4
+                                    isRedPetal
                                         ? "#fee2e2"
+                                        : isBluePetal
+                                          ? "#60a5fa"
                                         : index === 4
                                           ? "#fca5a5"
-                                          : index === 5
-                                            ? "#fecaca"
-                                          : index === 6
-                                            ? "#60a5fa"
-                                            : index === 7
-                                              ? "#bfdbfe"
-                                              : index === 8
-                                                ? "#bfdbfe"
-                                                : "#ffffff"
+                                          : index === 8
+                                            ? "#bfdbfe"
+                                            : "#ffffff"
                                 }
                                 fillOpacity={
-                                    index < 4
+                                    isRedPetal
                                         ? 0.16
+                                        : isBluePetal
+                                          ? 0.22
                                         : index === 4
                                           ? 0.22
-                                          : index === 5
-                                            ? 0.14
-                                          : index === 6
-                                            ? 0.22
-                                            : index === 7
-                                              ? 0.16
-                                              : index === 8
-                                                ? 0.16
-                                                : 0.2
+                                          : index === 8
+                                            ? 0.16
+                                            : 0.2
                                 }
                             />
                         ) : null}
