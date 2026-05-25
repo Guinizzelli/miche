@@ -12,7 +12,7 @@ import {
   type HtmlTemplateZone,
   type HtmlTemplateVariables,
 } from "../lib/htmlTemplates";
-import { htmlToPdfBuffer } from "../lib/htmlPdf";
+import { htmlToPdfBuffer, htmlToPngBuffer } from "../lib/htmlPdf";
 
 function getAdminClient() {
   return createClient(
@@ -176,6 +176,22 @@ type WorkflowAccess =
 
 type HtmlTemplateZoneMapping = Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
 
+const HTML_ZONE_ROLE_VALUES = new Set([
+  "title",
+  "subtitle",
+  "executive_summary",
+  "facts",
+  "analysis",
+  "risks",
+  "clauses",
+  "questions",
+  "recommendations",
+  "conclusion",
+  "free",
+]);
+
+const HTML_ZONE_FORMAT_VALUES = new Set(["text", "html", "table", "list", "title", "aside", "footer"]);
+
 type PipeModelAuditItem = {
   pipe_id: string;
   description: string;
@@ -290,6 +306,180 @@ function extractJsonObjectFromText(raw: string): unknown {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+function extractResponseText(json: unknown): string {
+  if (!json || typeof json !== "object") return "";
+  const root = json as Record<string, unknown>;
+  if (typeof root.output_text === "string") return root.output_text;
+  const chunks: string[] = [];
+  const output = Array.isArray(root.output) ? root.output : [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = Array.isArray((item as Record<string, unknown>).content)
+      ? ((item as Record<string, unknown>).content as unknown[])
+      : [];
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const value = part as Record<string, unknown>;
+      if (typeof value.text === "string") chunks.push(value.text);
+      if (typeof value.output_text === "string") chunks.push(value.output_text);
+    }
+  }
+  return chunks.join("\n").trim();
+}
+
+function htmlTemplatePreviewWithZones(html: string): string {
+  const zoneStyle = `<style id="mike-zone-debug-style">
+[data-mike-zone-id]{position:relative!important;outline:2px solid #10b981!important;outline-offset:3px!important;background-image:linear-gradient(rgba(16,185,129,.08),rgba(16,185,129,.08))!important}
+[data-mike-zone-id]::before{content:attr(data-mike-zone-id) " · " attr(data-mike-zone-kind);position:absolute;top:-22px;left:0;z-index:999999;background:#10b981;color:#fff;font:700 11px/1.2 Arial,sans-serif;padding:4px 6px;border-radius:4px;letter-spacing:0;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.16)}
+</style>`;
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${zoneStyle}</head>`);
+  return `${zoneStyle}${html}`;
+}
+
+function defaultRoleForHtmlZone(zone: HtmlTemplateZone): string {
+  const text = `${zone.id} ${zone.kind} ${zone.label} ${zone.preview}`.toLowerCase();
+  if (zone.kind === "title" || text.includes("titre") || text.includes("title")) return "title";
+  if (text.includes("sous") || text.includes("subtitle")) return "subtitle";
+  if (text.includes("risque") || text.includes("risk")) return "risks";
+  if (text.includes("clause")) return "clauses";
+  if (text.includes("question")) return "questions";
+  if (text.includes("recommand") || text.includes("action")) return "recommendations";
+  if (text.includes("conclu")) return "conclusion";
+  if (text.includes("fait") || text.includes("fact")) return "facts";
+  if (text.includes("resume") || text.includes("synth")) return "executive_summary";
+  return zone.kind === "table" ? "risks" : zone.kind === "list" ? "recommendations" : "analysis";
+}
+
+function defaultFormatForHtmlZone(zone: HtmlTemplateZone): string {
+  return zone.kind === "title" || zone.kind === "text" || zone.kind === "footer" ? zone.kind : zone.kind;
+}
+
+function normalizeHtmlZoneAutoMapping(raw: unknown, zones: HtmlTemplateZone[], current: HtmlTemplateZoneMapping = {}): HtmlTemplateZoneMapping {
+  const mappingRaw = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as { mapping?: unknown }).mapping
+    : null;
+  const mappingObject = mappingRaw && typeof mappingRaw === "object" && !Array.isArray(mappingRaw)
+    ? mappingRaw as Record<string, unknown>
+    : {};
+  const next: HtmlTemplateZoneMapping = {};
+  for (const zone of zones) {
+    const entry = mappingObject[zone.id];
+    const object = entry && typeof entry === "object" && !Array.isArray(entry)
+      ? entry as Record<string, unknown>
+      : {};
+    const role = typeof object.role === "string" && HTML_ZONE_ROLE_VALUES.has(object.role)
+      ? object.role
+      : current[zone.id]?.role ?? defaultRoleForHtmlZone(zone);
+    const format = typeof object.format === "string" && HTML_ZONE_FORMAT_VALUES.has(object.format)
+      ? object.format
+      : current[zone.id]?.format ?? defaultFormatForHtmlZone(zone);
+    const instruction = typeof object.instruction === "string"
+      ? object.instruction.trim()
+      : current[zone.id]?.instruction ?? "";
+    const disabled = typeof object.disabled === "boolean"
+      ? object.disabled
+      : current[zone.id]?.disabled ?? false;
+    next[zone.id] = { role, format, instruction, disabled };
+  }
+  return next;
+}
+
+function compactWorkflowContextForHtmlMapping(flowConfig: { version: 1; steps: never[]; pipelex_mthds?: string }, title: string): string {
+  const method = flowConfig.pipelex_mthds?.trim()
+    || flowConfigWithStoredMthds(flowConfig, title).pipelex_mthds
+    || "";
+  if (!method.trim()) return "";
+
+  const sections = method
+    .split(/\n(?=\[pipe\.[^\]]+\])/g)
+    .map((section) => {
+      const id = section.match(/^\[pipe\.([^\]]+)\]/m)?.[1] ?? "";
+      const type = parsePipelexStringField(section, "type") ?? "";
+      const description = parsePipelexStringField(section, "description") ?? "";
+      const prompt = section.match(/prompt\s*=\s*("""|''')([\s\S]*?)\1/m)?.[2]?.trim() ?? "";
+      return [
+        id ? `pipe=${id}` : "",
+        type ? `type=${type}` : "",
+        description ? `description=${description}` : "",
+        prompt ? `prompt_excerpt=${prompt.slice(0, 900)}` : "",
+      ].filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n---\n\n");
+
+  return sections.slice(0, 10_000);
+}
+
+function detectWorkflowAnglesForHtmlMapping(context: string): string[] {
+  const lower = context.toLowerCase();
+  const candidates = [
+    ["avocat", /\bavocat\b|lawyer|juridique|legal/],
+    ["froussard", /froussard|prudent|cautious|anxieux|pire scénario|pire scenario|fearful/],
+    ["stratège", /strat[eè]ge|strategist|business|strat[ée]gique/],
+    ["client", /\bclient\b|d[ée]cideur|executive/],
+  ] as const;
+  const found = candidates
+    .filter(([, pattern]) => pattern.test(lower))
+    .map(([label]) => label);
+  return Array.from(new Set(found));
+}
+
+function mappingMentionsAngle(mapping: HtmlTemplateZoneMapping, angle: string): boolean {
+  const normalized = angle.toLowerCase();
+  return Object.values(mapping).some((entry) => {
+    const text = `${entry.role} ${entry.format} ${entry.instruction ?? ""}`.toLowerCase();
+    return text.includes(normalized);
+  });
+}
+
+function reinforceAngleMapping(zones: HtmlTemplateZone[], mapping: HtmlTemplateZoneMapping, angles: string[]): HtmlTemplateZoneMapping {
+  const usefulAngles = angles.filter((angle) => angle === "avocat" || angle === "froussard" || angle === "stratège");
+  if (usefulAngles.length < 2 || usefulAngles.every((angle) => mappingMentionsAngle(mapping, angle))) return mapping;
+
+  const next: HtmlTemplateZoneMapping = { ...mapping };
+  const titleZones = zones.filter((zone) => zone.kind === "title" || zone.kind === "text");
+  const bodyZones = zones.filter((zone) => {
+    const entry = next[zone.id];
+    if (entry?.disabled) return false;
+    return zone.kind === "html" || zone.kind === "aside" || zone.kind === "list" || zone.kind === "text";
+  });
+
+  const candidateBodies = bodyZones
+    .filter((zone) => {
+      const entry = next[zone.id];
+      const text = `${zone.id} ${zone.label} ${zone.preview} ${entry?.role ?? ""} ${entry?.instruction ?? ""}`.toLowerCase();
+      return !text.includes("date") && !text.includes("auteur") && !text.includes("author") && !text.includes("footer") && !text.includes("référence") && !text.includes("reference");
+    })
+    .slice(0, usefulAngles.length);
+
+  candidateBodies.forEach((zone, index) => {
+    const angle = usefulAngles[index];
+    const label = angle === "stratège" ? "stratège" : angle;
+    next[zone.id] = {
+      role: "analysis",
+      format: zone.kind === "list" ? "list" : zone.kind === "aside" ? "aside" : "html",
+      instruction: `Corps de l'analyse ${label}. Utiliser uniquement le contenu correspondant a cet angle du workflow.`,
+      disabled: false,
+    };
+
+    const zoneIndex = zones.findIndex((item) => item.id === zone.id);
+    const previousTitle = [...titleZones].reverse().find((titleZone) => {
+      const titleIndex = zones.findIndex((item) => item.id === titleZone.id);
+      return titleIndex >= 0 && titleIndex < zoneIndex && !next[titleZone.id]?.disabled;
+    });
+    if (previousTitle && !mappingMentionsAngle({ [previousTitle.id]: next[previousTitle.id] }, label)) {
+      next[previousTitle.id] = {
+        role: "subtitle",
+        format: "title",
+        instruction: `Titre de l'analyse ${label}.`,
+        disabled: false,
+      };
+    }
+  });
+
+  return next;
+}
+
 function normalizeAuditItems(raw: unknown, fallback: PipeModelAuditItem[]): PipeModelAuditItem[] {
   const rawItems = Array.isArray((raw as { items?: unknown })?.items) ? (raw as { items: unknown[] }).items : [];
   const fallbackById = new Map(fallback.map((item) => [item.pipe_id, item]));
@@ -351,6 +541,18 @@ function replacePipeLlmModels(method: string, changes: { pipe_id: string; model:
     output += section;
   }
   return output || method;
+}
+
+function preserveExistingPipeLlmModels(currentMethod: string, nextMethod: string): string {
+  const currentBlocks = extractPipeLlmModelBlocks(currentMethod);
+  if (!currentBlocks.length) return nextMethod;
+  const nextPipeIds = new Set(
+    Array.from(nextMethod.matchAll(/^\[pipe\.([A-Za-z0-9_]+)]\s*$/gm)).map((match) => match[1]),
+  );
+  const changes = currentBlocks
+    .filter((block) => nextPipeIds.has(block.pipe_id))
+    .map((block) => ({ pipe_id: block.pipe_id, model: block.current_model }));
+  return replacePipeLlmModels(nextMethod, changes);
 }
 
 function htmlTemplateInstructionForPipelex(variables: HtmlTemplateVariables, zones: HtmlTemplateZone[] = [], mapping?: HtmlTemplateZoneMapping): string {
@@ -1035,7 +1237,7 @@ workflowsRouter.post("/:workflowId/pipelex-edit", requireAuth, async (req, res) 
     if (!currentMethod?.trim()) return void res.status(400).json({ detail: "No current MTHDS bundle could be built." });
 
     if (providedMethod?.trim()) {
-      const method = extractMthdsBundle(providedMethod);
+      const method = preserveExistingPipeLlmModels(currentMethod, extractMthdsBundle(providedMethod));
       const selectedHtmlTemplateIdForValidation = typeof html_template_document_id === "string" && html_template_document_id.trim()
         ? html_template_document_id.trim()
         : flowConfig.html_template_document_id;
@@ -1175,7 +1377,7 @@ ${htmlTemplatePrompt}`;
       maxTokens: 9000,
       apiKeys,
     });
-    const method = extractMthdsBundle(raw);
+    const method = preserveExistingPipeLlmModels(currentMethod, extractMthdsBundle(raw));
     const orchestrationError = htmlTemplate ? validateHtmlTemplateOrchestrator(method, htmlTemplate.variables, htmlTemplate.zones) : null;
     if (orchestrationError) {
       return void res.status(422).json({
@@ -1220,6 +1422,167 @@ ${htmlTemplatePrompt}`;
     });
   } catch (error) {
     console.error("[workflows] pipelex_edit_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+// POST /workflows/:workflowId/html-zone-mapping-auto
+workflowsRouter.post("/:workflowId/html-zone-mapping-auto", requireAuth, async (req, res) => {
+  try {
+    const userId = res.locals.userId as string;
+    const userEmail = res.locals.userEmail as string | undefined;
+    const { workflowId } = req.params;
+    const {
+      flow_config,
+      html_template_document_id,
+      html_template_project_id,
+      current_mapping,
+      canvas_prompt,
+    } = req.body as {
+      flow_config?: unknown;
+      html_template_document_id?: string;
+      html_template_project_id?: string;
+      current_mapping?: HtmlTemplateZoneMapping;
+      canvas_prompt?: string;
+    };
+
+    const db = createServerSupabase();
+    const access = await resolveWorkflowAccess(workflowId, userId, userEmail, db);
+    if (!access || !access.allowEdit) {
+      return void res.status(404).json({ detail: "Workflow not found or not editable" });
+    }
+    if (access.workflow.type !== "flow") {
+      return void res.status(400).json({ detail: "Workflow is not a flow workflow" });
+    }
+
+    const flowConfig = (flow_config ?? access.workflow.flow_config) as {
+      version: 1;
+      steps: never[];
+      html_template_document_id?: string;
+      html_template_project_id?: string;
+      html_template_zone_mapping?: HtmlTemplateZoneMapping;
+    };
+    if (!isFlowConfigLike(flowConfig)) return void res.status(400).json({ detail: "Valid flow_config is required" });
+
+    const documentId = html_template_document_id?.trim() || flowConfig.html_template_document_id?.trim();
+    const projectId = html_template_project_id?.trim() || flowConfig.html_template_project_id?.trim();
+    if (!documentId || !projectId) {
+      return void res.status(400).json({ detail: "HTML template project and document are required." });
+    }
+
+    const htmlTemplate = await loadHtmlTemplateDocument({
+      db,
+      userId,
+      userEmail,
+      projectId,
+      documentId,
+    });
+    if (!htmlTemplate.zones.length) {
+      return void res.status(400).json({ detail: "This HTML template has no neutral Canvas zones." });
+    }
+
+    const apiKeys = await getUserApiKeys(userId, db);
+    const openaiApiKey = apiKeys.openai?.trim() || process.env.OPENAI_API_KEY?.trim() || "";
+    if (!openaiApiKey) return void res.status(400).json({ detail: "Configure an OpenAI API key first." });
+
+    const screenshot = await htmlToPngBuffer(htmlTemplatePreviewWithZones(htmlTemplate.html), { width: 1200, height: 1600 });
+    const imageDataUrl = `data:image/png;base64,${screenshot.toString("base64")}`;
+    const model = "gpt-5.4-mini";
+    const currentMapping = current_mapping ?? flowConfig.html_template_zone_mapping ?? {};
+    const workflowContext = [
+      typeof canvas_prompt === "string" && canvas_prompt.trim()
+        ? `USER CANVAS REQUEST:\n${canvas_prompt.trim()}`
+        : "",
+      compactWorkflowContextForHtmlMapping(
+      flowConfig,
+      typeof access.workflow.title === "string" ? access.workflow.title : "Mike Canvas",
+      ),
+    ].filter(Boolean).join("\n\n====\n\n");
+    const workflowAngles = detectWorkflowAnglesForHtmlMapping(workflowContext);
+
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${openaiApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        instructions: `You auto-map visual HTML template zones for a legal/work document Canvas.
+Return only strict JSON, no markdown.
+
+Output schema:
+{
+  "mapping": {
+    "zone_1": { "role": "title|subtitle|executive_summary|facts|analysis|risks|clauses|questions|recommendations|conclusion|free", "format": "text|html|table|list|title|aside|footer", "instruction": "short French instruction", "disabled": false }
+  },
+  "notes": "short French summary"
+}
+
+Rules:
+- Use the screenshot first: green labels show the exact zone ids and visual placement.
+- The visible template text is often placeholder/lorem. Do NOT trust generic words like "Section", "Insert section", "Lorem", "Example", "Title" as the final semantic meaning.
+- Use the workflow/MTHDS context to understand what the generated output is supposed to contain.
+- If workflow_context contains explicit angles/personas (for example avocat, froussard, stratege), the mapping MUST preserve those angles in zone instructions when the template has comparable visual areas.
+- For comparable repeated zones/columns/sections, do not assign both to generic "analysis". Split them by workflow intent: e.g. one zone instruction "Analyse de l'avocat" and another "Analyse du froussard".
+- If there are more workflow angles than visible areas, combine them only when necessary and state that in instruction.
+- Use zone metadata only as secondary help.
+- Do not invent zone ids.
+- Keep disabled=false unless the zone is clearly decorative, duplicated, or not useful for generated content.
+- Choose format from the visual nature of the zone: table for tables, title for headings, footer for footers, aside for callouts, html for long body blocks.
+- Role is semantic intent; format is rendering shape.
+- Instructions must be short, concrete, in French, and useful for a template_orchestrator.`,
+        input: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: JSON.stringify({
+                  template_filename: htmlTemplate.filename,
+                  zones: htmlTemplate.zones,
+                  current_mapping: currentMapping,
+                  workflow_context: workflowContext,
+                  detected_workflow_angles: workflowAngles,
+                  available_roles: Array.from(HTML_ZONE_ROLE_VALUES),
+                  available_formats: Array.from(HTML_ZONE_FORMAT_VALUES),
+                  task: "Propose the best role/format/instruction mapping for each visible zone. If detected_workflow_angles is not empty, at least one instruction should explicitly mention each detected angle when the visual template has enough content zones.",
+                }),
+              },
+              { type: "input_image", image_url: imageDataUrl },
+            ],
+          },
+        ],
+        max_output_tokens: 2500,
+      }),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`OpenAI visual mapping failed (${response.status}): ${text || response.statusText}`);
+    }
+    const json = await response.json();
+    const outputText = extractResponseText(json);
+    const parsed = extractJsonObjectFromText(outputText);
+    const mapping = reinforceAngleMapping(
+      htmlTemplate.zones,
+      normalizeHtmlZoneAutoMapping(parsed, htmlTemplate.zones, currentMapping),
+      workflowAngles,
+    );
+    const notes = parsed && typeof parsed === "object" && typeof (parsed as { notes?: unknown }).notes === "string"
+      ? (parsed as { notes: string }).notes
+      : "";
+
+    res.json({
+      model,
+      mapping,
+      notes,
+      zones: htmlTemplate.zones,
+      screenshot_data_url: imageDataUrl,
+    });
+  } catch (error) {
+    console.error("[workflows] html_zone_mapping_auto_failed", {
       message: error instanceof Error ? error.message : String(error),
     });
     res.status(500).json({ detail: error instanceof Error ? error.message : String(error) });

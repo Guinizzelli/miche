@@ -372,7 +372,7 @@ function valueForTemplateName(data: Record<string, unknown>, helpers: Record<str
 function replaceBoundElements(
   html: string,
   attrName: "data-mike-bind" | "data-mike-bind-html" | "data-mike-zone-id",
-  replacer: (name: string, innerHtml: string) => string | null,
+  replacer: (name: string, innerHtml: string, context: { tagName: string; attrs: string }) => string | null | { replaceElement: true; html: string },
 ): string {
   const attrPattern = attrName.replaceAll("-", "\\-");
   const openPattern = new RegExp(
@@ -411,9 +411,15 @@ function replaceBoundElements(
 
     if (closeStart < 0) continue;
     const innerHtml = html.slice(openEnd, closeStart);
-    const replacement = replacer(name, innerHtml);
+    const replacement = replacer(name, innerHtml, { tagName, attrs });
     result += html.slice(cursor, openStart);
-    result += replacement === null ? html.slice(openStart, closeEnd) : `<${tagName}${attrs}>${replacement}</${tagName}>`;
+    if (replacement === null) {
+      result += html.slice(openStart, closeEnd);
+    } else if (typeof replacement === "object") {
+      result += replacement.html;
+    } else {
+      result += `<${tagName}${attrs}>${replacement}</${tagName}>`;
+    }
     cursor = closeEnd;
     openPattern.lastIndex = cursor;
   }
@@ -434,6 +440,35 @@ function assertTemplateData(data: unknown): Record<string, unknown> {
     throw new Error("Template HTML: data_json must be an object.");
   }
   return data as Record<string, unknown>;
+}
+
+function normalizeRenderedA4PrintCss(html: string): string {
+  const looksLikeA4 = /data-dw-page-width=["']595\.3pt["']/i.test(html)
+    || /width\s*:\s*210mm/i.test(html)
+    || /@page\s*{\s*size\s*:\s*A4/i.test(html);
+  if (!looksLikeA4) return html;
+  const css = `<style data-mike-a4-print-normalize="true">
+@page { size: A4; margin: 18mm; }
+@media print {
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  .dw-document, .page {
+    width: auto !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+    zoom: 1 !important;
+  }
+  .dw-table, .dw-tr, .dw-td, .section-table {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+}
+</style>`;
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${css}\n</head>`);
+  return `${css}\n${html}`;
 }
 
 function withDisabledZones(dataInput: unknown, disabledZoneIds?: string[]): unknown {
@@ -462,7 +497,7 @@ export function renderHtmlTemplate(templateHtml: string, dataInput: unknown): { 
     : null;
 
   const withZones = zones.length
-    ? replaceBoundElements(templateSource, "data-mike-zone-id", (zoneId) => {
+    ? replaceBoundElements(templateSource, "data-mike-zone-id", (zoneId, _innerHtml, context) => {
       const zone = zones.find((item) => item.id === zoneId);
       const value = zoneValues?.[zoneId];
       if (value === UNUSED_ZONE_SENTINEL) return "";
@@ -471,6 +506,10 @@ export function renderHtmlTemplate(templateHtml: string, dataInput: unknown): { 
         return "";
       }
       const kind = zone?.kind ?? "html";
+      if (kind === "table" && context.tagName.toLowerCase() === "table") {
+        const htmlValue = String(value).trim();
+        if (/^<table[\s>]/i.test(htmlValue)) return { replaceElement: true, html: htmlValue };
+      }
       return kind === "title" || kind === "text" || kind === "footer"
         ? escapeHtml(valueToText(value))
         : String(value);
@@ -522,7 +561,7 @@ export function renderHtmlTemplate(templateHtml: string, dataInput: unknown): { 
     }
     throw new Error(`Template HTML: missing variable(s): ${Array.from(missing).sort().join(", ")}.`);
   }
-  return { html, variables };
+  return { html: normalizeRenderedA4PrintCss(html), variables };
 }
 
 export async function loadHtmlTemplateDocument(params: {

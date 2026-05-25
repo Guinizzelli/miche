@@ -31,23 +31,6 @@ function fileUrl(filePath: string): string {
   return `file:///${filePath.replace(/\\/g, "/").replace(/^\/+/, "")}`;
 }
 
-function htmlWithPdfPrintMargins(html: string): string {
-  const pdfStyle = `<style data-mike-pdf-export="true">
-@page { size: A4; margin: 0; }
-@media print {
-  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
-  .dw-document, .page {
-    width: 210mm !important;
-    min-height: 297mm !important;
-    margin: 0 !important;
-    box-shadow: none !important;
-  }
-}
-</style>`;
-  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${pdfStyle}</head>`);
-  return `${pdfStyle}${html}`;
-}
-
 export async function htmlToPdfBuffer(html: string): Promise<Buffer> {
   const chrome = await findChromeExecutable();
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mike-html-pdf-"));
@@ -55,7 +38,7 @@ export async function htmlToPdfBuffer(html: string): Promise<Buffer> {
   const pdfPath = path.join(tmpDir, "output.pdf");
 
   try {
-    await writeFile(htmlPath, htmlWithPdfPrintMargins(html), "utf8");
+    await writeFile(htmlPath, html, "utf8");
     await new Promise<void>((resolve, reject) => {
       const child = spawn(chrome, [
         "--headless=new",
@@ -100,6 +83,64 @@ export async function htmlToPdfBuffer(html: string): Promise<Buffer> {
       });
     });
     return await readFile(pdfPath);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function htmlToPngBuffer(html: string, options?: { width?: number; height?: number }): Promise<Buffer> {
+  const chrome = await findChromeExecutable();
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mike-html-png-"));
+  const htmlPath = path.join(tmpDir, "input.html");
+  const pngPath = path.join(tmpDir, "preview.png");
+  const width = options?.width ?? 1100;
+  const height = options?.height ?? 1500;
+
+  try {
+    await writeFile(htmlPath, html, "utf8");
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(chrome, [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-gpu-compositing",
+        "--disable-gpu-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-features=VizDisplayCompositor",
+        "--disable-extensions",
+        "--no-first-run",
+        "--no-default-browser-check",
+        `--window-size=${width},${height}`,
+        `--screenshot=${pngPath}`,
+        fileUrl(htmlPath),
+      ], {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      let stderr = "";
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error("HTML screenshot: Chrome capture timed out."));
+      }, 45_000);
+
+      child.stderr.on("data", (chunk) => {
+        stderr += Buffer.from(chunk).toString("utf8");
+      });
+      child.on("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+      child.on("exit", (code) => {
+        clearTimeout(timeout);
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(new Error(stderr.trim() || `HTML screenshot: Chrome exited with code ${code}.`));
+        }
+      });
+    });
+    return await readFile(pngPath);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

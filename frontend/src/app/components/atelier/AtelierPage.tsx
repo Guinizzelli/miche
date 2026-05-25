@@ -1,23 +1,24 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ImageIcon, Palette, WandSparkles } from "lucide-react";
+import { WandSparkles } from "lucide-react";
 import {
+    applyAtelierDocumentFont,
     checkAtelierHtmlTemplate,
+    editAtelierHtml,
     generateAtelierDocwowHtmlFromImage,
     generateAtelierStyleMoodboard,
+    listProjectHtmlTemplates,
     listProjects,
     optimizeAtelierPrompt,
     templateizeAtelierHtml,
     uploadProjectDocument,
     type AtelierMoodboardImage,
 } from "@/app/lib/mikeApi";
-import type { MikeProject } from "@/app/components/shared/types";
+import type { HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 
 const DEFAULT_STYLE_PROMPT =
-    "Note juridique premium, esprit LaTeX, titre sobre, date en haut a droite, auteur sous le titre, filet horizontal, corps en serif, sections numerotees, tableau des risques compact.";
-const DEFAULT_STYLE_NOTES =
-    "Serif elegante, marges genereuses, peu de couleurs, tableaux compacts, blocs de citation sobres.";
+    "Note juridique premium, esprit LaTeX, titre sobre, date en haut a droite, auteur sous le titre, filet horizontal, corps en serif, sections numerotees, tableau compact. Serif elegante, marges genereuses, peu de couleurs, blocs de citation sobres.";
 
 const IMAGE_PRESETS = [
     {
@@ -42,6 +43,15 @@ const PROMPT_OPTIMIZER_MODELS = [
     { id: "gpt-5.5", label: "GPT-5.5" },
     { id: "gpt-5.4-nano", label: "GPT-5.4 nano" },
 ];
+
+const DOCUMENT_FONT_OPTIONS = [
+    { id: "latex", label: "Mike LaTeX", description: "Computer Modern, vrai rendu LaTeX" },
+    { id: "academic", label: "Mike Academic", description: "STIX Two Text, doctrinal" },
+    { id: "editorial", label: "Mike Editorial", description: "Source Serif 4, moderne" },
+    { id: "premium", label: "Mike Premium Serif", description: "Cormorant, elegant" },
+] as const;
+
+type DocumentFontId = (typeof DOCUMENT_FONT_OPTIONS)[number]["id"];
 
 const OUTPUT_FORMATS = [
     { id: "a4", label: "A4", description: "Note, memo, analyse ou rapport court." },
@@ -203,15 +213,201 @@ function makeHtmlCanvasTemplate(html: string) {
     return `${withStyle}${MIKE_CANVAS_TEMPLATE_BLOCK}`;
 }
 
-type AtelierMode = "image" | "direct" | "html" | "image_html";
-type HtmlVariableReport = {
+type AtelierMode = "image" | "direct" | "html" | "image_html" | "edit_html";
+type HtmlVariableReportValue = {
     variables: { escaped: string[]; raw: string[] };
     zones?: unknown[];
     has_mike_zones?: boolean;
     has_mike_variables: boolean;
     unknown_variables: string[];
     is_standard: boolean;
-} | null;
+};
+type HtmlVariableReport = HtmlVariableReportValue | null;
+
+type MikeTemplateZonePreview = {
+    id: string;
+    kind?: string;
+    label?: string;
+    preview?: string;
+    required?: boolean;
+};
+
+const MIKE_ZONE_KIND_OPTIONS = ["title", "text", "html", "table", "list", "aside", "footer"] as const;
+
+function normalizeTemplateZonePreview(zone: unknown): MikeTemplateZonePreview | null {
+    if (!zone || typeof zone !== "object") return null;
+    const record = zone as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id : "";
+    if (!id) return null;
+    return {
+        id,
+        kind: typeof record.kind === "string" ? record.kind : undefined,
+        label: typeof record.label === "string" ? record.label : undefined,
+        preview: typeof record.preview === "string" ? record.preview : undefined,
+        required: typeof record.required === "boolean" ? record.required : undefined,
+    };
+}
+
+function htmlWithVisibleMikeZones(html: string) {
+    if (!html || !/data-mike-zone-id=/i.test(html)) return html;
+    const style = `<style id="mike-zone-preview-style">
+[data-mike-zone-id]{position:relative!important;outline:2px solid #10b981!important;outline-offset:3px!important;background-image:linear-gradient(rgba(16,185,129,.08),rgba(16,185,129,.08))!important}
+[data-mike-zone-id]::before{content:attr(data-mike-zone-id) " · " attr(data-mike-zone-kind);position:absolute;top:-22px;left:0;z-index:999999;background:#10b981;color:#fff;font:700 11px/1.2 Arial,sans-serif;padding:4px 6px;border-radius:4px;letter-spacing:0;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.16)}
+</style>`;
+    if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${style}</head>`);
+    return `${style}${html}`;
+}
+
+function mutateHtmlZone(html: string, zoneId: string, mutate: (element: Element) => void) {
+    if (typeof DOMParser === "undefined") return html;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const zone = Array.from(doc.querySelectorAll("[data-mike-zone-id]"))
+        .find((element) => element.getAttribute("data-mike-zone-id") === zoneId);
+    if (!zone) return html;
+    mutate(zone);
+    return `<!doctype html>\n${doc.documentElement.outerHTML}`;
+}
+
+function HtmlVariableReportPanel({
+    report,
+    onRemoveZone,
+    onUpdateZone,
+}: {
+    report: HtmlVariableReportValue;
+    onRemoveZone?: (zoneId: string) => void;
+    onUpdateZone?: (zoneId: string, changes: { kind?: string; label?: string; required?: boolean }) => void;
+}) {
+    const zones = (report.zones ?? [])
+        .map(normalizeTemplateZonePreview)
+        .filter((zone): zone is MikeTemplateZonePreview => Boolean(zone));
+    const textVariables = report.variables.escaped;
+    const htmlVariables = report.variables.raw;
+    const variableCount = textVariables.length + htmlVariables.length;
+
+    return (
+        <div className="mt-3 space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-300">
+            <div className="flex items-start justify-between gap-3">
+                <div>
+                    <p className="font-semibold text-gray-900 dark:text-neutral-100">
+                        {zones.length
+                            ? `${zones.length} zone(s) Canvas detectee(s)`
+                            : variableCount
+                            ? `${variableCount} variable(s) Mike detectee(s)`
+                            : "Aucune zone ou variable Mike detectee"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-gray-500 dark:text-neutral-500">
+                        Lecture backend identique a la configuration de sortie HTML Canvas.
+                    </p>
+                </div>
+                {zones.length > 0 && (
+                    <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100">
+                        Zones neutres
+                    </span>
+                )}
+            </div>
+
+            {zones.length > 0 && (
+                <div className="space-y-2">
+                    {zones.map((zone) => (
+                        <div key={zone.id} className="rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                            <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                    <p className="font-semibold text-gray-900 dark:text-neutral-100">
+                                        {zone.id}
+                                        {zone.label && <span className="font-normal text-gray-400"> - {zone.label}</span>}
+                                    </p>
+                                    {zone.preview && (
+                                        <p className="mt-1 line-clamp-2 text-[11px] text-gray-500 dark:text-neutral-500">
+                                            {zone.preview}
+                                        </p>
+                                    )}
+                                </div>
+                                <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                                    <span className="rounded-full border border-gray-200 px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-gray-500 dark:border-white/10 dark:text-neutral-400">
+                                        {zone.kind || "html"}
+                                    </span>
+                                    <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                                        zone.required === false
+                                            ? "border-gray-200 text-gray-500 dark:border-white/10 dark:text-neutral-400"
+                                            : "border-emerald-200 text-emerald-700 dark:border-emerald-300/30 dark:text-emerald-200"
+                                    }`}>
+                                        {zone.required === false ? "optionnelle" : "obligatoire"}
+                                    </span>
+                                </div>
+                            </div>
+                            {(onRemoveZone || onUpdateZone) && (
+                                <div className="mt-3 grid gap-2">
+                                    <div className="grid gap-2 sm:grid-cols-[0.8fr_1fr]">
+                                        <label className="space-y-1">
+                                            <span className="text-[11px] text-gray-500 dark:text-neutral-500">Type</span>
+                                            <select
+                                                value={zone.kind || "html"}
+                                                onChange={(event) => onUpdateZone?.(zone.id, { kind: event.target.value })}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100"
+                                            >
+                                                {MIKE_ZONE_KIND_OPTIONS.map((kind) => (
+                                                    <option key={kind} value={kind}>{kind}</option>
+                                                ))}
+                                            </select>
+                                        </label>
+                                        <label className="space-y-1">
+                                            <span className="text-[11px] text-gray-500 dark:text-neutral-500">Label</span>
+                                            <input
+                                                value={zone.label || ""}
+                                                onChange={(event) => onUpdateZone?.(zone.id, { label: event.target.value })}
+                                                className="w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-800 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100"
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="flex items-center gap-2 text-[11px] text-gray-600 dark:text-neutral-400">
+                                            <input
+                                                type="checkbox"
+                                                checked={zone.required !== false}
+                                                onChange={(event) => onUpdateZone?.(zone.id, { required: event.target.checked })}
+                                            />
+                                            Zone obligatoire
+                                        </label>
+                                        <button
+                                            type="button"
+                                            onClick={() => onRemoveZone?.(zone.id)}
+                                            className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-400/30 dark:bg-red-400/10 dark:text-red-200"
+                                        >
+                                            Supprimer la zone
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {variableCount > 0 && (
+                <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="rounded-lg border border-gray-200 bg-white p-2 dark:border-white/10 dark:bg-[#181817]">
+                        <p className="text-[11px] font-semibold text-gray-800 dark:text-neutral-100">Variables texte</p>
+                        <p className="mt-1 text-[11px] text-gray-500 dark:text-neutral-500">
+                            {textVariables.join(", ") || "aucune"}
+                        </p>
+                    </div>
+                    <div className="rounded-lg border border-gray-200 bg-white p-2 dark:border-white/10 dark:bg-[#181817]">
+                        <p className="text-[11px] font-semibold text-gray-800 dark:text-neutral-100">Variables HTML</p>
+                        <p className="mt-1 text-[11px] text-gray-500 dark:text-neutral-500">
+                            {htmlVariables.join(", ") || "aucune"}
+                        </p>
+                    </div>
+                </div>
+            )}
+
+            {!report.is_standard && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-300/30 dark:bg-amber-400/10 dark:text-amber-100">
+                    Variables ou types non standards : {report.unknown_variables.join(", ") || "zones a verifier"}
+                </div>
+            )}
+        </div>
+    );
+}
 
 export function AtelierPage() {
     const [mode, setMode] = useState<AtelierMode>("image");
@@ -220,7 +416,7 @@ export function AtelierPage() {
     const [strongRandomization, setStrongRandomization] = useState(true);
     const [generationCount, setGenerationCount] = useState(0);
     const [stylePrompt, setStylePrompt] = useState(DEFAULT_STYLE_PROMPT);
-    const [styleNotes, setStyleNotes] = useState(DEFAULT_STYLE_NOTES);
+    const [styleNotes, setStyleNotes] = useState("");
     const [generatedBrief, setGeneratedBrief] = useState(
         "Aucun test lance. Choisis un mode puis genere une direction de style.",
     );
@@ -230,7 +426,6 @@ export function AtelierPage() {
     const [isGenerating, setIsGenerating] = useState(false);
     const [isOptimizingPrompt, setIsOptimizingPrompt] = useState(false);
     const [promptOptimizerModel, setPromptOptimizerModel] = useState("__default");
-    const [promptOptimizerTarget, setPromptOptimizerTarget] = useState<"prompt" | "notes" | "both">("both");
     const [isReconstructingHtml, setIsReconstructingHtml] = useState(false);
     const [reconstructingMoodboardIds, setReconstructingMoodboardIds] = useState<string[]>([]);
     const [generationError, setGenerationError] = useState("");
@@ -239,6 +434,7 @@ export function AtelierPage() {
     const [directHtmlPreview, setDirectHtmlPreview] = useState("");
     const [directDocwowHtmlPreview, setDirectDocwowHtmlPreview] = useState("");
     const [importedHtmlPreview, setImportedHtmlPreview] = useState("");
+    const [pendingModifiedHtmlPreview, setPendingModifiedHtmlPreview] = useState("");
     const [importedHtmlFilename, setImportedHtmlFilename] = useState("");
     const [importedImageDataUrl, setImportedImageDataUrl] = useState("");
     const [importedImageFilename, setImportedImageFilename] = useState("");
@@ -246,8 +442,18 @@ export function AtelierPage() {
     const [htmlVariableReport, setHtmlVariableReport] = useState<HtmlVariableReport>(null);
     const [isCheckingHtmlVariables, setIsCheckingHtmlVariables] = useState(false);
     const [isTemplateizingHtml, setIsTemplateizingHtml] = useState(false);
+    const [isEditingHtml, setIsEditingHtml] = useState(false);
+    const [editHtmlPrompt, setEditHtmlPrompt] = useState("");
+    const [preserveHtmlVariables, setPreserveHtmlVariables] = useState(true);
+    const [selectedDocumentFont, setSelectedDocumentFont] = useState<DocumentFontId>("latex");
+    const [isApplyingDocumentFont, setIsApplyingDocumentFont] = useState(false);
+    const [advancedOpen, setAdvancedOpen] = useState(false);
+    const [isModifyInspectorOpen, setIsModifyInspectorOpen] = useState(false);
     const [projects, setProjects] = useState<MikeProject[]>([]);
     const [selectedProjectId, setSelectedProjectId] = useState("");
+    const [projectHtmlTemplates, setProjectHtmlTemplates] = useState<HtmlTemplateDocument[]>([]);
+    const [selectedLibraryTemplateId, setSelectedLibraryTemplateId] = useState("");
+    const [isLoadingProjectHtmlTemplates, setIsLoadingProjectHtmlTemplates] = useState(false);
     const [isSavingTemplate, setIsSavingTemplate] = useState(false);
     const reconstructingMoodboardIdsRef = useRef(new Set<string>());
 
@@ -257,15 +463,15 @@ export function AtelierPage() {
     );
 
     const previewDirectionId =
-        mode === "html"
+        mode === "html" || mode === "edit_html"
             ? "html"
             : mode === "direct"
             ? "direct"
             : selectedMoodboard?.direction_id ?? selectedMoodboard?.id ?? "neutral";
 
     const generatedHtmlPreview =
-        mode === "html"
-            ? importedHtmlPreview
+        mode === "html" || mode === "edit_html"
+            ? pendingModifiedHtmlPreview || importedHtmlPreview
             : mode === "image_html"
             ? importedImageHtmlPreview
             : mode === "direct"
@@ -277,9 +483,12 @@ export function AtelierPage() {
             : selectedMoodboardId ? docwowHtmlByMoodboard[selectedMoodboardId] ?? "" : "";
     const currentPreviewHtml = docwowPreviewHtml || generatedHtmlPreview;
     const previewHasMikeVariables = currentPreviewHtml ? htmlHasMikeVariables(currentPreviewHtml) : false;
+    const modifyInspectorPreviewHtml = htmlVariableReport?.has_mike_zones
+        ? htmlWithVisibleMikeZones(currentPreviewHtml)
+        : currentPreviewHtml;
 
     const styleTitle =
-        mode === "html"
+        mode === "html" || mode === "edit_html"
             ? importedHtmlFilename.replace(/\.html$/i, "") || "HTML importe"
             : mode === "image_html"
             ? importedImageFilename.replace(/\.[^.]+$/i, "") || "Image importee"
@@ -309,6 +518,34 @@ export function AtelierPage() {
         };
     }, []);
 
+    useEffect(() => {
+        if (!selectedProjectId) {
+            setProjectHtmlTemplates([]);
+            setSelectedLibraryTemplateId("");
+            return;
+        }
+        let cancelled = false;
+        setIsLoadingProjectHtmlTemplates(true);
+        void listProjectHtmlTemplates(selectedProjectId)
+            .then((items) => {
+                if (cancelled) return;
+                setProjectHtmlTemplates(items);
+                setSelectedLibraryTemplateId((current) => current && items.some((item) => item.id === current) ? current : items[0]?.id || "");
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setProjectHtmlTemplates([]);
+                    setSelectedLibraryTemplateId("");
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setIsLoadingProjectHtmlTemplates(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedProjectId]);
+
     async function runStyleExperiment() {
         setGenerationError("");
         setGenerationCount((count) => count + 1);
@@ -327,6 +564,14 @@ export function AtelierPage() {
                 importedHtmlPreview
                     ? "HTML charge : tu peux l'enregistrer dans le projet. Mike ajoutera les variables Canvas au stockage."
                     : "Importe un fichier .html pour le transformer en template Canvas.",
+            );
+            return;
+        }
+        if (mode === "edit_html") {
+            setGeneratedBrief(
+                importedHtmlPreview
+                    ? "HTML charge : ecris une consigne puis clique sur Modifier HTML."
+                    : "Importe un fichier .html a modifier avec un prompt.",
             );
             return;
         }
@@ -360,7 +605,7 @@ export function AtelierPage() {
 
     function resetExperiment() {
         setStylePrompt(DEFAULT_STYLE_PROMPT);
-        setStyleNotes(DEFAULT_STYLE_NOTES);
+        setStyleNotes("");
         setGeneratedBrief("Aucun test lance. Choisis un mode puis genere une direction de style.");
         setGenerationCount(0);
         setMoodboardImages([]);
@@ -374,11 +619,15 @@ export function AtelierPage() {
         setDirectHtmlPreview("");
         setDirectDocwowHtmlPreview("");
         setImportedHtmlPreview("");
+        setPendingModifiedHtmlPreview("");
         setImportedHtmlFilename("");
         setImportedImageDataUrl("");
         setImportedImageFilename("");
         setImportedImageHtmlPreview("");
         setHtmlVariableReport(null);
+        setEditHtmlPrompt("");
+        setPreserveHtmlVariables(true);
+        setSelectedDocumentFont("latex");
     }
 
     async function importImageFile(file: File | null) {
@@ -403,30 +652,6 @@ export function AtelierPage() {
         setImportedImageDataUrl(dataUrl);
         setImportedImageHtmlPreview("");
         setGeneratedBrief(`${file.name} charge. Clique sur "Transformer l'image en HTML" pour reconstruire le template.`);
-    }
-
-    async function pasteImageFromClipboard() {
-        setGenerationError("");
-        try {
-            const items = await navigator.clipboard.read();
-            for (const item of items) {
-                const imageType = item.types.find((type) => type.startsWith("image/"));
-                if (!imageType) continue;
-                const blob = await item.getType(imageType);
-                const extension = imageType.split("/")[1] || "png";
-                const file = new File([blob], `clipboard-image.${extension}`, { type: imageType });
-                await importImageFile(file);
-                setGeneratedBrief("Image collee depuis le presse-papiers. Clique sur \"Transformer l'image en HTML\".");
-                return;
-            }
-            setGenerationError("Aucune image detectee dans le presse-papiers.");
-        } catch (error) {
-            setGenerationError(
-                error instanceof Error
-                    ? `Impossible de lire le presse-papiers : ${error.message}`
-                    : "Impossible de lire le presse-papiers.",
-            );
-        }
     }
 
     async function handleImagePaste(event: React.ClipboardEvent<HTMLDivElement>) {
@@ -478,19 +703,112 @@ export function AtelierPage() {
             return;
         }
         const html = await file.text();
-        setMode("html");
+        setMode(mode === "edit_html" ? "edit_html" : "html");
         setMoodboardImages([]);
         setSelectedMoodboardId("");
         setDirectHtmlPreview("");
         setDirectDocwowHtmlPreview("");
         setImportedHtmlFilename(file.name);
         setImportedHtmlPreview(html);
+        setPendingModifiedHtmlPreview("");
         setHtmlVariableReport(null);
         setGeneratedBrief(`${file.name} charge en preview brute. Clique sur "Check variables" pour inspecter, puis "Ajouter variables" pour le transformer en template Canvas.`);
     }
 
+    function loadHtmlTemplateFromLibrary(templateId = selectedLibraryTemplateId) {
+        setGenerationError("");
+        const template = projectHtmlTemplates.find((item) => item.id === templateId);
+        if (!template) {
+            setGenerationError("Selectionne un template HTML dans la bibliotheque du projet.");
+            return;
+        }
+        if (!template.html_preview?.trim()) {
+            setGenerationError("Ce template n'a pas de preview HTML lisible.");
+            return;
+        }
+        setImportedHtmlFilename(template.filename);
+        setImportedHtmlPreview(template.html_preview);
+        setPendingModifiedHtmlPreview("");
+        setHtmlVariableReport({
+            variables: template.variables ?? { escaped: [], raw: [] },
+            zones: template.zones ?? [],
+            has_mike_zones: Boolean(template.zones?.length),
+            has_mike_variables: Boolean(template.variables?.escaped?.length || template.variables?.raw?.length),
+            unknown_variables: [],
+            is_standard: true,
+        });
+        setGeneratedBrief(`Template charge depuis la bibliotheque : ${template.filename}.`);
+    }
+
+    async function editImportedHtml() {
+        if (!importedHtmlPreview || !editHtmlPrompt.trim()) return;
+        setGenerationError("");
+        setIsEditingHtml(true);
+        setGeneratedBrief(
+            preserveHtmlVariables
+                ? "Modification HTML en cours avec conservation des variables/zones Mike..."
+                : "Modification HTML en cours. Les variables/zones peuvent etre modifiees.",
+        );
+        try {
+            const result = await editAtelierHtml({
+                html: importedHtmlPreview,
+                prompt: editHtmlPrompt,
+                preserve_variables: preserveHtmlVariables,
+                output_format: outputFormat,
+            });
+            setPendingModifiedHtmlPreview(result.html);
+            const report = await checkAtelierHtmlTemplate({ html: result.html });
+            setHtmlVariableReport(report);
+            setGeneratedBrief(
+                preserveHtmlVariables
+                    ? "Modification previsualisee, variables/zones Mike conservees. Clique sur Ecraser pour remplacer l'HTML charge."
+                    : "Modification previsualisee. Clique sur Ecraser pour remplacer l'HTML charge.",
+            );
+        } catch (error) {
+            setGenerationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setIsEditingHtml(false);
+        }
+    }
+
+    async function applyDocumentFont() {
+        const sourceHtml = pendingModifiedHtmlPreview || importedHtmlPreview;
+        if (!sourceHtml) {
+            setGenerationError("Charge d'abord un HTML a modifier.");
+            return;
+        }
+        setGenerationError("");
+        setIsApplyingDocumentFont(true);
+        try {
+            const result = await applyAtelierDocumentFont({
+                html: sourceHtml,
+                font: selectedDocumentFont,
+            });
+            setPendingModifiedHtmlPreview(result.html);
+            const label = DOCUMENT_FONT_OPTIONS.find((font) => font.id === selectedDocumentFont)?.label ?? selectedDocumentFont;
+            setGeneratedBrief(`Police previsualisee : ${label}. Clique sur Ecraser pour remplacer l'HTML charge.`);
+        } catch (error) {
+            setGenerationError(error instanceof Error ? error.message : "Impossible de changer la police du document.");
+        } finally {
+            setIsApplyingDocumentFont(false);
+        }
+    }
+
+    function overwriteImportedHtmlWithPending() {
+        if (!pendingModifiedHtmlPreview) return;
+        setImportedHtmlPreview(pendingModifiedHtmlPreview);
+        setPendingModifiedHtmlPreview("");
+        setGeneratedBrief("HTML charge remplace par la version previsualisee.");
+    }
+
+    function discardPendingModifiedHtml() {
+        if (!pendingModifiedHtmlPreview) return;
+        setPendingModifiedHtmlPreview("");
+        setGeneratedBrief("Modification en attente annulee. Preview revenue a l'HTML charge.");
+    }
+
     async function checkImportedHtmlVariables() {
-        const html = importedHtmlPreview || generatedHtmlPreview;
+        const html = pendingModifiedHtmlPreview || importedHtmlPreview || generatedHtmlPreview;
         if (!html) return;
         setGenerationError("");
         setIsCheckingHtmlVariables(true);
@@ -511,6 +829,40 @@ export function AtelierPage() {
         } finally {
             setIsCheckingHtmlVariables(false);
         }
+    }
+
+    async function refreshHtmlVariableReport(html: string, brief: string) {
+        setPendingModifiedHtmlPreview(html);
+        try {
+            const report = await checkAtelierHtmlTemplate({ html });
+            setHtmlVariableReport(report);
+        } catch {
+            setHtmlVariableReport(null);
+        }
+        setGeneratedBrief(brief);
+    }
+
+    async function updateDetectedHtmlZone(zoneId: string, changes: { kind?: string; label?: string; required?: boolean }) {
+        const html = pendingModifiedHtmlPreview || importedHtmlPreview || generatedHtmlPreview;
+        if (!html) return;
+        const nextHtml = mutateHtmlZone(html, zoneId, (element) => {
+            if (changes.kind) element.setAttribute("data-mike-zone-kind", changes.kind);
+            if (typeof changes.label === "string") element.setAttribute("data-mike-zone-label", changes.label);
+            if (typeof changes.required === "boolean") {
+                if (changes.required) element.removeAttribute("data-mike-zone-required");
+                else element.setAttribute("data-mike-zone-required", "false");
+            }
+        });
+        await refreshHtmlVariableReport(nextHtml, `Zone ${zoneId} mise a jour en preview. Clique sur Ecraser pour appliquer.`);
+    }
+
+    async function removeDetectedHtmlZone(zoneId: string) {
+        const html = pendingModifiedHtmlPreview || importedHtmlPreview || generatedHtmlPreview;
+        if (!html) return;
+        const nextHtml = mutateHtmlZone(html, zoneId, (element) => {
+            element.remove();
+        });
+        await refreshHtmlVariableReport(nextHtml, `Zone ${zoneId} supprimee en preview. Clique sur Ecraser pour appliquer.`);
     }
 
     async function addVariablesToImportedHtml() {
@@ -534,20 +886,12 @@ export function AtelierPage() {
         }
     }
 
-    async function optimizePrompt(target: "prompt" | "notes" | "both" = promptOptimizerTarget) {
+    async function optimizePrompt() {
         setGenerationError("");
         const currentPrompt = stylePrompt.trim();
         const currentNotes = styleNotes.trim();
-        if (target === "prompt" && !currentPrompt) {
-            setGenerationError("Ecris d'abord un prompt moodboard a optimiser.");
-            return;
-        }
-        if (target === "notes" && !currentNotes) {
-            setGenerationError("Ecris d'abord des notes de style a optimiser.");
-            return;
-        }
-        if (target === "both" && !currentPrompt && !currentNotes) {
-            setGenerationError("Ecris un prompt ou des notes avant de lancer l'optimisation.");
+        if (!currentPrompt && !currentNotes) {
+            setGenerationError("Ecris une direction visuelle avant de lancer l'optimisation.");
             return;
         }
         setIsOptimizingPrompt(true);
@@ -555,16 +899,12 @@ export function AtelierPage() {
             const result = await optimizeAtelierPrompt({
                 prompt: currentPrompt,
                 notes: currentNotes,
-                target,
+                target: "prompt",
                 model: promptOptimizerModel === "__default" ? undefined : promptOptimizerModel,
             });
-            if (target === "prompt" || target === "both") {
-                setStylePrompt(result.prompt);
-            }
-            if (target === "notes" || target === "both") {
-                setStyleNotes(result.notes);
-            }
-            setGeneratedBrief(`Prompt optimise avec ${result.model}. Cible : ${target}.`);
+            setStylePrompt(result.prompt);
+            setStyleNotes("");
+            setGeneratedBrief(`Direction visuelle optimisee avec ${result.model}.`);
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -583,10 +923,10 @@ export function AtelierPage() {
             }
             const templateHtml = htmlHasMikeVariables(html)
                 ? html
-                : (await templateizeAtelierHtml({ html, source: mode === "html" ? "html" : mode === "image" ? "image" : "prompt" })).html;
+                : (await templateizeAtelierHtml({ html, source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" ? "image" : "prompt" })).html;
             const label = mode === "image"
                 ? selectedMoodboard?.title ?? selectedMoodboard?.label ?? "Moodboard"
-                : mode === "html"
+                : mode === "html" || mode === "edit_html"
                   ? importedHtmlFilename.replace(/\.html$/i, "") || "HTML"
                 : "Direct";
             const filename = safeHtmlTemplateFilename(`template-html-${label}`);
@@ -710,28 +1050,28 @@ export function AtelierPage() {
     }
 
     return (
-        <main className="h-full overflow-y-auto bg-[#f7f6f2] px-4 py-6 text-gray-950 dark:bg-[#151514] dark:text-neutral-100 md:px-6">
-            <div className="mx-auto flex max-w-[92rem] flex-col gap-5">
-                <header className="flex items-start justify-between gap-4">
+        <main className="h-full overflow-y-auto bg-white px-4 py-5 text-gray-950 dark:bg-[#1b1b1a] dark:text-neutral-100 md:px-8">
+            <div className="mx-auto flex max-w-[96rem] flex-col gap-4">
+                <header className="flex items-start justify-between gap-4 border-b border-gray-100 pb-4 dark:border-white/10">
                     <div>
-                        <p className="mb-2 inline-flex items-center gap-2 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-neutral-300">
-                            <FlaskConicalMini /> Fonction temporaire
+                        <p className="mb-1 inline-flex items-center gap-2 text-xs font-medium text-gray-400 dark:text-neutral-500">
+                            <FlaskConicalMini /> Atelier temporaire
                         </p>
-                        <h1 className="font-serif text-4xl">Atelier</h1>
-                        <p className="mt-2 max-w-2xl text-sm text-gray-500 dark:text-neutral-400">
-                            Espace de test pour explorer des styles visuels, moodboards GPT image, profils de rendu DOCX et templates avant de les brancher proprement dans Canvas.
+                        <h1 className="font-serif text-3xl font-medium">Atelier</h1>
+                        <p className="mt-1 max-w-2xl text-sm text-gray-500 dark:text-neutral-400">
+                            CrÃ©er, modifier et sauvegarder des templates HTML visuels pour Canvas.
                         </p>
                     </div>
                 </header>
 
-                <section className="grid min-h-0 gap-5 xl:grid-cols-[minmax(360px,0.82fr)_minmax(560px,1.18fr)]">
-                    <div className="space-y-4">
-                        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-[#1f1f1e]">
+                <section className="grid min-h-0 gap-5 xl:grid-cols-[minmax(340px,0.72fr)_minmax(680px,1.28fr)]">
+                    <div className="space-y-3">
+                        <div className="rounded-lg border border-gray-100 bg-white p-3 dark:border-white/10 dark:bg-[#1f1f1e]">
                             <div className="mb-3 flex items-center gap-2">
                                 <WandSparkles className="h-4 w-4 text-gray-500" />
-                                <h2 className="text-sm font-semibold">Mode de generation</h2>
+                                <h2 className="text-sm font-semibold">CrÃ©er un template</h2>
                             </div>
-                            <div className="grid gap-2 sm:grid-cols-2">
+                            <div className="grid grid-cols-3 rounded-lg border border-gray-100 bg-gray-50 p-1 text-xs dark:border-white/10 dark:bg-white/[0.04]">
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -740,53 +1080,11 @@ export function AtelierPage() {
                                         setSelectedMoodboardId("");
                                         setDirectHtmlPreview("");
                                         setDirectDocwowHtmlPreview("");
-                                        setGeneratedBrief("Mode image selectionne. Clique sur Generer moodboard test pour produire des directions visuelles.");
+                                        setGeneratedBrief("DÃ©cris une direction puis gÃ©nÃ¨re des moodboards.");
                                     }}
-                                    className={`rounded-lg border px-3 py-2 text-left text-sm ${
-                                        mode === "image"
-                                            ? "border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-neutral-950"
-                                            : "border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200"
-                                    }`}
+                                    className={`rounded-md px-2.5 py-2 font-medium transition ${mode === "image" || mode === "direct" ? "bg-white text-gray-950 shadow-sm dark:bg-neutral-100 dark:text-neutral-950" : "text-gray-500 hover:text-gray-900 dark:text-neutral-400 dark:hover:text-neutral-100"}`}
                                 >
-                                    <span className="block font-medium">Avec image</span>
-                                    <span className="mt-1 block text-xs opacity-70">Moodboard visuel puis synthese DOCX.</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setMode("direct");
-                                        setMoodboardImages([]);
-                                        setSelectedMoodboardId("");
-                                        setDirectDocwowHtmlPreview("");
-                                        setGeneratedBrief("Mode sans image selectionne. Clique sur Generer style direct pour produire un style_profile sans moodboard.");
-                                    }}
-                                    className={`rounded-lg border px-3 py-2 text-left text-sm ${
-                                        mode === "direct"
-                                            ? "border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-neutral-950"
-                                            : "border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200"
-                                    }`}
-                                >
-                                    <span className="block font-medium">Sans image</span>
-                                    <span className="mt-1 block text-xs opacity-70">Prompt directement vers style_profile.</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setMode("html");
-                                        setMoodboardImages([]);
-                                        setSelectedMoodboardId("");
-                                        setDirectHtmlPreview("");
-                                        setDirectDocwowHtmlPreview("");
-                                        setGeneratedBrief("Mode HTML existant selectionne. Importe un fichier .html puis enregistre-le dans le projet.");
-                                    }}
-                                    className={`rounded-lg border px-3 py-2 text-left text-sm ${
-                                        mode === "html"
-                                            ? "border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-neutral-950"
-                                            : "border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200"
-                                    }`}
-                                >
-                                    <span className="block font-medium">HTML existant</span>
-                                    <span className="mt-1 block text-xs opacity-70">Transforme un HTML visuel en template Canvas sauvegardable.</span>
+                                    Prompt
                                 </button>
                                 <button
                                     type="button"
@@ -796,19 +1094,65 @@ export function AtelierPage() {
                                         setSelectedMoodboardId("");
                                         setDirectHtmlPreview("");
                                         setDirectDocwowHtmlPreview("");
-                                        setGeneratedBrief("Mode image existante selectionne. Importe une image puis transforme-la en HTML.");
+                                        setGeneratedBrief("Importe ou colle une image puis transforme-la en HTML.");
                                     }}
-                                    className={`rounded-lg border px-3 py-2 text-left text-sm ${
-                                        mode === "image_html"
-                                            ? "border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-neutral-950"
-                                            : "border-gray-200 bg-white text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200"
-                                    }`}
+                                    className={`rounded-md px-2.5 py-2 font-medium transition ${mode === "image_html" ? "bg-white text-gray-950 shadow-sm dark:bg-neutral-100 dark:text-neutral-950" : "text-gray-500 hover:text-gray-900 dark:text-neutral-400 dark:hover:text-neutral-100"}`}
                                 >
-                                    <span className="block font-medium">Image → HTML</span>
-                                    <span className="mt-1 block text-xs opacity-70">Transforme une image de template en HTML sauvegardable.</span>
+                                    Image
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setMode("edit_html");
+                                        setMoodboardImages([]);
+                                        setSelectedMoodboardId("");
+                                        setDirectHtmlPreview("");
+                                        setDirectDocwowHtmlPreview("");
+                                        setGeneratedBrief("Charge un HTML puis demande une modification.");
+                                    }}
+                                    className={`rounded-md px-2.5 py-2 font-medium transition ${mode === "edit_html" || mode === "html" ? "bg-white text-gray-950 shadow-sm dark:bg-neutral-100 dark:text-neutral-950" : "text-gray-500 hover:text-gray-900 dark:text-neutral-400 dark:hover:text-neutral-100"}`}
+                                >
+                                    Modifier
                                 </button>
                             </div>
-                            <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                            {(mode === "image" || mode === "direct") && (
+                                <div className="mt-3">
+                                    <div className="mb-2 flex items-center justify-between gap-2">
+                                        <label className="text-xs font-semibold text-gray-700 dark:text-neutral-200">
+                                            Direction
+                                        </label>
+                                        <button
+                                            type="button"
+                                            onClick={() => void optimizePrompt()}
+                                            disabled={isOptimizingPrompt || !stylePrompt.trim()}
+                                            className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-medium text-gray-600 disabled:opacity-40 dark:border-white/10 dark:text-neutral-300"
+                                        >
+                                            {isOptimizingPrompt ? "..." : "Optimiser"}
+                                        </button>
+                                    </div>
+                                    <textarea
+                                        value={stylePrompt}
+                                        onChange={(event) => setStylePrompt(event.target.value)}
+                                        placeholder="Lettre de motivation, note cabinet, slide paysage, memo..."
+                                        className="min-h-28 w-full resize-y rounded-md border border-gray-200 bg-white p-3 text-sm outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                    />
+                                </div>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (mode === "edit_html") {
+                                        setIsModifyInspectorOpen(true);
+                                        return;
+                                    }
+                                    setAdvancedOpen((value) => !value);
+                                }}
+                                className="mt-3 w-full rounded-md border border-gray-100 px-3 py-2 text-left text-xs font-medium text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:border-white/10 dark:text-neutral-400 dark:hover:bg-white/[0.04] dark:hover:text-neutral-100"
+                            >
+                                {mode === "edit_html" ? "Inspecter / choisir HTML" : advancedOpen ? "Masquer les options" : "+ d'options"}
+                            </button>
+                            {mode !== "edit_html" && (
+                            <div className={advancedOpen ? "mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                                 <p className="mb-2 text-xs font-semibold text-gray-700 dark:text-neutral-200">Format de sortie</p>
                                 <div className="grid gap-2 sm:grid-cols-2">
                                     {OUTPUT_FORMATS.map((format) => (
@@ -827,40 +1171,72 @@ export function AtelierPage() {
                                         </button>
                                     ))}
                                 </div>
+                                <div className="mt-3 flex flex-wrap gap-2 border-t border-gray-200 pt-3 dark:border-white/10">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setMode("direct");
+                                            setMoodboardImages([]);
+                                            setSelectedMoodboardId("");
+                                            setDirectDocwowHtmlPreview("");
+                                            setGeneratedBrief("Mode direct : preview HTML locale depuis la direction visuelle.");
+                                        }}
+                                        className="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300"
+                                    >
+                                        Mode direct
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setMode("html");
+                                            setMoodboardImages([]);
+                                            setSelectedMoodboardId("");
+                                            setDirectHtmlPreview("");
+                                            setDirectDocwowHtmlPreview("");
+                                            setGeneratedBrief("Mode HTML existant : importe ou charge un HTML puis ajoute les variables Canvas.");
+                                        }}
+                                        className="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300"
+                                    >
+                                        Templateiser HTML
+                                    </button>
+                                </div>
                             </div>
+                            )}
                             <div className="mt-3 flex flex-wrap gap-2">
-                                {mode !== "html" && mode !== "image_html" && (
+                                {mode !== "html" && mode !== "image_html" && mode !== "edit_html" && (
                                     <button
                                         type="button"
                                         onClick={() => void runStyleExperiment()}
                                         disabled={isGenerating || !stylePrompt.trim()}
-                                        className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950"
+                                        className="flex-1 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950"
                                     >
-                                        {isGenerating ? "Generation..." : mode === "image" ? "Generer moodboard test" : "Generer style direct"}
+                                        {isGenerating ? "Generation..." : mode === "image" ? "Generer moodboards" : "Generer preview"}
                                     </button>
                                 )}
-                                <button
-                                    type="button"
-                                    onClick={resetExperiment}
-                                    className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
-                                >
-                                    Reset
-                                </button>
+                                {advancedOpen && (
+                                    <button
+                                        type="button"
+                                        onClick={resetExperiment}
+                                        className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                    >
+                                        Reset
+                                    </button>
+                                )}
                             </div>
-                            {mode !== "html" && mode !== "image_html" && (
+                            {advancedOpen && mode !== "html" && mode !== "image_html" && mode !== "edit_html" && (
                             <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
                                 <div className="mb-2 flex items-center justify-between gap-2">
                                     <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Optimisation GPT</p>
                                     <button
                                         type="button"
                                         onClick={() => void optimizePrompt()}
-                                        disabled={isOptimizingPrompt || (!stylePrompt.trim() && !styleNotes.trim())}
+                                        disabled={isOptimizingPrompt || !stylePrompt.trim()}
                                         className="rounded-md bg-gray-900 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                     >
-                                        {isOptimizingPrompt ? "Optimisation..." : "Optimiser selection"}
+                                        {isOptimizingPrompt ? "Optimisation..." : "Optimiser"}
                                     </button>
                                 </div>
-                                <div className="grid gap-2 sm:grid-cols-2">
+                                <div className="grid gap-2">
                                     <label className="text-[11px] font-medium text-gray-500 dark:text-neutral-400">
                                         Modele
                                         <select
@@ -875,22 +1251,10 @@ export function AtelierPage() {
                                             ))}
                                         </select>
                                     </label>
-                                    <label className="text-[11px] font-medium text-gray-500 dark:text-neutral-400">
-                                        Prompt a optimiser
-                                        <select
-                                            value={promptOptimizerTarget}
-                                            onChange={(event) => setPromptOptimizerTarget(event.target.value as "prompt" | "notes" | "both")}
-                                            className="mt-1 w-full rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-900 outline-hidden dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
-                                        >
-                                            <option value="both">Prompt + notes</option>
-                                            <option value="prompt">Prompt moodboard</option>
-                                            <option value="notes">Notes de style</option>
-                                        </select>
-                                    </label>
                                 </div>
                             </div>
                             )}
-                            {mode === "image" && (
+                            {advancedOpen && mode === "image" && (
                                 <label className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200">
                                     <span>
                                         <span className="block font-semibold">Explorer fortement</span>
@@ -903,7 +1267,7 @@ export function AtelierPage() {
                                     />
                                 </label>
                             )}
-                            {mode === "image" && (
+                            {advancedOpen && mode === "image" && (
                                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                                     {IMAGE_PRESETS.map((preset) => (
                                         <button
@@ -938,11 +1302,43 @@ export function AtelierPage() {
                                             ? `Charge : ${importedHtmlFilename}`
                                             : "Le HTML sera conserve visuellement. Tu peux checker puis ajouter les variables Canvas explicitement."}
                                     </p>
+                                    <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                        <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Charger depuis la bibliotheque projet</p>
+                                        <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                                            <select
+                                                value={selectedProjectId}
+                                                onChange={(event) => setSelectedProjectId(event.target.value)}
+                                                className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {projects.length ? projects.map((project) => (
+                                                    <option key={project.id} value={project.id}>{project.name}</option>
+                                                )) : <option value="">Aucun projet</option>}
+                                            </select>
+                                            <select
+                                                value={selectedLibraryTemplateId}
+                                                onChange={(event) => setSelectedLibraryTemplateId(event.target.value)}
+                                                disabled={isLoadingProjectHtmlTemplates || !projectHtmlTemplates.length}
+                                                className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {projectHtmlTemplates.length ? projectHtmlTemplates.map((template) => (
+                                                    <option key={template.id} value={template.id}>{template.filename}</option>
+                                                )) : <option value="">{isLoadingProjectHtmlTemplates ? "Chargement..." : "Aucun HTML"}</option>}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                onClick={() => loadHtmlTemplateFromLibrary()}
+                                                disabled={!selectedLibraryTemplateId}
+                                                className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
+                                            >
+                                                Charger
+                                            </button>
+                                        </div>
+                                    </div>
                                     <div className="mt-3 flex flex-wrap gap-2">
                                         <button
                                             type="button"
                                             onClick={() => void checkImportedHtmlVariables()}
-                                            disabled={isCheckingHtmlVariables || !importedHtmlPreview}
+                                            disabled={isCheckingHtmlVariables || !(pendingModifiedHtmlPreview || importedHtmlPreview || generatedHtmlPreview)}
                                             className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
                                         >
                                             {isCheckingHtmlVariables ? "Check..." : "Check variables backend"}
@@ -957,34 +1353,146 @@ export function AtelierPage() {
                                         </button>
                                     </div>
                                     {htmlVariableReport && (
-                                        <div className="mt-3 rounded-md border border-gray-200 bg-gray-50 p-2 text-[11px] text-gray-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-300">
-                                            <p className="font-medium text-gray-700 dark:text-neutral-200">
-                                                {htmlVariableReport.has_mike_zones
-                                                    ? `${htmlVariableReport.zones?.length ?? 0} zone(s) Canvas detectee(s)`
-                                                    : htmlVariableReport.has_mike_variables
-                                                    ? `${htmlVariableReport.variables.escaped.length + htmlVariableReport.variables.raw.length} variable(s) detectee(s)`
-                                                    : "Aucune variable ou zone Mike detectee"}
-                                            </p>
-                                            {htmlVariableReport.has_mike_zones && (
-                                                <p className="mt-1">
-                                                    Zones: {(htmlVariableReport.zones ?? [])
-                                                        .map((zone) => typeof zone === "object" && zone && "id" in zone ? String((zone as { id?: unknown }).id) : "")
-                                                        .filter(Boolean)
-                                                        .join(", ") || "aucune"}
-                                                </p>
-                                            )}
-                                            {(htmlVariableReport.variables.escaped.length > 0 || htmlVariableReport.variables.raw.length > 0) && (
-                                                <p className="mt-1">
-                                                    Texte: {htmlVariableReport.variables.escaped.join(", ") || "aucune"}<br />
-                                                    HTML: {htmlVariableReport.variables.raw.join(", ") || "aucune"}
-                                                </p>
-                                            )}
-                                            {!htmlVariableReport.is_standard && (
-                                                <p className="mt-1 text-amber-700 dark:text-amber-200">
-                                                    Non standard: {htmlVariableReport.unknown_variables.join(", ")}
-                                                </p>
-                                            )}
+                                        <HtmlVariableReportPanel
+                                            report={htmlVariableReport}
+                                            onRemoveZone={(zoneId) => void removeDetectedHtmlZone(zoneId)}
+                                            onUpdateZone={(zoneId, changes) => void updateDetectedHtmlZone(zoneId, changes)}
+                                        />
+                                    )}
+                                </div>
+                            )}
+                            {mode === "edit_html" && (
+                                <div className="mt-3 rounded-lg border border-dashed border-gray-300 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                                    {!importedHtmlPreview ? (
+                                        <div className="grid gap-3">
+                                            <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                                <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Charger depuis la bibliotheque</p>
+                                                <div className="mt-2 grid gap-2">
+                                            <select
+                                                value={selectedProjectId}
+                                                onChange={(event) => setSelectedProjectId(event.target.value)}
+                                                className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {projects.length ? projects.map((project) => (
+                                                    <option key={project.id} value={project.id}>{project.name}</option>
+                                                )) : <option value="">Aucun projet</option>}
+                                            </select>
+                                            <select
+                                                value={selectedLibraryTemplateId}
+                                                onChange={(event) => setSelectedLibraryTemplateId(event.target.value)}
+                                                disabled={isLoadingProjectHtmlTemplates || !projectHtmlTemplates.length}
+                                                className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {projectHtmlTemplates.length ? projectHtmlTemplates.map((template) => (
+                                                    <option key={template.id} value={template.id}>{template.filename}</option>
+                                                )) : <option value="">{isLoadingProjectHtmlTemplates ? "Chargement..." : "Aucun HTML"}</option>}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                onClick={() => loadHtmlTemplateFromLibrary()}
+                                                disabled={!selectedLibraryTemplateId}
+                                                className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                            >
+                                                Charger
+                                            </button>
+                                                </div>
+                                            </div>
+                                            <label className="block text-xs font-medium text-gray-600 dark:text-neutral-300">
+                                                Importer .html
+                                                <input
+                                                    type="file"
+                                                    accept=".html,text/html"
+                                                    onChange={(event) => void importHtmlFile(event.target.files?.[0] ?? null)}
+                                                    className="mt-2 block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white dark:text-neutral-300 dark:file:bg-neutral-100 dark:file:text-neutral-950"
+                                                />
+                                            </label>
                                         </div>
+                                    ) : (
+                                        <>
+                                    <p className="text-[11px] text-gray-500 dark:text-neutral-500">
+                                        {pendingModifiedHtmlPreview
+                                            ? `Preview modifiee en attente - source : ${importedHtmlFilename || "HTML importe"}`
+                                            : `Charge : ${importedHtmlFilename || "HTML importe"}`}
+                                    </p>
+                                    <label className="mt-3 block text-xs font-medium text-gray-600 dark:text-neutral-300">
+                                        Consigne
+                                        <textarea
+                                            value={editHtmlPrompt}
+                                            onChange={(event) => setEditHtmlPrompt(event.target.value)}
+                                            placeholder="Ex: rends le template plus compact, reduis les marges, passe en deux colonnes, renforce le style courrier..."
+                                            className="mt-2 min-h-20 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                        />
+                                    </label>
+                                    <label className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-neutral-200">
+                                        <span>
+                                            <span className="block font-semibold">Preserver les zones existantes</span>
+                                            <span className="mt-0.5 block text-[11px] text-gray-500 dark:text-neutral-500">
+                                                Evite les suppressions accidentelles, sauf si la consigne demande clairement de modifier la structure.
+                                            </span>
+                                        </span>
+                                        <input
+                                            type="checkbox"
+                                            checked={preserveHtmlVariables}
+                                            onChange={(event) => setPreserveHtmlVariables(event.target.checked)}
+                                        />
+                                    </label>
+                                    <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                        <p className="mb-2 text-xs font-semibold text-gray-700 dark:text-neutral-200">Police du document</p>
+                                        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                                            <select
+                                                value={selectedDocumentFont}
+                                                onChange={(event) => setSelectedDocumentFont(event.target.value as DocumentFontId)}
+                                                className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {DOCUMENT_FONT_OPTIONS.map((font) => (
+                                                    <option key={font.id} value={font.id}>
+                                                        {font.label} - {font.description}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                onClick={() => void applyDocumentFont()}
+                                                disabled={isApplyingDocumentFont || !importedHtmlPreview}
+                                                className="rounded-md border border-gray-900 bg-white px-3 py-2 text-xs font-medium text-gray-900 disabled:opacity-40 dark:border-white/20 dark:bg-[#181817] dark:text-neutral-100"
+                                            >
+                                                {isApplyingDocumentFont ? "Application..." : "Changement police du doc"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="mt-3 flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => void editImportedHtml()}
+                                            disabled={isEditingHtml || !importedHtmlPreview || !editHtmlPrompt.trim()}
+                                            className="flex-1 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                        >
+                                            {isEditingHtml ? "Modification..." : "Modifier HTML"}
+                                        </button>
+                                    </div>
+                                    {pendingModifiedHtmlPreview && (
+                                        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-300/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                            <p className="font-semibold">Modification en attente</p>
+                                            <p className="mt-1 opacity-80">La preview affiche la version modifiee, mais l'HTML charge n'est pas encore remplace.</p>
+                                            <div className="mt-3 flex flex-wrap gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={overwriteImportedHtmlWithPending}
+                                                    className="rounded-md bg-amber-900 px-3 py-2 text-xs font-medium text-white dark:bg-amber-200 dark:text-amber-950"
+                                                >
+                                                    Ecraser l'HTML charge
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={discardPendingModifiedHtml}
+                                                    className="rounded-md border border-amber-300 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-200/40 dark:text-amber-100"
+                                                >
+                                                    Annuler la preview
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                        </>
                                     )}
                                 </div>
                             )}
@@ -996,11 +1504,11 @@ export function AtelierPage() {
                                         onPaste={(event) => void handleImagePaste(event)}
                                         className="mb-3 rounded-lg border border-dashed border-emerald-300 bg-emerald-50 px-3 py-3 text-xs text-emerald-900 outline-hidden focus:ring-2 focus:ring-emerald-400 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100"
                                     >
-                                        <span className="block font-semibold">Coller une image ici</span>
-                                        <span className="mt-1 block opacity-80">Clique dans cette zone puis fais Ctrl+V. Ce mode evite souvent les permissions du presse-papiers.</span>
+                                        <span className="block font-semibold">Coller une image ici ou importer un fichier</span>
+                                        <span className="mt-1 block opacity-80">{importedImageFilename ? `Charge : ${importedImageFilename}` : "Ctrl+V fonctionne dans cette zone."}</span>
                                     </div>
                                     <label className="block text-xs font-medium text-gray-600 dark:text-neutral-300">
-                                        Importer une image de template
+                                        Importer image
                                         <input
                                             type="file"
                                             accept="image/*"
@@ -1008,102 +1516,33 @@ export function AtelierPage() {
                                             className="mt-2 block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white dark:text-neutral-300 dark:file:bg-neutral-100 dark:file:text-neutral-950"
                                         />
                                     </label>
-                                    <p className="mt-2 text-[11px] text-gray-500 dark:text-neutral-500">
-                                        {importedImageFilename ? `Charge : ${importedImageFilename}` : "L'image sera utilisee comme reference visuelle directe."}
-                                    </p>
                                     <div className="mt-3 flex flex-wrap gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => void pasteImageFromClipboard()}
-                                            disabled={isReconstructingHtml || typeof navigator === "undefined" || !navigator.clipboard?.read}
-                                            className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
-                                        >
-                                            Coller depuis le presse-papiers
-                                        </button>
                                         <button
                                             type="button"
                                             onClick={() => void generateHtmlFromImportedImage()}
                                             disabled={isReconstructingHtml || !importedImageDataUrl}
-                                            className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                            className="flex-1 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
                                         >
                                             {isReconstructingHtml ? "Transformation..." : "Transformer l'image en HTML"}
                                         </button>
                                     </div>
                                 </div>
                             )}
-                            <p className="mt-3 rounded-lg bg-gray-50 p-3 text-xs text-gray-600 dark:bg-white/[0.04] dark:text-neutral-300">
-                                {generatedBrief}
-                            </p>
-                            {generationError && (
-                                <p className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200">
-                                    {generationError}
+                            {(generatedBrief || generationError) && (
+                                <p className={`mt-3 text-xs ${generationError ? "text-red-600 dark:text-red-300" : "text-gray-500 dark:text-neutral-400"}`}>
+                                    {generationError || generatedBrief}
                                 </p>
                             )}
                         </div>
-
-                        {mode !== "html" && mode !== "image_html" && (
-                        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#1f1f1e]">
-                            <div className="mb-3 flex items-center justify-between gap-3">
-                                <div className="flex items-center gap-2">
-                                    <ImageIcon className="h-4 w-4 text-gray-500" />
-                                    <h2 className="text-sm font-semibold">Prompt moodboard</h2>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => void optimizePrompt("prompt")}
-                                    disabled={isOptimizingPrompt || !stylePrompt.trim()}
-                                    className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
-                                >
-                                    {isOptimizingPrompt ? "..." : "Optimiser"}
-                                </button>
-                            </div>
-                            <textarea
-                                value={stylePrompt}
-                                onChange={(event) => setStylePrompt(event.target.value)}
-                                placeholder="Decris le rendu a tester : note cabinet, courrier, slide paysage, tableau de risques, fiche client..."
-                                className="min-h-36 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
-                            />
-                            <p className="mt-2 text-xs text-gray-400 dark:text-neutral-500">
-                                {mode === "image"
-                                    ? "Ce mode servira a lancer GPT image pour produire 2-4 directions visuelles."
-                                    : "Ce mode ignore l'image et condense directement le prompt en style_profile."}
-                            </p>
-                        </div>
-                        )}
-
-                        {mode !== "html" && mode !== "image_html" && (
-                        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#1f1f1e]">
-                            <div className="mb-3 flex items-center justify-between gap-3">
-                                <div className="flex items-center gap-2">
-                                    <Palette className="h-4 w-4 text-gray-500" />
-                                    <h2 className="text-sm font-semibold">Notes de style</h2>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => void optimizePrompt("notes")}
-                                    disabled={isOptimizingPrompt || !styleNotes.trim()}
-                                    className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
-                                >
-                                    {isOptimizingPrompt ? "..." : "Optimiser"}
-                                </button>
-                            </div>
-                            <textarea
-                                value={styleNotes}
-                                onChange={(event) => setStyleNotes(event.target.value)}
-                                placeholder="Contraintes visuelles : densite, marges, typo, colonnes, tableaux, sobriete, couleurs..."
-                                className="min-h-28 w-full resize-y rounded-lg border border-gray-200 bg-white p-3 text-sm outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
-                            />
-                        </div>
-                        )}
                     </div>
 
-                    <div className="min-h-0 rounded-xl border border-gray-200 bg-gray-100 p-4 shadow-sm dark:border-white/10 dark:bg-black/20">
+                    <div className="min-h-0 rounded-lg border border-gray-100 bg-gray-50 p-4 dark:border-white/10 dark:bg-black/20">
                         <div className="mb-3 flex items-center justify-between">
                             <div>
-                                <h2 className="text-sm font-semibold">{mode === "html" ? "Preview HTML" : "Preview note DOCX"}</h2>
+                                <h2 className="text-sm font-semibold">{mode === "html" || mode === "edit_html" ? "Preview HTML" : "Preview note DOCX"}</h2>
                                 <p className="text-xs text-gray-500 dark:text-neutral-500">
-                                    {mode === "html"
-                                        ? "Apercu du HTML importe avant sauvegarde comme template Canvas."
+                                    {mode === "html" || mode === "edit_html"
+                                        ? "Apercu du HTML importe ou modifie avant sauvegarde comme template Canvas."
                                         : "Apercu dynamique : selectionne un moodboard pour changer la structure."}
                                 </p>
                             </div>
@@ -1138,7 +1577,7 @@ export function AtelierPage() {
                                               : "Generer HTML depuis ce moodboard"}
                                     </button>
                                 </div>
-                            <div className="grid gap-3 md:grid-cols-3">
+                            <div className="flex gap-2 overflow-x-auto pb-1">
                                 {(moodboardImages.length
                                     ? moodboardImages.map((image, index) => ({
                                           id: image.id,
@@ -1165,7 +1604,7 @@ export function AtelierPage() {
                                             const image = moodboardImages.find((item) => item.id === card.id);
                                             if (image) setExpandedMoodboard(image);
                                         }}
-                                        className={`relative flex aspect-[4/3] flex-col justify-between overflow-hidden rounded-lg border p-3 text-xs transition ${
+                                        className={`relative flex h-24 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-lg border p-2 text-[11px] transition ${
                                             selectedMoodboardId === card.id
                                                 ? "border-emerald-500 bg-white text-gray-700 shadow-md ring-2 ring-emerald-400"
                                                 : generationCount || card.dataUrl
@@ -1180,14 +1619,14 @@ export function AtelierPage() {
                                                 className="absolute inset-0 h-full w-full object-cover"
                                             />
                                         )}
-                                        <div className={card.dataUrl ? "relative rounded-md bg-white/90 p-2 shadow-sm" : ""}>
+                                        <div className={card.dataUrl ? "relative rounded-md bg-white/90 px-2 py-1 shadow-sm" : ""}>
                                             <span className="font-semibold">Moodboard {card.label}</span>
                                         </div>
                                         {generationCount || card.dataUrl ? (
                                             <>
-                                                <div className={card.dataUrl ? "relative rounded-md bg-white/90 p-2 shadow-sm" : ""}>
-                                                    <span className="block text-sm font-medium text-gray-900">{card.title}</span>
-                                                    <span className="block text-gray-500">{card.detail}</span>
+                                                <div className={card.dataUrl ? "relative rounded-md bg-white/90 px-2 py-1 shadow-sm" : ""}>
+                                                    <span className="block truncate font-medium text-gray-900">{card.title}</span>
+                                                    <span className="block truncate text-gray-500">{card.detail}</span>
                                                     <span className="block text-[10px] uppercase tracking-wide text-gray-400">
                                                         {reconstructingMoodboardIds.includes(card.id)
                                                             ? "generation HTML..."
@@ -1203,7 +1642,7 @@ export function AtelierPage() {
                             </div>
                             </div>
                         )}
-                        <div className="mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                        <div className={advancedOpen ? "mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                             <div className="flex flex-col gap-2 md:flex-row md:items-end">
                                 <label className="flex-1 text-xs font-medium text-gray-600 dark:text-neutral-300">
                                     Enregistrer le template HTML dans un projet
@@ -1254,7 +1693,7 @@ export function AtelierPage() {
                                 </div>
                             )}
                         </div>
-                        <div className="overflow-auto rounded-lg bg-gray-200/70 p-3 dark:bg-black/25">
+                        <div className="overflow-auto rounded-lg bg-[#f4f3ef] p-3 dark:bg-black/25">
                             {docwowPreviewHtml ? (
                                 <iframe
                                     title="Preview Docwow"
@@ -1295,6 +1734,158 @@ export function AtelierPage() {
                             alt={expandedMoodboard.label}
                             className="max-h-[82vh] w-auto max-w-full rounded-lg object-contain"
                         />
+                    </div>
+                </div>
+            )}
+            {isModifyInspectorOpen && (
+                <div
+                    className="fixed inset-0 z-[190] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+                    onClick={() => setIsModifyInspectorOpen(false)}
+                >
+                    <div
+                        className="grid h-[92vh] w-full max-w-7xl overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#1b1b1a] lg:grid-cols-[360px_1fr]"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-gray-100 p-4 dark:border-white/10">
+                            <div className="flex items-start justify-between gap-3">
+                                <div>
+                                    <p className="text-xs text-gray-400 dark:text-neutral-500">Modifier HTML</p>
+                                    <h2 className="font-serif text-xl font-medium text-gray-950 dark:text-neutral-50">Inspection du template</h2>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsModifyInspectorOpen(false)}
+                                    className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-neutral-300 dark:hover:bg-white/[0.06]"
+                                >
+                                    Fermer
+                                </button>
+                            </div>
+
+                            <section className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                                <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Choisir un HTML projet</p>
+                                <div className="mt-2 grid gap-2">
+                                    <select
+                                        value={selectedProjectId}
+                                        onChange={(event) => setSelectedProjectId(event.target.value)}
+                                        className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                    >
+                                        {projects.length ? projects.map((project) => (
+                                            <option key={project.id} value={project.id}>{project.name}</option>
+                                        )) : <option value="">Aucun projet</option>}
+                                    </select>
+                                    <select
+                                        value={selectedLibraryTemplateId}
+                                        onChange={(event) => setSelectedLibraryTemplateId(event.target.value)}
+                                        disabled={isLoadingProjectHtmlTemplates || !projectHtmlTemplates.length}
+                                        className="rounded-md border border-gray-200 bg-white px-2 py-2 text-xs text-gray-900 outline-hidden disabled:opacity-50 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-100"
+                                    >
+                                        {projectHtmlTemplates.length ? projectHtmlTemplates.map((template) => (
+                                            <option key={template.id} value={template.id}>{template.filename}</option>
+                                        )) : <option value="">{isLoadingProjectHtmlTemplates ? "Chargement..." : "Aucun HTML"}</option>}
+                                    </select>
+                                    <button
+                                        type="button"
+                                        onClick={() => loadHtmlTemplateFromLibrary()}
+                                        disabled={!selectedLibraryTemplateId}
+                                        className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                    >
+                                        Charger dans Modifier
+                                    </button>
+                                </div>
+                            </section>
+
+                            <section className="rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                                <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Importer .html</p>
+                                <input
+                                    type="file"
+                                    accept=".html,text/html"
+                                    onChange={(event) => void importHtmlFile(event.target.files?.[0] ?? null)}
+                                    className="mt-2 block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white dark:text-neutral-300 dark:file:bg-neutral-100 dark:file:text-neutral-950"
+                                />
+                            </section>
+
+                            <section className="rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                                <div className="flex flex-wrap gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => void checkImportedHtmlVariables()}
+                                        disabled={isCheckingHtmlVariables || !(pendingModifiedHtmlPreview || importedHtmlPreview)}
+                                        className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200"
+                                    >
+                                        {isCheckingHtmlVariables ? "Check..." : "Reperer variables"}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => void addVariablesToImportedHtml()}
+                                        disabled={isTemplateizingHtml || !importedHtmlPreview}
+                                        className="rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                                    >
+                                        {isTemplateizingHtml ? "Ajout..." : "Ajouter variables Canvas"}
+                                    </button>
+                                </div>
+                                {htmlVariableReport && (
+                                    <HtmlVariableReportPanel
+                                        report={htmlVariableReport}
+                                        onRemoveZone={(zoneId) => void removeDetectedHtmlZone(zoneId)}
+                                        onUpdateZone={(zoneId, changes) => void updateDetectedHtmlZone(zoneId, changes)}
+                                    />
+                                )}
+                            </section>
+
+                            <section className="rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-[#181817]">
+                                <p className="text-xs font-semibold text-gray-700 dark:text-neutral-200">Sauvegarde projet</p>
+                                <button
+                                    type="button"
+                                    onClick={() => void saveHtmlTemplateToProject()}
+                                    disabled={isSavingTemplate || !selectedProjectId || !(generatedHtmlPreview || docwowPreviewHtml)}
+                                    className="mt-2 w-full rounded-md border border-emerald-500 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900 disabled:opacity-40 dark:border-emerald-300/40 dark:bg-emerald-400/10 dark:text-emerald-100"
+                                >
+                                    {isSavingTemplate ? "Enregistrement..." : "Enregistrer la preview HTML"}
+                                </button>
+                            </section>
+                        </aside>
+
+                        <section className="flex min-h-0 flex-col bg-[#f4f3ef] p-4 dark:bg-black/30">
+                            <div className="mb-3 flex items-center justify-between gap-3">
+                                <div>
+                                    <p className="text-xs font-medium text-gray-500 dark:text-neutral-400">
+                                        {pendingModifiedHtmlPreview ? "Preview modifiee en attente" : importedHtmlFilename || "Aucun HTML charge"}
+                                    </p>
+                                    <h3 className="text-sm font-semibold text-gray-900 dark:text-neutral-100">Apercu HTML grand format</h3>
+                                </div>
+                                {pendingModifiedHtmlPreview && (
+                                    <div className="flex gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={overwriteImportedHtmlWithPending}
+                                            className="rounded-md bg-amber-900 px-3 py-2 text-xs font-medium text-white dark:bg-amber-200 dark:text-amber-950"
+                                        >
+                                            Ecraser
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={discardPendingModifiedHtml}
+                                            className="rounded-md border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-200"
+                                        >
+                                            Annuler
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                            <div className="min-h-0 flex-1 overflow-auto rounded-lg bg-white p-3 shadow-inner dark:bg-[#111]">
+                                {modifyInspectorPreviewHtml ? (
+                                    <iframe
+                                        title="Preview HTML modification"
+                                        srcDoc={modifyInspectorPreviewHtml}
+                                        className="mx-auto h-full min-h-[760px] w-full max-w-[920px] rounded-md bg-white shadow-sm"
+                                    />
+                                ) : (
+                                    <div className="flex h-full min-h-[520px] items-center justify-center rounded-lg border border-dashed border-gray-300 text-sm text-gray-400 dark:border-white/10 dark:text-neutral-500">
+                                        Charge un HTML depuis la bibliotheque ou importe un fichier.
+                                    </div>
+                                )}
+                            </div>
+                        </section>
                     </div>
                 </div>
             )}
