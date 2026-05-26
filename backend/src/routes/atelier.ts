@@ -7,7 +7,7 @@ import { createServerSupabase } from "../lib/supabase";
 import { getUserApiKeys, getUserModelSettings } from "../lib/userSettings";
 import { normalizeDocxWithSafeDocx } from "../lib/docxTrackedChanges";
 import { completeText, DEFAULT_MAIN_MODEL, resolveModel } from "../lib/llm";
-import { ensureHtmlCanvasTemplate, extractTemplateVariables, extractTemplateZones } from "../lib/htmlTemplates";
+import { extractTemplateVariables, extractTemplateZones } from "../lib/htmlTemplates";
 
 export const atelierRouter = Router();
 
