@@ -18,22 +18,22 @@ import {
 import type { HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 
 const DEFAULT_STYLE_PROMPT =
-    "Note juridique premium, esprit LaTeX, titre sobre, date en haut a droite, auteur sous le titre, filet horizontal, corps en serif, sections numerotees, tableau compact. Serif elegante, marges genereuses, peu de couleurs, blocs de citation sobres.";
+    "Decris librement le style visuel du template a generer.";
 
 const IMAGE_PRESETS = [
+    {
+        id: "low",
+        label: "Eco",
+        description: "gpt-image-1, qualite low",
+        model: "gpt-image-1",
+        quality: "low" as const,
+    },
     {
         id: "mid",
         label: "Mid",
         description: "gpt-image-1, qualite medium",
         model: "gpt-image-1",
         quality: "medium" as const,
-    },
-    {
-        id: "premium",
-        label: "Premium",
-        description: "gpt-image-1, qualite high",
-        model: "gpt-image-1",
-        quality: "high" as const,
     },
 ];
 
@@ -64,8 +64,8 @@ const OUTPUT_FORMATS = [
 type AtelierOutputFormat = (typeof OUTPUT_FORMATS)[number]["id"];
 
 function buildAtelierPreviewHtml(directionId: string, styleTitle: string) {
-    const title = escapeHtml(styleTitle || "Titre de la note juridique");
-    if (directionId === "cabinet_memo") {
+    const title = escapeHtml(styleTitle || "Titre du document");
+    if (directionId === "visual_memo") {
         return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111827;font-family:Aptos,Arial,sans-serif;font-size:14px;line-height:1.55}
 .page{width:680px;min-height:860px;margin:0 auto;padding:48px 56px;box-sizing:border-box}
@@ -76,9 +76,9 @@ h1{font-size:26px;line-height:1.15;margin:0 0 4px;font-weight:700}
 .label{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;font-weight:700}.verdict strong{display:block;margin-top:8px;font-size:18px}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;margin:22px 0 8px}
 p{margin:0 0 10px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}th,td{border:1px solid #d1d5db;padding:6px 8px;vertical-align:top}th{background:#f3f4f6;text-align:left}
-</style></head><body><main class="page"><p class="kicker">Memo juridique</p><h1>${title}</h1><p class="meta">Client / Dossier / Date d'analyse</p><div class="rule"></div><section class="verdict"><span class="label">Verdict</span><strong>Renegocier les points prioritaires avant signature.</strong></section><h2>Points de vigilance</h2><p>Structure orientee decision, avec lecture rapide, recommandations et risques priorises.</p><h2>Tableau cabinet</h2><table><tr><th style="width:28%">Sujet</th><th style="width:18%">Priorite</th><th>Action</th></tr><tr><td>Clause sensible</td><td>Haute</td><td>Renegocier la redaction et cadrer les obligations.</td></tr></table></main></body></html>`;
+</style></head><body><main class="page"><p class="kicker">Memo visuel</p><h1>${title}</h1><p class="meta">Projet / Reference / Date</p><div class="rule"></div><section class="verdict"><span class="label">Synthese</span><strong>Idee principale ou message d'ouverture.</strong></section><h2>Section</h2><p>Structure orientee lecture rapide, avec blocs courts et hierarchy nette.</p><h2>Tableau compact</h2><table><tr><th style="width:28%">Sujet</th><th style="width:18%">Statut</th><th>Description</th></tr><tr><td>Point cle</td><td>A suivre</td><td>Information courte servant a visualiser le rendu.</td></tr></table></main></body></html>`;
     }
-    if (directionId === "doctrine_two_columns") {
+    if (directionId === "editorial_two_columns") {
         return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111827;font-family:"Times New Roman",Times,serif;font-size:13px;line-height:1.5}
 .page{width:680px;min-height:860px;margin:0 auto;padding:46px 54px;box-sizing:border-box}
@@ -86,7 +86,7 @@ body{margin:0;background:#fff;color:#111827;font-family:"Times New Roman",Times,
 .subtitle{text-align:center;font-style:italic;color:#6b7280;font-size:19px;margin:0 0 28px}
 .refs{border-top:1.3px solid #111827;border-bottom:1.3px solid #111827;padding:10px 0;margin:0 0 30px}
 .columns{display:grid;grid-template-columns:1fr 1fr;gap:34px;text-align:justify}.columns h2{font-size:21px;line-height:1.15;margin:0 0 18px;font-weight:700}.columns p{margin:0 0 14px}.quote{font-style:italic}
-</style></head><body><main class="page"><p class="date">Date d'analyse</p><h1>${title}</h1><p class="subtitle">Sous-titre doctrinal ou question juridique</p><div class="refs"><strong>Auteur</strong> - Organisation - References</div><section class="columns"><div><h2>I. Premiere analyse</h2><p>Exemple de colonne dense, inspiree des notes doctrinales et articles juridiques.</p><p>Les paragraphes sont plus compacts, avec une logique de lecture comparative.</p></div><div><h2>II. Portee pratique</h2><p>La deuxieme colonne accueille l'analyse, les consequences et les recommandations.</p><p class="quote">Citation ou extrait important mis en evidence.</p></div></section></main></body></html>`;
+</style></head><body><main class="page"><p class="date">Date</p><h1>${title}</h1><p class="subtitle">Sous-titre editorial ou question centrale</p><div class="refs"><strong>Auteur</strong> - Organisation - References</div><section class="columns"><div><h2>I. Premiere section</h2><p>Exemple de colonne dense, inspiree d'un article ou d'une note editoriale.</p><p>Les paragraphes sont compacts, avec une logique de lecture comparative.</p></div><div><h2>II. Portee pratique</h2><p>La deuxieme colonne accueille un developpement complementaire.</p><p class="quote">Citation ou extrait important mis en evidence.</p></div></section></main></body></html>`;
     }
     return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111827;font-family:"Times New Roman",Times,serif;font-size:14px;line-height:1.55}
@@ -94,7 +94,7 @@ body{margin:0;background:#fff;color:#111827;font-family:"Times New Roman",Times,
 h1{font-size:25px;line-height:1.15;margin:0 0 26px}.author{display:flex;gap:20px;align-items:center;border-bottom:1.4px solid #111827;padding-bottom:18px;margin-bottom:22px}
 .logo{width:56px;height:56px;border:1px solid #d1d5db;display:flex;align-items:center;justify-content:center}.author strong{font-size:18px}h2{font-size:18px;margin:22px 0 8px}p{margin:0 0 10px}
 table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px;line-height:1.35}th,td{border:1px solid #d1d5db;padding:6px 8px;vertical-align:top}th{background:#f3f4f6;text-align:left}
-</style></head><body><main class="page"><p class="date">Date d'analyse</p><h1>${title}</h1><section class="author"><div class="logo">Logo</div><div><strong>Auteur</strong><p>Organisation<br>Departement juridique</p></div></section><p>Paragraphe introductif neutre destine a tester la densite, les marges, la typographie et le rythme general du document.</p><h2>Section principale</h2><p>Exemple de contenu generique permettant de visualiser le rendu sans exposer de donnees personnelles ou professionnelles.</p><h2>Tableau des risques prioritaires</h2><table><tr><th style="width:34%">Risque</th><th style="width:16%">Gravite</th><th>Action recommandee</th></tr><tr><td>Clause imprecise</td><td>Elevee</td><td>Clarifier le champ, la duree et les consequences pratiques.</td></tr></table></main></body></html>`;
+</style></head><body><main class="page"><p class="date">Date</p><h1>${title}</h1><section class="author"><div class="logo">Logo</div><div><strong>Auteur</strong><p>Organisation<br>Equipe ou projet</p></div></section><p>Paragraphe introductif neutre destine a tester la densite, les marges, la typographie et le rythme general du document.</p><h2>Section principale</h2><p>Exemple de contenu generique permettant de visualiser le rendu sans exposer de donnees personnelles ou professionnelles.</p><h2>Tableau compact</h2><table><tr><th style="width:34%">Sujet</th><th style="width:16%">Statut</th><th>Description</th></tr><tr><td>Point cle</td><td>Ouvert</td><td>Texte court destine a visualiser la table.</td></tr></table></main></body></html>`;
 }
 
 function escapeHtml(value: string) {
@@ -119,6 +119,10 @@ function htmlHasMikeVariables(html: string) {
     return /{{{?\s*[A-Za-z0-9_-]{1,64}\s*}?}}/.test(html)
         || /data-mike-bind(?:-html)?=["'][A-Za-z0-9_-]{1,64}["']/.test(html)
         || /data-mike-zone-id=["'][A-Za-z0-9_-]{1,64}["']/.test(html);
+}
+
+function htmlHasMikeZones(html: string) {
+    return /data-mike-zone-id=["'][A-Za-z0-9_-]{1,64}["']/.test(html);
 }
 
 function canonicalMikeVariableName(name: string, wantsHtml: boolean) {
@@ -412,7 +416,7 @@ function HtmlVariableReportPanel({
 export function AtelierPage() {
     const [mode, setMode] = useState<AtelierMode>("image");
     const [outputFormat, setOutputFormat] = useState<AtelierOutputFormat>("a4");
-    const [imagePresetId, setImagePresetId] = useState("premium");
+    const [imagePresetId, setImagePresetId] = useState("low");
     const [strongRandomization, setStrongRandomization] = useState(true);
     const [generationCount, setGenerationCount] = useState(0);
     const [stylePrompt, setStylePrompt] = useState(DEFAULT_STYLE_PROMPT);
@@ -439,6 +443,9 @@ export function AtelierPage() {
     const [importedImageDataUrl, setImportedImageDataUrl] = useState("");
     const [importedImageFilename, setImportedImageFilename] = useState("");
     const [importedImageHtmlPreview, setImportedImageHtmlPreview] = useState("");
+    const [imageHtmlInstruction, setImageHtmlInstruction] = useState("");
+    const [showImportedImagePreview, setShowImportedImagePreview] = useState(false);
+    const [showCanvasZonePreview, setShowCanvasZonePreview] = useState(false);
     const [htmlVariableReport, setHtmlVariableReport] = useState<HtmlVariableReport>(null);
     const [isCheckingHtmlVariables, setIsCheckingHtmlVariables] = useState(false);
     const [isTemplateizingHtml, setIsTemplateizingHtml] = useState(false);
@@ -473,7 +480,7 @@ export function AtelierPage() {
         mode === "html" || mode === "edit_html"
             ? pendingModifiedHtmlPreview || importedHtmlPreview
             : mode === "image_html"
-            ? importedImageHtmlPreview
+            ? pendingModifiedHtmlPreview || importedImageHtmlPreview
             : mode === "direct"
             ? directHtmlPreview
             : selectedMoodboardId ? generatedHtmlByMoodboard[selectedMoodboardId] ?? "" : "";
@@ -482,7 +489,11 @@ export function AtelierPage() {
             ? directDocwowHtmlPreview
             : selectedMoodboardId ? docwowHtmlByMoodboard[selectedMoodboardId] ?? "" : "";
     const currentPreviewHtml = docwowPreviewHtml || generatedHtmlPreview;
+    const previewHasMikeZones = currentPreviewHtml ? htmlHasMikeZones(currentPreviewHtml) : false;
     const previewHasMikeVariables = currentPreviewHtml ? htmlHasMikeVariables(currentPreviewHtml) : false;
+    const visibleZonePreviewHtml = showCanvasZonePreview && currentPreviewHtml
+        ? htmlWithVisibleMikeZones(currentPreviewHtml)
+        : currentPreviewHtml;
     const modifyInspectorPreviewHtml = htmlVariableReport?.has_mike_zones
         ? htmlWithVisibleMikeZones(currentPreviewHtml)
         : currentPreviewHtml;
@@ -578,7 +589,7 @@ export function AtelierPage() {
         setIsGenerating(true);
         setGeneratedBrief("Generation OpenAI Images en cours : creation de 3 directions visuelles de template DOCX...");
         try {
-            const preset = IMAGE_PRESETS.find((item) => item.id === imagePresetId) ?? IMAGE_PRESETS[1];
+            const preset = IMAGE_PRESETS.find((item) => item.id === imagePresetId) ?? IMAGE_PRESETS[0];
             const result = await generateAtelierStyleMoodboard({
                 prompt: stylePrompt,
                 notes: styleNotes,
@@ -624,6 +635,9 @@ export function AtelierPage() {
         setImportedImageDataUrl("");
         setImportedImageFilename("");
         setImportedImageHtmlPreview("");
+        setImageHtmlInstruction("");
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setHtmlVariableReport(null);
         setEditHtmlPrompt("");
         setPreserveHtmlVariables(true);
@@ -651,6 +665,8 @@ export function AtelierPage() {
         setImportedImageFilename(file.name);
         setImportedImageDataUrl(dataUrl);
         setImportedImageHtmlPreview("");
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setGeneratedBrief(`${file.name} charge. Clique sur "Transformer l'image en HTML" pour reconstruire le template.`);
     }
 
@@ -676,18 +692,23 @@ export function AtelierPage() {
         if (!importedImageDataUrl) return;
         setGenerationError("");
         setIsReconstructingHtml(true);
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setGeneratedBrief("Analyse de l'image importee et reconstruction HTML en cours...");
         try {
             const result = await generateAtelierDocwowHtmlFromImage({
                 selected_image_data_url: importedImageDataUrl,
-                prompt: "",
+                prompt: imageHtmlInstruction.trim(),
                 notes: "",
                 direction_title: importedImageFilename || "Image importee",
                 moodboard_prompt: undefined,
                 output_format: outputFormat,
+                add_variables: false,
             });
             setImportedImageHtmlPreview(result.html);
-            setGeneratedBrief("Image transformee en HTML. Tu peux maintenant ajouter/sauvegarder les variables Canvas.");
+            setPendingModifiedHtmlPreview("");
+            setHtmlVariableReport(null);
+            setGeneratedBrief("Image transformee en HTML brut. Verifie la preview, puis clique sur Ajouter variables Canvas.");
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -771,6 +792,36 @@ export function AtelierPage() {
         }
     }
 
+    async function addVariablesToImportedImageHtml() {
+        const html = pendingModifiedHtmlPreview || importedImageHtmlPreview;
+        if (!html || !importedImageDataUrl) return;
+        setGenerationError("");
+        setIsTemplateizingHtml(true);
+        setGeneratedBrief("Ajout des zones Canvas depuis l'image source et le HTML genere...");
+        try {
+            const templated = await templateizeAtelierHtml({
+                html,
+                source: "image",
+                image_data_url: importedImageDataUrl,
+            });
+            setImportedImageHtmlPreview(templated.html);
+            setPendingModifiedHtmlPreview("");
+            const report = await checkAtelierHtmlTemplate({ html: templated.html });
+            setHtmlVariableReport(report);
+            const zoneCount = report.zones?.length ?? 0;
+            setShowCanvasZonePreview(zoneCount > 0);
+            setGeneratedBrief(
+                zoneCount
+                    ? `Variables ajoutees : ${zoneCount} zone(s) Canvas detectee(s). Verifie avant sauvegarde.`
+                    : "Variables ajoutees, mais aucune zone Canvas fiable n'a ete detectee.",
+            );
+        } catch (error) {
+            setGenerationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setIsTemplateizingHtml(false);
+        }
+    }
+
     async function applyDocumentFont() {
         const sourceHtml = pendingModifiedHtmlPreview || importedHtmlPreview;
         if (!sourceHtml) {
@@ -836,8 +887,10 @@ export function AtelierPage() {
         try {
             const report = await checkAtelierHtmlTemplate({ html });
             setHtmlVariableReport(report);
+            setShowCanvasZonePreview(Boolean(report.has_mike_zones));
         } catch {
             setHtmlVariableReport(null);
+            setShowCanvasZonePreview(false);
         }
         setGeneratedBrief(brief);
     }
@@ -878,6 +931,7 @@ export function AtelierPage() {
             setHtmlVariableReport(report);
             const count = report.variables.escaped.length + report.variables.raw.length;
             const zoneCount = report.zones?.length ?? 0;
+            setShowCanvasZonePreview(zoneCount > 0);
             setGeneratedBrief(`Zones ajoutees : ${zoneCount || count} slot(s) Canvas detecte(s). Tu peux sauvegarder ce template dans le projet.`);
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
@@ -918,12 +972,21 @@ export function AtelierPage() {
         setGenerationError("");
         setIsSavingTemplate(true);
         try {
-            if (mode === "html" && !htmlHasMikeVariables(html)) {
-                throw new Error("Ce HTML n'a pas encore de variables Mike. Clique d'abord sur \"Ajouter variables Canvas\".");
+            const hasZones = htmlHasMikeZones(html);
+            if ((mode === "html" || mode === "image_html" || mode === "edit_html") && !hasZones && !htmlHasMikeVariables(html)) {
+                throw new Error("Ce HTML n'a pas encore de zones Mike. Clique d'abord sur \"Ajouter variables Canvas\".");
             }
-            const templateHtml = htmlHasMikeVariables(html)
+            const needsNeutralZones = !hasZones;
+            const templateHtml = !needsNeutralZones
                 ? html
-                : (await templateizeAtelierHtml({ html, source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" ? "image" : "prompt" })).html;
+                : (await templateizeAtelierHtml({
+                    html,
+                    source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" || mode === "image_html" ? "image" : "prompt",
+                    image_data_url: mode === "image_html" ? importedImageDataUrl : mode === "image" ? selectedMoodboard?.data_url : undefined,
+                })).html;
+            if (!htmlHasMikeZones(templateHtml)) {
+                throw new Error("La transformation n'a pas produit de zones neutres. Clique sur \"Ajouter variables Canvas\", verifie les zones, puis reenregistre.");
+            }
             const label = mode === "image"
                 ? selectedMoodboard?.title ?? selectedMoodboard?.label ?? "Moodboard"
                 : mode === "html" || mode === "edit_html"
@@ -933,9 +996,9 @@ export function AtelierPage() {
             const file = new File([templateHtml], filename, { type: "text/html;charset=utf-8" });
             const doc = await uploadProjectDocument(selectedProjectId, file);
             const project = projects.find((item) => item.id === selectedProjectId);
-            const suffix = htmlHasMikeVariables(html)
-                ? "Zones ou variables existantes conservees."
-                : "Zones Canvas neutres ajoutees automatiquement.";
+            const suffix = needsNeutralZones
+                ? "Zones Canvas neutres ajoutees automatiquement."
+                : "Zones Canvas existantes conservees.";
             setGeneratedBrief(`Template HTML enregistre dans ${project?.name ?? "le projet"} : ${doc.filename}. ${suffix}`);
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
@@ -1138,19 +1201,21 @@ export function AtelierPage() {
                                     />
                                 </div>
                             )}
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (mode === "edit_html") {
-                                        setIsModifyInspectorOpen(true);
-                                        return;
-                                    }
-                                    setAdvancedOpen((value) => !value);
-                                }}
-                                className="mt-3 w-full rounded-md border border-gray-100 px-3 py-2 text-left text-xs font-medium text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:border-white/10 dark:text-neutral-400 dark:hover:bg-white/[0.04] dark:hover:text-neutral-100"
-                            >
-                                {mode === "edit_html" ? "Inspecter / choisir HTML" : advancedOpen ? "Masquer les options" : "+ d'options"}
-                            </button>
+                            {mode !== "image_html" && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (mode === "edit_html") {
+                                            setIsModifyInspectorOpen(true);
+                                            return;
+                                        }
+                                        setAdvancedOpen((value) => !value);
+                                    }}
+                                    className="mt-3 w-full rounded-md border border-gray-100 px-3 py-2 text-left text-xs font-medium text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:border-white/10 dark:text-neutral-400 dark:hover:bg-white/[0.04] dark:hover:text-neutral-100"
+                                >
+                                    {mode === "edit_html" ? "Inspecter / choisir HTML" : advancedOpen ? "Masquer les options" : "+ d'options"}
+                                </button>
+                            )}
                             {mode !== "edit_html" && (
                             <div className={advancedOpen ? "mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                                 <p className="mb-2 text-xs font-semibold text-gray-700 dark:text-neutral-200">Format de sortie</p>
@@ -1516,7 +1581,24 @@ export function AtelierPage() {
                                             className="mt-2 block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white dark:text-neutral-300 dark:file:bg-neutral-100 dark:file:text-neutral-950"
                                         />
                                     </label>
+                                    <label className="mt-3 block text-xs font-medium text-gray-600 dark:text-neutral-300">
+                                        Instruction image vers HTML
+                                        <textarea
+                                            value={imageHtmlInstruction}
+                                            onChange={(event) => setImageHtmlInstruction(event.target.value)}
+                                            className="mt-2 min-h-16 w-full resize-y rounded-md border border-gray-200 bg-white p-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                            placeholder="Ex: respecte strictement l'image, pas de tableau si absent, marges A4 classiques, conserve deux colonnes..."
+                                        />
+                                    </label>
                                     <div className="mt-3 flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowImportedImagePreview((value) => !value)}
+                                            disabled={!importedImageDataUrl}
+                                            className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                        >
+                                            {showImportedImagePreview ? "Afficher HTML" : "Afficher PNG"}
+                                        </button>
                                         <button
                                             type="button"
                                             onClick={() => void generateHtmlFromImportedImage()}
@@ -1525,7 +1607,22 @@ export function AtelierPage() {
                                         >
                                             {isReconstructingHtml ? "Transformation..." : "Transformer l'image en HTML"}
                                         </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => void addVariablesToImportedImageHtml()}
+                                            disabled={isTemplateizingHtml || !(pendingModifiedHtmlPreview || importedImageHtmlPreview) || !importedImageDataUrl}
+                                            className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                        >
+                                            {isTemplateizingHtml ? "Ajout..." : "Ajouter variables Canvas"}
+                                        </button>
                                     </div>
+                                    {htmlVariableReport && (
+                                        <HtmlVariableReportPanel
+                                            report={htmlVariableReport}
+                                            onRemoveZone={(zoneId) => void removeDetectedHtmlZone(zoneId)}
+                                            onUpdateZone={(zoneId, changes) => void updateDetectedHtmlZone(zoneId, changes)}
+                                        />
+                                    )}
                                 </div>
                             )}
                             {(generatedBrief || generationError) && (
@@ -1546,6 +1643,15 @@ export function AtelierPage() {
                                         : "Apercu dynamique : selectionne un moodboard pour changer la structure."}
                                 </p>
                             </div>
+                            {previewHasMikeZones && currentPreviewHtml && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowCanvasZonePreview((value) => !value)}
+                                    className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100"
+                                >
+                                    {showCanvasZonePreview ? "Masquer zones" : "Afficher zones"}
+                                </button>
+                            )}
                         </div>
                         {mode === "image" && (
                             <div className="mb-3 space-y-3">
@@ -1587,9 +1693,9 @@ export function AtelierPage() {
                                           dataUrl: image.data_url,
                                       }))
                                     : [
-                                          { id: "placeholder-a", label: "A", title: "LaTeX sobre", detail: "Serif, filet, une colonne", dataUrl: "" },
-                                          { id: "placeholder-b", label: "B", title: "Cabinet premium", detail: "Verdict haut, tableaux courts", dataUrl: "" },
-                                          { id: "placeholder-c", label: "C", title: "Doctrine 2 colonnes", detail: "Titre centre, densite forte", dataUrl: "" },
+                                          { id: "placeholder-a", label: "A", title: "Une colonne nette", detail: "Intro, filet, corps principal", dataUrl: "" },
+                                          { id: "placeholder-b", label: "B", title: "Memo visuel", detail: "Blocs courts, hierarchy forte", dataUrl: "" },
+                                          { id: "placeholder-c", label: "C", title: "Editorial 2 colonnes", detail: "Titre centre, densite forte", dataUrl: "" },
                                       ]
                                 ).map((card, index) => (
                                     <button
@@ -1642,7 +1748,7 @@ export function AtelierPage() {
                             </div>
                             </div>
                         )}
-                        <div className={advancedOpen ? "mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
+                        <div className={advancedOpen || mode === "image_html" ? "mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                             <div className="flex flex-col gap-2 md:flex-row md:items-end">
                                 <label className="flex-1 text-xs font-medium text-gray-600 dark:text-neutral-300">
                                     Enregistrer le template HTML dans un projet
@@ -1676,9 +1782,13 @@ export function AtelierPage() {
                             </p>
                             {currentPreviewHtml && (
                                 <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                                    {previewHasMikeVariables ? (
+                                    {previewHasMikeZones ? (
                                         <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 font-medium text-emerald-800 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100">
-                                            Variables Mike detectees dans le HTML
+                                            Zones Canvas neutres detectees
+                                        </span>
+                                    ) : previewHasMikeVariables ? (
+                                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 font-medium text-amber-900 dark:border-amber-300/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                            Anciennes variables detectees, conversion en zones au save
                                         </span>
                                     ) : (
                                         <>
@@ -1694,7 +1804,15 @@ export function AtelierPage() {
                             )}
                         </div>
                         <div className="overflow-auto rounded-lg bg-[#f4f3ef] p-3 dark:bg-black/25">
-                            {docwowPreviewHtml ? (
+                            {mode === "image_html" && showImportedImagePreview && importedImageDataUrl ? (
+                                <div className="mx-auto flex h-[760px] w-full max-w-[760px] items-start justify-center overflow-auto rounded-md bg-white p-3 shadow-sm">
+                                    <img
+                                        src={importedImageDataUrl}
+                                        alt={importedImageFilename || "Preview image importee"}
+                                        className="max-h-none w-auto max-w-full rounded-sm object-contain"
+                                    />
+                                </div>
+                            ) : docwowPreviewHtml ? (
                                 <iframe
                                     title="Preview Docwow"
                                     srcDoc={docwowPreviewHtml}
@@ -1703,7 +1821,7 @@ export function AtelierPage() {
                             ) : generatedHtmlPreview ? (
                                 <iframe
                                     title="Preview HTML reconstruit"
-                                    srcDoc={generatedHtmlPreview}
+                                    srcDoc={visibleZonePreviewHtml}
                                     className="mx-auto h-[760px] w-full max-w-[760px] rounded-md bg-white shadow-sm"
                                 />
                             ) : (
