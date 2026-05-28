@@ -13,6 +13,7 @@ export const atelierRouter = Router();
 
 const DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const PROMPT_OPTIMIZER_DEFAULT_MODEL = DEFAULT_MAIN_MODEL;
+const ATELIER_HTML_MAX_CHARS = 1_500_000;
 
 type OpenAIImageGenerationResponse = {
   data?: { b64_json?: string; revised_prompt?: string }[];
