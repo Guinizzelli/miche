@@ -1053,6 +1053,25 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         });
     }
 
+    function openHtmlTemplateMappingConfigurator() {
+        setHtmlTemplateError("");
+        const templateId = value.html_template_document_id || selectedHtmlTemplateId || htmlTemplates[0]?.id || "";
+        const projectId = value.html_template_project_id || selectedHtmlTemplateProjectId || projects[0]?.id || "";
+        if (projectId && projectId !== selectedHtmlTemplateProjectId) setSelectedHtmlTemplateProjectId(projectId);
+        if (templateId && templateId !== selectedHtmlTemplateId) setSelectedHtmlTemplateId(templateId);
+        const template = htmlTemplates.find((item) => item.id === templateId) ?? selectedHtmlTemplate;
+        const mapping = template?.zones?.length
+            ? ensureHtmlZoneMapping(template)
+            : value.html_template_zone_mapping;
+        onChange({
+            ...value,
+            html_template_document_id: templateId || value.html_template_document_id,
+            html_template_project_id: projectId || value.html_template_project_id,
+            html_template_zone_mapping: mapping,
+        });
+        setHtmlTemplateMappingOpen(true);
+    }
+
     async function loadHtmlTemplateFileForMapping(file: File | null) {
         if (!file) return;
         setHtmlTemplateError("");
@@ -1905,13 +1924,10 @@ Regles obligatoires :
                             </button>
                             <button
                                 type="button"
-                                disabled={!value.html_template_document_id}
-                                onClick={() => {
-                                    ensureHtmlZoneMapping();
-                                    setHtmlTemplateMappingOpen(true);
-                                }}
+                                disabled={htmlTemplatesLoading && !value.html_template_document_id && !selectedHtmlTemplateId}
+                                onClick={() => openHtmlTemplateMappingConfigurator()}
                                 className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-                                title={value.html_template_document_id ? "Configurer les zones HTML du template" : "Aucun template HTML associe a ce Canvas"}
+                                title={value.html_template_document_id || selectedHtmlTemplateId ? "Configurer les zones HTML du template" : "Choisir un template HTML et configurer les zones"}
                             >
                                 <FileText className="h-3.5 w-3.5" />
                                 Modifier template
@@ -3599,13 +3615,13 @@ Regles obligatoires :
                     </div>
                 </div>
             )}
-            {htmlTemplateMappingOpen && selectedHtmlTemplate && (
+            {htmlTemplateMappingOpen && (
                 <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/35 p-4 backdrop-blur-xs">
                     <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
                                 <p className="text-sm font-semibold text-gray-900 dark:text-neutral-100">Configurer la sortie HTML</p>
-                                <p className="text-xs text-gray-500 dark:text-neutral-500">{selectedHtmlTemplate.filename}</p>
+                                <p className="text-xs text-gray-500 dark:text-neutral-500">{selectedHtmlTemplate?.filename ?? "Choisis un template HTML"}</p>
                             </div>
                             <div className="flex items-center gap-2">
                                 <button
@@ -3619,6 +3635,7 @@ Regles obligatoires :
                                 <button
                                     type="button"
                                     onClick={() => openPipelexEditFromHtmlTemplateConfig()}
+                                    disabled={!selectedHtmlTemplate}
                                     className="rounded-md border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:border-white/20 dark:bg-white dark:text-neutral-950"
                                 >
                                     Reecrire le prompt Pipelex
@@ -3764,7 +3781,9 @@ Regles obligatoires :
                                     })}
                                     {!selectedHtmlTemplateZones.length && (
                                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
-                                            Ce template n'a pas encore de zones neutres. Retourne dans Atelier et clique sur Ajouter variables Canvas.
+                                            {selectedHtmlTemplateVariables.length
+                                                ? "Ce template contient encore d'anciennes variables, mais pas de zones neutres. Retourne dans Atelier, clique sur Ajouter variables Canvas, puis reenregistre le template."
+                                                : "Ce template n'a pas encore de zones neutres. Retourne dans Atelier et clique sur Ajouter variables Canvas."}
                                         </div>
                                     )}
                                 </div>
