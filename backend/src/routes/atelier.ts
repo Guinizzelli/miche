@@ -30,7 +30,7 @@ type MoodboardDirection = {
 
 const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
   {
-    id: "latex_one_column",
+    id: "clean_one_column",
     label: "Moodboard A",
     title: "Academic A4",
     prompt:
