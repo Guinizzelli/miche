@@ -34,8 +34,8 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
     label: "Moodboard A",
     title: "Une colonne nette",
     prompt:
-      "single-column academic A4 document, serif typography, generous white margins, centered title block, minimal rules, restrained section rhythm, classic legal-note aesthetics",
-    family: "academic",
+      "single-column layout with a title area, optional subtitle area, introduction area, horizontal divider, and body area",
+    family: "document",
   },
   {
     id: "cabinet_memo",
