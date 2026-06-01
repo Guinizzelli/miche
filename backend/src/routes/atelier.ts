@@ -38,7 +38,7 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
     family: "document",
   },
   {
-    id: "cabinet_memo",
+    id: "visual_memo",
     label: "Moodboard B",
     title: "Cabinet memo",
     prompt:
