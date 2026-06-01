@@ -40,7 +40,7 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
   {
     id: "visual_memo",
     label: "Moodboard B",
-    title: "Cabinet memo",
+    title: "Blocs visuels",
     prompt:
       "law-firm memo layout, scannable hierarchy, compact verdict/callout area, restrained sans-serif or mixed typography, short tables, practical blocks, premium professional spacing",
     family: "cabinet_memo",
