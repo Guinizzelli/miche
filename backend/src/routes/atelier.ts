@@ -42,8 +42,8 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
     label: "Moodboard B",
     title: "Blocs visuels",
     prompt:
-      "law-firm memo layout, scannable hierarchy, compact verdict/callout area, restrained sans-serif or mixed typography, short tables, practical blocks, premium professional spacing",
-    family: "cabinet_memo",
+      "modular block layout with a header area, short intro block, body blocks, and optional side note slot",
+    family: "visual_memo",
   },
   {
     id: "doctrine_two_columns",
