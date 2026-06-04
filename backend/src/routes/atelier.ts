@@ -46,7 +46,7 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
     family: "visual_memo",
   },
   {
-    id: "doctrine_two_columns",
+    id: "editorial_two_columns",
     label: "Moodboard C",
     title: "Two-column article",
     prompt:
