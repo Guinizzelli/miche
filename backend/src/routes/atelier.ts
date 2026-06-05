@@ -48,7 +48,7 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
   {
     id: "editorial_two_columns",
     label: "Moodboard C",
-    title: "Two-column article",
+    title: "Deux colonnes",
     prompt:
       "two-column article-inspired A4 layout, dense but elegant body text, strong section headings, reference strip, possible marginal quote/callout, editorial legal review aesthetic",
     family: "two_column_article",
