@@ -50,7 +50,7 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
     label: "Moodboard C",
     title: "Deux colonnes",
     prompt:
-      "two-column article-inspired A4 layout, dense but elegant body text, strong section headings, reference strip, possible marginal quote/callout, editorial legal review aesthetic",
+      "two-column layout with title area, metadata line, two body columns, and optional reference/footer strip",
     family: "two_column_article",
   },
 ];
