@@ -56,8 +56,8 @@ const MOODBOARD_DIRECTIONS: MoodboardDirection[] = [
 ];
 
 const FORM_FAMILIES = [
-  "academic",
-  "cabinet_memo",
+  "document",
+  "visual_memo",
   "two_column_article",
   "executive_dashboard",
   "formal_letter",
