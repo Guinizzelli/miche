@@ -274,7 +274,7 @@ function neutralPlaceholderInstruction(prompt: string, notes: string, direction:
   const family = requestedFamily || direction.family || "";
   if (family === "formal_letter") {
     return `Use neutral letter placeholders only: sender name, sender address, recipient, date, subject, salutation, body paragraphs, closing, signature.
-Do not include risk tables, legal-analysis sections, dashboards, score cards, or report components unless explicitly requested.`;
+Do not include extra report components unless explicitly requested.`;
   }
   if (family === "board_slide") {
     return `Use neutral slide placeholders only: title, subtitle, three short blocks, key takeaway, small visual/table area if useful.
