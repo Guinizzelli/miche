@@ -107,9 +107,9 @@ function strongFormDirections(prompt: string, notes: string, count: number, form
     { id: "mindmap_clusters", label: "Moodboard C", title: "Clusters", family: "mindmap", prompt: "cluster-based mind map, grouped zones, central topic, multiple visual islands, subtle color coding" },
   ];
   const document: MoodboardDirection[] = [
-    { id: "academic_serif", label: "Moodboard A", title: "Note academique", family: "academic", prompt: "single-column academic document, serif, centered title, generous margins, footnote/reference feel, minimal rules" },
-    { id: "cabinet_scan", label: "Moodboard B", title: "Memo cabinet", family: "cabinet_memo", prompt: "law-firm memo, left-aligned title, verdict callout, compact section blocks, short table, highly scannable" },
-    { id: "editorial_two_column", label: "Moodboard C", title: "Article deux colonnes", family: "two_column_article", prompt: "two-column editorial document, reference strip, dense body, large section headings, marginal quote" },
+    { id: "clean_one_column", label: "Moodboard A", title: "Une colonne", family: "document", prompt: "single-column document layout with title, optional subtitle, introduction, horizontal divider, and body area" },
+    { id: "visual_memo", label: "Moodboard B", title: "Blocs", family: "visual_memo", prompt: "modular document layout with header, intro block, body blocks, and optional side note slot" },
+    { id: "editorial_two_column", label: "Moodboard C", title: "Deux colonnes", family: "two_column_article", prompt: "two-column document layout with metadata strip, two text columns, and optional footer/reference area" },
   ];
   const pool =
     requested === "formal_letter" ? letter
