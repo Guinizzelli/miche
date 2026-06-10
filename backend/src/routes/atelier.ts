@@ -165,7 +165,7 @@ function atelierFormatInstruction(format: AtelierOutputFormat): string {
 - Include sender, recipient, date, object, body, closing, signature zones.
 - Use a screen preview wrapper with width:210mm and padding around 22mm 18mm.
 - Use @page { size: A4; margin: 22mm 18mm; } and remove wrapper padding in print.
-- Style should be formal, sober, and suitable for legal correspondence.`;
+- Style must follow the user's requested letter/courrier direction without adding a hidden domain.`;
   }
   return `Output format: A4 DOCUMENT.
 - Create print-first A4 HTML for notes, memos, analyses, or short reports.
