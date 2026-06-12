@@ -286,7 +286,7 @@ Do not include letter addresses or academic article structure.`;
   }
   if (family === "mindmap") {
     return `Use neutral mind-map placeholders only: central topic, branch title, branch note, cluster, connector.
-Do not include letter addresses, risk-table defaults, or academic report sections.`;
+Do not include letter addresses or report sections unless explicitly requested.`;
   }
   return `Use neutral document placeholders only: title, subtitle, author, organisation, section, paragraph, table, callout, references.
 Do not include "Risk table" unless the user explicitly asks for a risk/risk-table template.`;
