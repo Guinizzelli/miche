@@ -295,7 +295,7 @@ Do not add a component or document genre that the user did not request.`;
 function buildMoodboardPrompt(prompt: string, notes: string, direction: MoodboardDirection, format: AtelierOutputFormat) {
   const requestedFamily = inferRequestedFormFamily(prompt, notes, format);
   const effectiveFamily = requestedFamily || direction.family || direction.id;
-  return `Create a clean visual moodboard mockup for a professional document template.
+  return `Create a visual moodboard mockup for a document template.
 The image should show a neutral document layout preview, not real personal data.
 No real names, no real companies, no confidential text.
 ${neutralPlaceholderInstruction(prompt, notes, direction, format)}
