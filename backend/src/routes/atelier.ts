@@ -302,7 +302,7 @@ ${neutralPlaceholderInstruction(prompt, notes, direction, format)}
 
 ${atelierFormatInstruction(format)}
 
-Mandatory visual direction:
+Layout variation target:
 ${direction.title}: ${direction.prompt}
 
 Variation requirement:
