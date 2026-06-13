@@ -288,8 +288,8 @@ Do not include letter addresses or academic article structure.`;
     return `Use neutral mind-map placeholders only: central topic, branch title, branch note, cluster, connector.
 Do not include letter addresses or report sections unless explicitly requested.`;
   }
-  return `Use neutral document placeholders only: title, subtitle, author, organisation, section, paragraph, table, callout, references.
-Do not include "Risk table" unless the user explicitly asks for a risk/risk-table template.`;
+  return `Use only generic placeholders required by the requested layout: title, subtitle, date, author, section, paragraph, table, callout, footer, or references.
+Do not add a component or document genre that the user did not request.`;
 }
 
 function buildMoodboardPrompt(prompt: string, notes: string, direction: MoodboardDirection, format: AtelierOutputFormat) {
