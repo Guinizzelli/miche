@@ -320,7 +320,7 @@ ${prompt}
 Additional style notes:
 ${notes}
 
-Focus on page composition, typography, margins, heading hierarchy, table style, and legal-note aesthetics.`;
+Focus on page composition, typography, margins, heading hierarchy, table style, and the user's requested visual mood.`;
 }
 
 function normalizeOptimizationTarget(value: unknown): "prompt" | "notes" | "both" {
