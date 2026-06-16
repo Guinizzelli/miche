@@ -308,8 +308,9 @@ ${direction.title}: ${direction.prompt}
 Variation requirement:
 - This moodboard must strongly follow this FORM family: ${effectiveFamily}.
 - The moodboards in the batch must differ materially in grid, typographic system, hierarchy, density, table treatment, callouts, headers, footers, and spacing.
-- Vary form only. Do not vary the legal workflow, personas, legal domain, or document content.
-- Do not design for a specific contract type, risk analysis, or legal task unless the user explicitly asks for that as a visual placeholder.
+- Vary form only. Do not infer workflow, personas, domain, analysis type, or business/legal content.
+- Do not design for a specific domain unless the user explicitly asks for that as visible placeholder text.
+- Do not introduce any unrequested style family or domain-specific component. Follow the user's visual words first.
 - If the requested family conflicts with the default direction title, obey the requested family first.
 - Keep the same strict print format constraints across directions.
 
