@@ -378,7 +378,7 @@ async function planMoodboardDirections(args: {
       model: args.model,
       apiKeys: args.apiKeys,
       maxTokens: 1800,
-      systemPrompt: `You are a visual-form planner for a legal-tech HTML template atelier.
+      systemPrompt: `You are a layout-variation planner for a neutral HTML template atelier.
 You create divergent visual directions for template moodboard image generation.
 Return only valid JSON. No markdown.
 Schema:
