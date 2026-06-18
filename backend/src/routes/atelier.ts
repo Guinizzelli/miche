@@ -395,9 +395,10 @@ Schema:
 
 Rules:
 - Produce exactly ${args.count} directions.
-- Directions must be materially different in FORM: grid, typography, density, hierarchy, tables, callouts, headers, footers, margins.
-- Do not vary legal substance. Do not mention avocat/froussard, contract review, risk analysis, or personas unless the user explicitly requested those as visual placeholder text.
-- Use neutral placeholders only: title, subtitle, author, organisation, section, table, callout, notes, references.
+- Directions must be materially different in FORM: grid, typography scale, density, hierarchy, tables, callouts, headers, footers, margins.
+- Do not infer domain-specific substance. Use only the domain and placeholder text explicitly requested by the user.
+- Do not force any style family, tone, document genre, or domain-specific component unless the user explicitly requested it.
+- Use generic placeholders only: title, subtitle, author, organisation, section, table, callout, notes, references.
 - Respect the selected output format and the user's visual style, but diversify composition strongly.
 - If the user asks for a letter/courrier/lettre de motivation/cover letter, all directions must be letter/correspondence layouts and must not include risk tables or report/article sections.
 - If the user asks for a slide, dashboard, or mind-map, all directions must respect that output family instead of reverting to academic reports.
