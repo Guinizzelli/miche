@@ -387,8 +387,8 @@ Schema:
     {
       "label": "Moodboard A",
       "title": "short visual direction name",
-      "family": "academic|cabinet_memo|two_column_article|executive_dashboard|formal_letter|procedural_brief",
-      "prompt": "image-generation brief focused only on visual form"
+      "family": "document|visual_memo|two_column_article|executive_dashboard|formal_letter|procedural_brief",
+      "prompt": "brief focused only on layout/composition, not content"
     }
   ]
 }
