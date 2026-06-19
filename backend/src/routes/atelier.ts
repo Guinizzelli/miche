@@ -400,7 +400,7 @@ Rules:
 - Do not force any style family, tone, document genre, or domain-specific component unless the user explicitly requested it.
 - Use generic placeholders only: title, subtitle, author, organisation, section, table, callout, notes, references.
 - Respect the selected output format and the user's visual style, but diversify composition strongly.
-- If the user asks for a letter/courrier/lettre de motivation/cover letter, all directions must be letter/correspondence layouts and must not include risk tables or report/article sections.
+- If the user asks for a letter/courrier/lettre de motivation/cover letter, all directions must be letter/correspondence layouts and must not include unrelated report sections.
 - If the user asks for a slide, dashboard, or mind-map, all directions must respect that output family instead of reverting to academic reports.
 - Prefer different families when possible.`,
       user: `Output format: ${args.format}
