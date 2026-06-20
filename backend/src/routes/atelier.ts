@@ -453,8 +453,8 @@ atelierRouter.post("/optimize-prompt", requireAuth, async (req, res) => {
       model: selectedModel,
       apiKeys: settings.api_keys,
       maxTokens: 1400,
-      systemPrompt: `You are a prompt editor for a legal-tech design atelier.
-Lightly rewrite rough French/English user inputs into a short, practical visual direction for generating professional document moodboards and HTML templates.
+      systemPrompt: `You are a prompt editor for a neutral design atelier.
+Lightly rewrite rough French/English user inputs into a short, practical visual direction for generating document moodboards and HTML templates.
 Return only valid JSON. No markdown.
 Schema:
 {
