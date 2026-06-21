@@ -466,8 +466,8 @@ Rules:
 - Preserve the user's intent.
 - Do not add personal names, real companies, or confidential content.
 - Keep the result close to the user's words and do not over-design.
-- Do not force legal/LaTeX/risk-table style unless the user asked for it.
-- Do not add taste words like "premium", "elegant", "generous margins", "minimalist", or "LaTeX" unless they already appear in the user input.
+- Do not force any domain-specific or typography-specific style unless the user asked for it.
+- Do not add taste words like "premium", "elegant", "generous margins", or "minimalist" unless they already appear in the user input.
 - For print documents, say "A4 margins" or "print-safe A4 margins"; never say "generous margins" unless explicitly requested.
 - Mention only the essentials: document type, page format, layout, typography family, density, and one or two constraints.
 - Maximum 32 words for "prompt".
