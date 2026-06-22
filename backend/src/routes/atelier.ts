@@ -529,7 +529,7 @@ function normalizeStyleProfile(raw: unknown): AtelierStyleProfile {
   const heading_style = value.heading_style === "cabinet" || value.heading_style === "modern" ? value.heading_style : "academic";
   return {
     layout,
-    tone: typeof value.tone === "string" ? value.tone.slice(0, 120) : "Note juridique premium",
+    tone: typeof value.tone === "string" ? value.tone.slice(0, 120) : "Document",
     density,
     title_alignment,
     date_position: value.date_position === "none" ? "none" : "top_right",
