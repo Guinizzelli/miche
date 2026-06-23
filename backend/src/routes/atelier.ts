@@ -547,7 +547,7 @@ function normalizeStyleProfile(raw: unknown): AtelierStyleProfile {
 }
 
 function profileForDirection(directionId?: string): Partial<AtelierStyleProfile> {
-  if (directionId === "cabinet_memo") {
+  if (directionId === "visual_memo") {
     return {
       layout: "one_column",
       tone: "Memo cabinet premium",
