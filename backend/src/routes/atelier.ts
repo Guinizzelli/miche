@@ -550,7 +550,7 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
   if (directionId === "visual_memo") {
     return {
       layout: "one_column",
-      tone: "Memo cabinet premium",
+      tone: "Blocs visuels",
       density: "normal",
       title_alignment: "left",
       date_position: "none",
