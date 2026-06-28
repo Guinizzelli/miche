@@ -583,7 +583,7 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
       direction_id: directionId,
     };
   }
-  if (directionId === "latex_one_column") {
+  if (directionId === "clean_one_column") {
     return {
       layout: "one_column",
       tone: "Note juridique LaTeX",
