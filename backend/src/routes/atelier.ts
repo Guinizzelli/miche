@@ -560,7 +560,7 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
       has_author_block: false,
       has_horizontal_rule: true,
       table_style: "standard",
-      heading_style: "cabinet",
+      heading_style: "modern",
       margins: "normal",
       direction_id: directionId,
     };
