@@ -586,7 +586,7 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
   if (directionId === "clean_one_column") {
     return {
       layout: "one_column",
-      tone: "Note juridique LaTeX",
+      tone: "Document une colonne",
       density: "airy",
       title_alignment: "left",
       date_position: "top_right",
