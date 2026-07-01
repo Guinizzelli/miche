@@ -568,7 +568,7 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
   if (directionId === "editorial_two_columns") {
     return {
       layout: "two_columns",
-      tone: "Article doctrinal deux colonnes",
+      tone: "Editorial deux colonnes",
       density: "compact",
       title_alignment: "center",
       date_position: "top_right",
