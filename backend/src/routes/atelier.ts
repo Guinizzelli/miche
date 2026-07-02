@@ -1024,6 +1024,79 @@ ${args.html}`,
   return parsed as Record<string, unknown>;
 }
 
+async function planHtmlTemplateSlotsFromImage(args: {
+  html: string;
+  imageDataUrl: string;
+  apiKey: string;
+  model: string;
+}): Promise<Record<string, unknown>> {
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${args.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: resolveAtelierOpenAIModel(args.model),
+      instructions: `You are Mike's visual HTML template planning pass.
+Return only strict JSON. No markdown.
+
+Goal:
+- Inspect the source image and the reconstructed HTML.
+- Decide which neutral visual zones Mike should make fillable.
+- The image is the visual source of truth. Use the HTML only to identify target elements.
+- Do not invent business-specific variables.
+- Do not rewrite HTML in this pass.
+
+Allowed zone kinds:
+title, text, html, table, list, aside, footer
+
+Return this JSON shape:
+{
+  "zones": [
+    { "id": "zone_1", "kind": "title", "label": "Visible heading", "target": "short CSS-like description", "required": true, "reason": "..." }
+  ],
+  "remove_or_absorb_preview": [],
+  "warnings": []
+}
+
+Rules:
+- Always create zones with neutral ids: zone_1, zone_2, zone_3...
+- Labels must describe the visual slot, not legal substance.
+- Prefer granular zones over large wrapper zones.
+- Split title/body pairs, numbered sections, columns, footer/reference strips, visible tables, callouts, and list blocks.
+- Do not zone a parent container if it would swallow several independently meaningful headings and bodies.
+- If the image has two columns, each column should normally have separate heading/body zones.
+- If the image has a table, zone the table with kind=table. If it has no table, do not invent one.
+- Never output legacy variables such as title, analysis_html, risk_table_html, lawyer_reading, avocat, etc.
+- The plan must be implementable on the HTML target elements.`,
+      input: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: `Reconstructed HTML to zone:\n${args.html}`,
+            },
+            { type: "input_image", image_url: args.imageDataUrl, detail: "high" },
+          ],
+        },
+      ],
+      max_output_tokens: 3000,
+    }),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`HTML template image planner failed (${response.status}): ${text || response.statusText}`);
+  }
+  const json = await response.json();
+  const parsed = extractJsonObject(stripJsonFence(extractResponseText(json)));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("HTML template image planner did not return a valid JSON object.");
+  }
+  return parsed as Record<string, unknown>;
+}
+
 async function addHiddenCanvasVariablesTechnicalPass(args: {
   html: string;
   model: string;
