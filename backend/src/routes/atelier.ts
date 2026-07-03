@@ -1102,6 +1102,8 @@ async function addHiddenCanvasVariablesTechnicalPass(args: {
   model: string;
   apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
   source: "image" | "prompt" | "html";
+  imageDataUrl?: string;
+  openaiApiKey?: string;
 }): Promise<string> {
   const fallback = ensureHtmlCanvasTemplate(args.html);
   try {
