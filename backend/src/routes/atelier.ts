@@ -1105,7 +1105,7 @@ async function addHiddenCanvasVariablesTechnicalPass(args: {
   imageDataUrl?: string;
   openaiApiKey?: string;
 }): Promise<string> {
-  const fallback = ensureHtmlCanvasTemplate(args.html);
+  const fallback = ensureNeutralZoneFallback(args.html);
   try {
     const plan = await planHtmlTemplateSlots(args);
     const output = await completeText({
