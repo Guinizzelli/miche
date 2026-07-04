@@ -867,6 +867,99 @@ html, body { margin: 0 !important; padding: 0 !important; }
 
 const MIKE_ZONE_KINDS = new Set(["title", "text", "html", "table", "list", "aside", "footer"]);
 
+function stripLegacyCanvasVariables(html: string): string {
+  return html
+    .replace(/\sdata-mike-bind-html=["'][A-Za-z0-9_-]{1,64}["']/gi, "")
+    .replace(/\sdata-mike-bind=["'][A-Za-z0-9_-]{1,64}["']/gi, "")
+    .replace(/{{{\s*[A-Za-z0-9_-]{1,64}\s*}}}/g, "")
+    .replace(/{{(?!{)\s*[A-Za-z0-9_-]{1,64}\s*}}/g, "");
+}
+
+function neutralKindFromLegacyName(name: string, rawHtml: boolean): "title" | "text" | "html" | "table" | "list" | "aside" | "footer" {
+  const normalized = name.toLowerCase();
+  if (normalized.includes("table")) return "table";
+  if (normalized.includes("question") || normalized.includes("recommendation")) return "list";
+  if (normalized.includes("title") || normalized.includes("titre")) return "title";
+  if (normalized.includes("date") || normalized.includes("author") || normalized.includes("auteur") || normalized.includes("reference")) return "text";
+  return rawHtml ? "html" : "text";
+}
+
+function convertLegacyBindingsToNeutralZones(html: string): string {
+  let zoneIndex = 1;
+  const nextZoneAttrs = (name: string, rawHtml: boolean) => {
+    const kind = neutralKindFromLegacyName(name, rawHtml);
+    const label = name.replace(/[_-]+/g, " ").replace(/"/g, "");
+    return ` data-mike-zone-id="zone_${zoneIndex++}" data-mike-zone-kind="${kind}" data-mike-zone-label="${label}"`;
+  };
+  return html
+    .replace(/\sdata-mike-bind-html=["']([A-Za-z0-9_-]{1,64})["']/gi, (_match, name: string) => nextZoneAttrs(name, true))
+    .replace(/\sdata-mike-bind=["']([A-Za-z0-9_-]{1,64})["']/gi, (_match, name: string) => nextZoneAttrs(name, false));
+}
+
+function removeNeutralZoneAttrs(html: string): string {
+  return html
+    .replace(/\sdata-mike-zone-id=["'][A-Za-z0-9_-]{1,64}["']/gi, "")
+    .replace(/\sdata-mike-zone-kind=["'][A-Za-z0-9_-]{1,32}["']/gi, "")
+    .replace(/\sdata-mike-zone-label=["'][^"']{0,160}["']/gi, "")
+    .replace(/\sdata-mike-zone-required=["']false["']/gi, "");
+}
+
+function addNeutralZonesByHtmlHeuristics(html: string): string {
+  let zoneIndex = 1;
+  let output = html;
+  const currentZones = extractTemplateZones(output);
+  if (
+    currentZones.length === 1 &&
+    /<body\b[^>]*\sdata-mike-zone-id=["']zone_1["'][^>]*>/i.test(output)
+  ) {
+    output = removeNeutralZoneAttrs(output);
+  }
+
+  const zoneTag = (source: string, pattern: RegExp, kind: "title" | "text" | "html" | "table" | "list" | "aside" | "footer", label: string) =>
+    source.replace(pattern, (tag: string) => {
+      if (/data-mike-zone-id=/i.test(tag)) return tag;
+      const safeLabel = label.replace(/"/g, "");
+      return tag.replace(/>$/, ` data-mike-zone-id="zone_${zoneIndex++}" data-mike-zone-kind="${kind}" data-mike-zone-label="${safeLabel}">`);
+    });
+
+  output = zoneTag(output, /<p\b(?=[^>]*\bclass=["'][^"']*(?:date-line|meta-date|date)[^"']*["'])[^>]*>/gi, "text", "Date line");
+  output = zoneTag(output, /<p\b(?=[^>]*\bclass=["'][^"']*(?:main-title|title)[^"']*["'])[^>]*>/gi, "title", "Main title");
+  output = zoneTag(output, /<p\b(?=[^>]*\bclass=["'][^"']*(?:subtitle|sub-title|deck)[^"']*["'])[^>]*>/gi, "title", "Subtitle");
+  output = zoneTag(output, /<table\b(?=[^>]*\bclass=["'][^"']*(?:author-table|meta-table|header-table|reference-table)[^"']*["'])[^>]*>/gi, "footer", "Metadata block");
+  output = zoneTag(output, /<p\b(?=[^>]*\bclass=["'][^"']*(?:references|reference|footer)[^"']*["'])[^>]*>/gi, "footer", "Reference line");
+  output = zoneTag(output, /<p\b(?=[^>]*\bclass=["'][^"']*(?:intro|lead|summary)[^"']*["'])[^>]*>/gi, "html", "Intro paragraph");
+  output = zoneTag(output, /<td\b(?=[^>]*\bclass=["'][^"']*(?:col-left|left-column|column-left)[^"']*["'])[^>]*>/gi, "html", "Left column body");
+  output = zoneTag(output, /<td\b(?=[^>]*\bclass=["'][^"']*(?:col-right|right-column|column-right)[^"']*["'])[^>]*>/gi, "html", "Right column body");
+  output = zoneTag(output, /<table\b(?=[^>]*\bclass=["'][^"']*(?:risk|data-table|compact-table)[^"']*["'])[^>]*>/gi, "table", "Data table");
+  output = zoneTag(output, /<blockquote\b[^>]*>/gi, "aside", "Callout");
+
+  if (extractTemplateZones(output).length === 0) {
+    output = output.replace(/<(p|h1|h2|h3|table|blockquote)\b([^>]*)>/gi, (tag: string, tagName: string, attrs: string) => {
+      if (zoneIndex > 12 || /data-mike-zone-id=/i.test(tag)) return tag;
+      const lower = tagName.toLowerCase();
+      const kind = lower === "table" ? "table" : lower === "blockquote" ? "aside" : lower.startsWith("h") ? "title" : "html";
+      const label = lower === "table" ? "Table" : lower === "blockquote" ? "Callout" : lower.startsWith("h") ? "Heading" : "Paragraph";
+      return `<${tagName}${attrs} data-mike-zone-id="zone_${zoneIndex++}" data-mike-zone-kind="${kind}" data-mike-zone-label="${label}">`;
+    });
+  }
+
+  return output;
+}
+
+function ensureNeutralZoneFallback(html: string): string {
+  let cleaned = stripLegacyCanvasVariables(convertLegacyBindingsToNeutralZones(html));
+  cleaned = addNeutralZonesByHtmlHeuristics(cleaned);
+  if (extractTemplateZones(cleaned).length > 0) return cleaned;
+  const zoneAttrs = ` data-mike-zone-id="zone_1" data-mike-zone-kind="html" data-mike-zone-label="Document body"`;
+  if (/<main\b[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<main\b([^>]*)>/i, (match, attrs: string) => /data-mike-zone-id=/i.test(match) ? match : `<main${attrs}${zoneAttrs}>`);
+  }
+  if (/<body\b[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<body\b([^>]*)>/i, (match, attrs: string) => /data-mike-zone-id=/i.test(match) ? match : `<body${attrs}${zoneAttrs}>`);
+  }
+  return `<div${zoneAttrs}>${cleaned}</div>`;
+}
+
 function stripJsonFence(raw: string): string {
   return raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
 }
