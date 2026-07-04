@@ -596,8 +596,8 @@ function profileForDirection(directionId?: string): Partial<AtelierStyleProfile>
       has_author_block: true,
       has_horizontal_rule: true,
       table_style: "compact",
-      heading_style: "academic",
-      margins: "wide",
+      heading_style: "modern",
+      margins: "normal",
       direction_id: directionId,
     };
   }
