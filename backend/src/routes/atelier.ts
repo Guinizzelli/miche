@@ -1169,7 +1169,11 @@ ${args.html}`,
     const zones = extractTemplateZones(candidate);
     const hasSemanticBinding =
       candidate.includes("data-mike-zone-id=");
-    if (!hasSemanticBinding || zones.length === 0 || variables.escaped.length > 0 || variables.raw.length > 0) {
+    const hasOnlyBodyZone = zones.length === 1 && /<body\b[^>]*\sdata-mike-zone-id=["'][^"']+["'][^>]*>/i.test(candidate);
+    if (!hasSemanticBinding || zones.length === 0 || hasOnlyBodyZone || variables.escaped.length > 0 || variables.raw.length > 0) {
+      const neutralizedCandidate = ensureNeutralZoneFallback(candidate);
+      const neutralizedVariables = extractTemplateVariables(neutralizedCandidate);
+      const neutralizedZones = extractTemplateZones(neutralizedCandidate);
       console.warn("[atelier] technical_template_pass_invalid", {
         source: args.source,
         variables,
