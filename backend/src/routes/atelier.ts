@@ -1182,6 +1182,9 @@ ${args.html}`,
         neutralized_zones: neutralizedZones.length,
         html_length: candidate.length,
       });
+      if (neutralizedZones.length > 0 && neutralizedVariables.escaped.length === 0 && neutralizedVariables.raw.length === 0) {
+        return neutralizedCandidate;
+      }
       return fallback;
     }
     return candidate;
