@@ -1215,7 +1215,7 @@ async function generateDocwowCompatibleHtmlFromImage(args: {
     },
     body: JSON.stringify({
       model: args.model,
-      instructions: `You convert a document-layout moodboard image into a clean, DOCX-convertible HTML template.
+      instructions: `You convert a document-layout image into a clean HTML template.
 Return only a complete HTML document. No markdown.
 
 ${atelierFormatInstruction(args.outputFormat)}
