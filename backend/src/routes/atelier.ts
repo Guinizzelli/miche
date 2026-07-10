@@ -1107,7 +1107,14 @@ async function addHiddenCanvasVariablesTechnicalPass(args: {
 }): Promise<string> {
   const fallback = ensureNeutralZoneFallback(args.html);
   try {
-    const plan = await planHtmlTemplateSlots(args);
+    const plan = args.source === "image" && args.imageDataUrl && args.openaiApiKey
+      ? await planHtmlTemplateSlotsFromImage({
+        html: args.html,
+        imageDataUrl: args.imageDataUrl,
+        apiKey: args.openaiApiKey,
+        model: args.model,
+      })
+      : await planHtmlTemplateSlots(args);
     const output = await completeText({
       model: args.model,
       apiKeys: args.apiKeys,
