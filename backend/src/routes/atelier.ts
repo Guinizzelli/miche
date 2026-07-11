@@ -1137,7 +1137,7 @@ Rules:
 - However, if placeholder content is outside a bound element or would survive rendering, move it inside the bound container or remove it.
 - Prefer semantic bindings on the existing layout over adding a generic block at the bottom.
 - Bind as many relevant zones as the template naturally contains.
-- The visual direction ("cabinet", "law firm", "avocat", "doctrine", "LaTeX", etc.) is ONLY a style direction. It must never create domain-specific variable names.
+- Any visual direction mentioned by the user is ONLY a style direction. It must never create domain-specific variable names.
 - Granularity rule: never put data-mike-zone-id on a large wrapper that contains several independently meaningful headings, columns, numbered sections, or title/body pairs.
 - If a section has a heading and a body, put one title zone on the heading element and one html/text zone on the body container.
 - If paragraphs are not already wrapped under a heading, add a minimal neutral wrapper such as <div data-mike-zone-id="zone_N" data-mike-zone-kind="html" data-mike-zone-label="Section body">...</div> around the body paragraphs.
