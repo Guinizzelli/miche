@@ -1222,9 +1222,9 @@ ${atelierFormatInstruction(args.outputFormat)}
 
 Critical constraints:
 - Use the attached image as the primary source of visual truth.
-- Local premium fonts are available in generated HTML: "Mike LaTeX" for LaTeX-like notes, "Mike Editorial" for premium readable reports, and "Mike Premium Serif" for elegant titles/letters.
-- For LaTeX-like notes, prefer font-family: "Mike LaTeX", "Times New Roman", serif.
-- For premium editorial reports, prefer "Mike Editorial"; for elegant title blocks or letters, "Mike Premium Serif" is available.
+- Do not apply any default house style. Typography, colors, density, tables, dividers, columns, and hierarchy must come from the image or explicit user instruction.
+- Local Mike fonts exist, but use them only when the user explicitly asks for one, or when the image clearly requires a similar serif/sans mood. Otherwise use standard system fonts.
+- Do not introduce any domain-specific defaults, tables, verdict blocks, review sections, or report conventions unless they are visible in the image or explicitly requested by the user.
 - Treat the moodboard direction label as a weak hint only. If the label conflicts with the attached image, follow the image.
 - Do not output the generic skeleton if the attached image shows a materially different composition.
 - Silently inspect the image first: count columns, locate title/date/metadata, identify rules, tables, callouts, density, margins, and hierarchy; then implement that observed structure in HTML.
