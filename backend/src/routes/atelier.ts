@@ -1178,6 +1178,8 @@ ${args.html}`,
         source: args.source,
         variables,
         zones,
+        neutralized_variables: neutralizedVariables,
+        neutralized_zones: neutralizedZones.length,
         html_length: candidate.length,
       });
       return fallback;
