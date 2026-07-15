@@ -1230,7 +1230,7 @@ Critical constraints:
 - Silently inspect the image first: count columns, locate title/date/metadata, identify rules, tables, callouts, density, margins, and hierarchy; then implement that observed structure in HTML.
 - Reconstruct only the page composition, hierarchy, typography mood, columns, rules, metadata blocks, callouts, and tables that are actually visible in the image.
 - Do not invent a table. If the image has no visible table-like element, do not create a content table.
-- Do not add legal-analysis defaults such as "Risk table", "Verdict", "Clauses", or "Recommendations" unless they are visibly present in the image.
+- Do not add named sections, tables, or domain concepts unless they are visibly present in the image or requested by the user.
 - The output must be print-first A4 HTML and optimized for browser HTML-to-PDF export first, then Word/docwow compatibility second.
 - The template itself owns the document margins. Do not rely on the PDF converter to add margins.
 - The page must not look like a small web preview centered on a PDF page.
