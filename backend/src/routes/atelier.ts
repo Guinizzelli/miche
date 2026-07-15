@@ -1266,7 +1266,7 @@ Minimal technical skeleton, adapt it to the image instead of copying it blindly:
 <head>
 <meta charset="UTF-8">
 <style>
-.dw-document { width:210mm; min-height:297mm; margin:0 auto; background:#fff; color:#111; font-family:"Mike LaTeX","Times New Roman", Times, serif; font-size:11pt; line-height:1.25; padding:18mm; box-sizing:border-box; }
+.dw-document { width:210mm; min-height:297mm; margin:0 auto; background:#fff; color:#111; font-family:Arial, sans-serif; font-size:11pt; line-height:1.25; padding:18mm; box-sizing:border-box; }
 @page { size:A4; margin:18mm; }
 @media print { body{margin:0;background:#fff}.dw-document{width:auto;min-height:auto;margin:0;padding:0;box-shadow:none} }
 .dw-p { margin:0 0 8pt 0; padding:0; }
