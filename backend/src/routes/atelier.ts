@@ -1258,7 +1258,7 @@ Critical constraints:
   - @media print { body { margin:0; background:white; } .dw-document, .page { width:auto; min-height:auto; margin:0; padding:0; box-shadow:none; } }
 - Never use fixed web widths like 680px, 760px, max-width: 595px, or percentage wrappers that shrink on print.
 - Body may center the page for screen preview, but print CSS must make the page occupy A4 cleanly.
-- Keep legal-note/professional-document style.
+- Keep the user's requested visual style. If the user asks for a playful, game-like, brand-like, Roblox-like, letter, slide, or unusual style, follow that instead of a sober document style.
 
 Recommended skeleton:
 <!DOCTYPE html>
