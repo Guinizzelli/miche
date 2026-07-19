@@ -1340,7 +1340,7 @@ The HTML must be optimized for docwow and Word conversion:
 - In @media print, set .dw-document/.page to width:auto; min-height:auto; margin:0; padding:0; box-shadow:none.
 - Never use fixed web widths like 680px, 760px, max-width:595px, or a centered narrow wrapper for the printable page.
 - Include a <script type="application/docwow-style-meta"> JSON block defining Normal, Title, Subtitle, Heading1, Heading2 styles.
-- Use tables for two-column layouts, author blocks, callouts, and risk tables.
+- Use tables only when needed for visible layout or when the user requested a table.
 - Do not set page-break-inside: avoid on large table rows or large content wrappers.
 - Use font sizes and spacing in pt.
 - Avoid CSS grid, flex, absolute positioning, transforms, shadows, external fonts, remote images, SVG, scripts other than docwow-style-meta, CSS variables, and advanced selectors.
