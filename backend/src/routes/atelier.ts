@@ -1260,7 +1260,7 @@ Critical constraints:
 - Body may center the page for screen preview, but print CSS must make the page occupy A4 cleanly.
 - Keep the user's requested visual style. If the user asks for a playful, game-like, brand-like, Roblox-like, letter, slide, or unusual style, follow that instead of a sober document style.
 
-Recommended skeleton:
+Minimal technical skeleton, adapt it to the image instead of copying it blindly:
 <!DOCTYPE html>
 <html lang="fr">
 <head>
