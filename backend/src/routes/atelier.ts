@@ -1329,8 +1329,9 @@ ${atelierFormatInstruction(args.outputFormat)}
 
 The HTML must be optimized for docwow and Word conversion:
 - Generate print-first A4 HTML using .dw-document, .dw-p, .dw-r, .dw-table, .dw-tr, .dw-td.
-- Local premium fonts are available in generated HTML: "Mike LaTeX" for LaTeX-like notes, "Mike Editorial" for premium readable reports, and "Mike Premium Serif" for elegant titles/letters.
-- Prefer "Mike LaTeX" when the user asks for LaTeX, academic, doctrinal, or note style.
+- Do not apply any default house style. The visual style must come from the user's prompt only.
+- Local Mike fonts exist, but use them only when the user explicitly asks for one. Otherwise use standard system fonts.
+- Do not force domain-specific defaults, tables, verdict blocks, or report conventions unless the user asks for them.
 - Include data-dw-page-width, data-dw-page-height, data-dw-margin-* attributes on .dw-document.
 - Include @page { size: A4; margin: 18mm; } and @media print rules so every PDF page keeps real margins.
 - .dw-document must use width:210mm; min-height:297mm; padding:18mm; box-sizing:border-box for screen preview.
