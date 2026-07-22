@@ -1274,7 +1274,7 @@ Minimal technical skeleton, adapt it to the image instead of copying it blindly:
 .dw-table { border-collapse:collapse; width:100%; margin:8pt 0; table-layout:fixed; }
 .dw-td { vertical-align:top; padding:4pt; }
 </style>
-<script type="application/docwow-style-meta">{"Normal":{"name":"Normal","styleType":"paragraph","runFmt":{"fontName":"Mike LaTeX","fontSize":11}},"Title":{"name":"Title","styleType":"paragraph","paraFmt":{"alignment":"center","spaceAfter":10},"runFmt":{"fontName":"Mike LaTeX","fontSize":22,"bold":true}},"Heading1":{"name":"heading 1","styleType":"paragraph","paraFmt":{"spaceBefore":12,"spaceAfter":6},"runFmt":{"fontName":"Mike LaTeX","fontSize":15,"bold":true}}}</script>
+<script type="application/docwow-style-meta">{"Normal":{"name":"Normal","styleType":"paragraph","runFmt":{"fontName":"Arial","fontSize":11}},"Title":{"name":"Title","styleType":"paragraph","paraFmt":{"alignment":"center","spaceAfter":10},"runFmt":{"fontName":"Arial","fontSize":22,"bold":true}},"Heading1":{"name":"heading 1","styleType":"paragraph","paraFmt":{"spaceBefore":12,"spaceAfter":6},"runFmt":{"fontName":"Arial","fontSize":15,"bold":true}}}</script>
 </head>
 <body>
 <div class="dw-document" data-dw-page-width="595.3pt" data-dw-page-height="841.9pt" data-dw-margin-top="51pt" data-dw-margin-bottom="51pt" data-dw-margin-left="51pt" data-dw-margin-right="51pt">
