@@ -1322,7 +1322,7 @@ async function generateDocwowCompatibleHtmlFromPrompt(args: {
     },
     body: JSON.stringify({
       model: args.model,
-      instructions: `You generate a clean, DOCX-convertible HTML template for a legal/professional note.
+      instructions: `You generate a clean, DOCX-convertible HTML template for the document style requested by the user.
 Return only a complete HTML document. No markdown.
 
 ${atelierFormatInstruction(args.outputFormat)}
