@@ -1595,7 +1595,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
     });
 
   const intro = profile.visual_summary || "Style extrait du moodboard selectionne.";
-  if (profile.direction_id === "cabinet_memo") {
+  if (profile.direction_id === "visual_memo") {
     children.push(verdictBox());
   }
   if (profile.direction_id === "doctrine_two_columns") {
