@@ -1345,7 +1345,8 @@ The HTML must be optimized for docwow and Word conversion:
 - Use font sizes and spacing in pt.
 - Avoid CSS grid, flex, absolute positioning, transforms, shadows, external fonts, remote images, SVG, scripts other than docwow-style-meta, CSS variables, and advanced selectors.
 - Use placeholder content only. Do not include personal names, companies, or confidential content.
-- Preserve the user's requested visual style as much as possible while staying Word-compatible.`,
+- Preserve the user's requested visual style as much as possible while staying Word-compatible.
+- If the user requests a playful, game-like, brand-like, Roblox-like, letter, slide, or unusual style, follow that request instead of reverting to a generic document style.`,
       input: [
         {
           role: "user",
