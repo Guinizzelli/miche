@@ -1608,7 +1608,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
     children.push(new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { after: 220 },
-      children: [new TextRun({ text: "Sous-titre doctrinal ou question juridique", font, size: bodySize + 2, italics: true, color: muted })],
+      children: [new TextRun({ text: "Sous-titre editorial ou question centrale", font, size: bodySize + 2, italics: true, color: muted })],
     }));
     children.push(new Paragraph({
       border: {
