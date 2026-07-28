@@ -1524,7 +1524,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
   children.push(new Paragraph({
     alignment: alignTitle,
     spacing: { after: profile.has_author_block ? 260 : 320 },
-    children: [new TextRun({ text: styleTitle || "Titre de la note juridique", font, size: titleSize, bold: true })],
+    children: [new TextRun({ text: styleTitle || "Titre du document", font, size: titleSize, bold: true })],
   }));
 
   if (profile.has_author_block) {
