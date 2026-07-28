@@ -1405,7 +1405,10 @@ atelierRouter.post("/style-moodboard", requireAuth, async (req, res) => {
     const imageCount = Math.min(Math.max(Number.isFinite(count) ? Number(count) : 3, 1), 3);
     const outputFormat = normalizeAtelierOutputFormat(output_format);
     const imageModel = req.body?.image_model === "gpt-image-1" ? "gpt-image-1" : "gpt-image-1";
-    const imageQuality = req.body?.image_quality === "high" ? "high" : req.body?.image_quality === "medium" ? "medium" : "medium";
+    const requestedImageQuality = req.body?.image_quality;
+    const imageQuality = requestedImageQuality === "high" || requestedImageQuality === "medium" || requestedImageQuality === "low"
+      ? requestedImageQuality
+      : "low";
     const plannerModel = resolveModel(settings.tabular_model || PROMPT_OPTIMIZER_DEFAULT_MODEL, settings.tabular_model || PROMPT_OPTIMIZER_DEFAULT_MODEL);
     const directions = strong_randomization
       ? strongFormDirections(prompt.trim(), notes?.trim() ?? "", imageCount, outputFormat)
