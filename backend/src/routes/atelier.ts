@@ -1579,8 +1579,8 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
               borders: cellBorder,
               shading: { fill: "F7F7F7" },
               children: [
-                new Paragraph({ children: [new TextRun({ text: "VERDICT", font: sans, size: 18, bold: true, color: muted })] }),
-                new Paragraph({ children: [new TextRun({ text: "Renegocier les points prioritaires avant signature.", font, size: bodySize + 2, bold: true })] }),
+                new Paragraph({ children: [new TextRun({ text: "SYNTHESE", font: sans, size: 18, bold: true, color: muted })] }),
+                new Paragraph({ children: [new TextRun({ text: "Message principal ou point d'ouverture.", font, size: bodySize + 2, bold: true })] }),
               ],
             }),
           ],
