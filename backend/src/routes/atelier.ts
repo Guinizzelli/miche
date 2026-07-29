@@ -1598,7 +1598,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
   if (profile.direction_id === "visual_memo") {
     children.push(verdictBox());
   }
-  if (profile.direction_id === "doctrine_two_columns") {
+  if (profile.direction_id === "editorial_two_columns") {
     const invisibleBorder = {
       top: { style: BorderStyle.SINGLE, size: 1, color: "FFFFFF" },
       bottom: { style: BorderStyle.SINGLE, size: 1, color: "FFFFFF" },
