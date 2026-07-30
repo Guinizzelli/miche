@@ -1547,7 +1547,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
               children: [
                 new Paragraph({ children: [new TextRun({ text: "Auteur", font, size: bodySize + 4, bold: true })] }),
                 new Paragraph({ children: [new TextRun({ text: "Organisation", font, size: bodySize })] }),
-                new Paragraph({ children: [new TextRun({ text: "Departement juridique", font, size: bodySize })] }),
+                new Paragraph({ children: [new TextRun({ text: "Equipe ou projet", font, size: bodySize })] }),
               ],
             }),
           ],
