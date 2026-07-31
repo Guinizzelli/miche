@@ -1632,7 +1632,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
               children: [
                 heading("I. Premiere analyse"),
                 body(intro),
-                body("Les paragraphes sont compacts, justifies et organises pour une lecture doctrinale dense."),
+                body("Les paragraphes sont compacts, justifies et organises pour une lecture dense."),
                 body("Cette colonne illustre la mise en forme principale, sans tableau automatique ajoute en fin de document."),
               ],
             }),
