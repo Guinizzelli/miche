@@ -1699,7 +1699,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
     rows: [
       new TableRow({
         tableHeader: true,
-        children: ["Risque", "Gravite", "Action recommandee"].map((header) => new TableCell({
+        children: ["Sujet", "Statut", "Description"].map((header) => new TableCell({
           borders: cellBorder,
           shading: { fill: headerFill },
           children: [new Paragraph({ children: [new TextRun({ text: header, font, size: tableFontSize, bold: true })] })],
