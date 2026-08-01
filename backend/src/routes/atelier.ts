@@ -1706,8 +1706,8 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
         })),
       }),
       ...[
-        ["Clause imprecise", "Elevee", "Clarifier le champ, la duree et les consequences pratiques."],
-        ["Obligation floue", "Moyenne", "Ajouter des criteres objectifs et un delai d'execution."],
+        ["Point cle", "Ouvert", "Description courte pour visualiser le rendu."],
+        ["Information", "A suivre", "Texte exemple sans domaine impose."],
       ].map((row) => new TableRow({
         children: row.map((cell) => new TableCell({
           borders: cellBorder,
