@@ -1810,7 +1810,7 @@ atelierRouter.post("/test-docx-docwow", requireAuth, async (req, res) => {
     const { style_title, html } = req.body as { style_title?: string; html?: string };
     const styleTitle = style_title?.trim() || "Atelier Docwow test";
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
-    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier Docwow POC." });
+    if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier Docwow POC." });
 
     console.info("[atelier] test_docx_docwow_start", {
       user_id: userId,
