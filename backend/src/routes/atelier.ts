@@ -1692,7 +1692,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
     children.push(body("La presente section illustre la densite typographique, les marges, la hierarchie des titres et la lisibilite generale du style selectionne."));
   }
 
-  children.push(heading("Tableau des risques prioritaires"));
+  children.push(heading("Tableau compact"));
   const tableFontSize = profile.table_style === "compact" ? Math.max(16, bodySize - 3) : bodySize - 1;
   children.push(new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
