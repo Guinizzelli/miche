@@ -1836,7 +1836,11 @@ atelierRouter.post("/templateize-html", requireAuth, async (req, res) => {
   try {
     const userId = res.locals.userId as string;
     const startedAt = Date.now();
-    const { html, source } = req.body as { html?: string; source?: "image" | "prompt" | "html" };
+    const { html, source, image_data_url } = req.body as {
+      html?: string;
+      source?: "image" | "prompt" | "html";
+      image_data_url?: string;
+    };
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
     if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier templateizer." });
 
