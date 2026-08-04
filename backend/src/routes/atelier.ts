@@ -1842,7 +1842,7 @@ atelierRouter.post("/templateize-html", requireAuth, async (req, res) => {
       image_data_url?: string;
     };
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
-    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier templateizer." });
+    if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier templateizer." });
 
     const settings = await getUserModelSettings(userId, createServerSupabase());
     console.info("[atelier] templateize_html_start", {
