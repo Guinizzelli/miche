@@ -1845,6 +1845,7 @@ atelierRouter.post("/templateize-html", requireAuth, async (req, res) => {
     if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier templateizer." });
 
     const settings = await getUserModelSettings(userId, createServerSupabase());
+    const openaiApiKey = settings.api_keys.openai?.trim() || process.env.OPENAI_API_KEY?.trim() || "";
     console.info("[atelier] templateize_html_start", {
       user_id: userId,
       source: source ?? "html",
