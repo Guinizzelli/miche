@@ -1669,7 +1669,7 @@ async function renderAtelierStyleDocx(styleTitle: string, profile: AtelierStyleP
               children: [
                 heading("I. Faits et contexte"),
                 body(intro),
-                body("Cette colonne illustre le rendu dense attendu pour une note juridique structurée."),
+                body("Cette colonne illustre le rendu dense attendu pour un document structure."),
               ],
             }),
             new TableCell({
