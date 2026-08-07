@@ -1882,7 +1882,7 @@ atelierRouter.post("/apply-font", requireAuth, async (req, res) => {
   try {
     const { html, font } = req.body as { html?: string; font?: string };
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
-    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier font tool." });
+    if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier font tool." });
     const fontKey = font && font in MIKE_DOCUMENT_FONTS ? font : "latex";
     res.json({ html: applyLocalDocumentFont(html, fontKey), font: fontKey });
   } catch (error) {
