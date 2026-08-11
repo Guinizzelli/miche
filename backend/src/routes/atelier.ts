@@ -1986,8 +1986,8 @@ ${html}`,
       const missingZones = beforeZones
         .map((zone) => zone.id)
         .filter((id) => !afterZones.some((zone) => zone.id === id));
-      const missingEscaped = beforeVariables.escaped.filter((name) => !afterVariables.escaped.includes(name));
-      const missingRaw = beforeVariables.raw.filter((name) => !afterVariables.raw.includes(name));
+      const missingEscaped = convertedLegacyVariablesToZones ? [] : beforeVariables.escaped.filter((name) => !afterVariables.escaped.includes(name));
+      const missingRaw = convertedLegacyVariablesToZones ? [] : beforeVariables.raw.filter((name) => !afterVariables.raw.includes(name));
       if (missingZones.length || missingEscaped.length || missingRaw.length) {
         return void res.status(422).json({
           detail: `HTML edit removed protected Mike binding(s): ${[
