@@ -1857,6 +1857,8 @@ atelierRouter.post("/templateize-html", requireAuth, async (req, res) => {
       model: settings.tabular_model,
       apiKeys: settings.api_keys,
       source: source ?? "html",
+      imageDataUrl: source === "image" ? image_data_url : undefined,
+      openaiApiKey: source === "image" ? openaiApiKey : undefined,
     });
     const variables = extractTemplateVariables(templateHtml);
     const zones = extractTemplateZones(templateHtml);
