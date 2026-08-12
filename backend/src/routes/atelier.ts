@@ -2019,7 +2019,7 @@ atelierRouter.post("/check-html-template", requireAuth, async (req, res) => {
   try {
     const { html } = req.body as { html?: string };
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
-    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier template checker." });
+    if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier template checker." });
     const variables = extractTemplateVariables(html);
     const zones = extractTemplateZones(html);
     const unknown = [...variables.escaped, ...variables.raw];
