@@ -1905,7 +1905,7 @@ atelierRouter.post("/edit-html", requireAuth, async (req, res) => {
     };
     if (!html?.trim()) return void res.status(400).json({ detail: "html is required" });
     if (!prompt?.trim()) return void res.status(400).json({ detail: "prompt is required" });
-    if (html.length > 250_000) return void res.status(400).json({ detail: "html is too large for the Atelier editor." });
+    if (html.length > ATELIER_HTML_MAX_CHARS) return void res.status(400).json({ detail: "html is too large for the Atelier editor." });
     if (prompt.length > 4_000) return void res.status(400).json({ detail: "prompt is too long for the Atelier editor." });
 
     const settings = await getUserModelSettings(userId, createServerSupabase());
