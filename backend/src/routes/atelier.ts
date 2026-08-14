@@ -1938,10 +1938,11 @@ Goal:
 Variable safety mode:
 ${preserveVariables
   ? `- PRESERVE VARIABLES IS ON.
-- You must preserve every existing Mike binding: data-mike-zone-id, data-mike-zone-kind, data-mike-zone-label, data-mike-zone-required, data-mike-bind, data-mike-bind-html, {{variables}}, and {{{variables}}}.
-- You may move a bound element only if the binding attributes stay attached to the same logical visual zone.
-- Do not rename zone ids or variable names.
-- Do not remove hidden Canvas metadata.`
+- Preserve every existing neutral Mike zone: data-mike-zone-id, data-mike-zone-kind, data-mike-zone-label, and data-mike-zone-required.
+- You may move a zoned element only if the zone attributes stay attached to the same logical visual slot.
+- Do not rename existing zone ids.
+- Do not create new legacy bindings: data-mike-bind, data-mike-bind-html, {{variables}}, or {{{variables}}}.
+- If the input only contains legacy bindings and no neutral zones, keep the visual layout and prefer converting the edited HTML to neutral data-mike-zone-* zones after the edit.`
   : `- PRESERVE VARIABLES IS OFF.
 - You may simplify, rename, remove, or recreate Mike bindings if useful.
 - Still avoid visible unresolved {{variables}} unless the user explicitly asks for visible placeholders.`}
