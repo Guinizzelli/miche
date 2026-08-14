@@ -2047,6 +2047,7 @@ atelierRouter.post("/docwow-html-from-image", requireAuth, async (req, res) => {
       direction_title?: string;
       moodboard_prompt?: string;
       output_format?: string;
+      add_variables?: boolean;
     };
     if (!selected_image_data_url?.startsWith("data:image/")) {
       return void res.status(400).json({ detail: "selected_image_data_url is required" });
