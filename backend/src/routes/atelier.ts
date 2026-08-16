@@ -2095,7 +2095,8 @@ atelierRouter.post("/docwow-html-from-image", requireAuth, async (req, res) => {
       elapsed_ms: Date.now() - startedAt,
       raw_html_length: rawHtml.length,
       html_length: html.length,
-      variables: extractTemplateVariables(html),
+      variables,
+      zones,
     });
     res.json({ html });
   } catch (error) {
