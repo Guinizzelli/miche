@@ -2098,7 +2098,7 @@ atelierRouter.post("/docwow-html-from-image", requireAuth, async (req, res) => {
       variables,
       zones,
     });
-    res.json({ html });
+    res.json({ html, variables, zones });
   } catch (error) {
     console.error("[atelier] docwow_html_from_image_error", {
       message: error instanceof Error ? error.message : String(error),
