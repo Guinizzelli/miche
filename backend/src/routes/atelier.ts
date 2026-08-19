@@ -1963,8 +1963,25 @@ ${html}`,
     let edited = extractHtmlDocument(output);
     edited = normalizeAtelierOutputFormat(output_format) === "a4" ? enforceA4HtmlFrame(edited) : injectLocalPremiumFonts(edited);
 
-    const afterVariables = extractTemplateVariables(edited);
-    const afterZones = extractTemplateZones(edited);
+    let afterVariables = extractTemplateVariables(edited);
+    let afterZones = extractTemplateZones(edited);
+    let convertedLegacyVariablesToZones = false;
+    if (preserveVariables && beforeZones.length === 0 && afterZones.length === 0 && (afterVariables.escaped.length > 0 || afterVariables.raw.length > 0)) {
+      const converted = await addHiddenCanvasVariablesTechnicalPass({
+        html: edited,
+        model,
+        apiKeys: settings.api_keys,
+        source: "html",
+      });
+      const convertedZones = extractTemplateZones(converted);
+      const convertedVariables = extractTemplateVariables(converted);
+      if (convertedZones.length > 0 && convertedVariables.escaped.length === 0 && convertedVariables.raw.length === 0) {
+        edited = converted;
+        afterZones = convertedZones;
+        afterVariables = convertedVariables;
+        convertedLegacyVariablesToZones = true;
+      }
+    }
     if (preserveVariables) {
       const missingZones = beforeZones
         .map((zone) => zone.id)
