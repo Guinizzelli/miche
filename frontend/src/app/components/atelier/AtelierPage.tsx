@@ -64,8 +64,8 @@ const OUTPUT_FORMATS = [
 type AtelierOutputFormat = (typeof OUTPUT_FORMATS)[number]["id"];
 
 function buildAtelierPreviewHtml(directionId: string, styleTitle: string) {
-    const title = escapeHtml(styleTitle || "Titre de la note juridique");
-    if (directionId === "cabinet_memo") {
+    const title = escapeHtml(styleTitle || "Titre du document");
+    if (directionId === "visual_memo") {
         return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111827;font-family:Aptos,Arial,sans-serif;font-size:14px;line-height:1.55}
 .page{width:680px;min-height:860px;margin:0 auto;padding:48px 56px;box-sizing:border-box}
