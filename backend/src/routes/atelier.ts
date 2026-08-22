@@ -2040,7 +2040,7 @@ atelierRouter.post("/docwow-html-from-image", requireAuth, async (req, res) => {
   try {
     const userId = res.locals.userId as string;
     const startedAt = Date.now();
-    const { selected_image_data_url, prompt, notes, direction_title, moodboard_prompt, output_format } = req.body as {
+    const { selected_image_data_url, prompt, notes, direction_title, moodboard_prompt, output_format, add_variables } = req.body as {
       selected_image_data_url?: string;
       prompt?: string;
       notes?: string;
