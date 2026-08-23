@@ -78,7 +78,7 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;margin:22px 0 8p
 p{margin:0 0 10px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}th,td{border:1px solid #d1d5db;padding:6px 8px;vertical-align:top}th{background:#f3f4f6;text-align:left}
 </style></head><body><main class="page"><p class="kicker">Memo visuel</p><h1>${title}</h1><p class="meta">Projet / Reference / Date</p><div class="rule"></div><section class="verdict"><span class="label">Synthese</span><strong>Idee principale ou message d'ouverture.</strong></section><h2>Section</h2><p>Structure orientee lecture rapide, avec blocs courts et hierarchy nette.</p><h2>Tableau compact</h2><table><tr><th style="width:28%">Sujet</th><th style="width:18%">Statut</th><th>Description</th></tr><tr><td>Point cle</td><td>A suivre</td><td>Information courte servant a visualiser le rendu.</td></tr></table></main></body></html>`;
     }
-    if (directionId === "doctrine_two_columns") {
+    if (directionId === "editorial_two_columns") {
         return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111827;font-family:"Times New Roman",Times,serif;font-size:13px;line-height:1.5}
 .page{width:680px;min-height:860px;margin:0 auto;padding:46px 54px;box-sizing:border-box}
