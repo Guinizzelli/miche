@@ -2077,12 +2077,19 @@ atelierRouter.post("/docwow-html-from-image", requireAuth, async (req, res) => {
       outputFormat,
     });
     const rawHtml = outputFormat === "a4" ? enforceA4HtmlFrame(generatedHtml) : injectLocalPremiumFonts(generatedHtml);
-    const html = await addHiddenCanvasVariablesTechnicalPass({
-      html: rawHtml,
-      model: settings.tabular_model,
-      apiKeys: settings.api_keys,
-      source: "image",
-    });
+    const shouldAddVariables = add_variables !== false;
+    const html = shouldAddVariables
+      ? await addHiddenCanvasVariablesTechnicalPass({
+        html: rawHtml,
+        model: settings.tabular_model,
+        apiKeys: settings.api_keys,
+        source: "image",
+        imageDataUrl: selected_image_data_url,
+        openaiApiKey,
+      })
+      : rawHtml;
+    const variables = extractTemplateVariables(html);
+    const zones = extractTemplateZones(html);
     console.info("[atelier] docwow_html_from_image_done", {
       user_id: userId,
       elapsed_ms: Date.now() - startedAt,
