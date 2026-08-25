@@ -22,6 +22,13 @@ const DEFAULT_STYLE_PROMPT =
 
 const IMAGE_PRESETS = [
     {
+        id: "low",
+        label: "Eco",
+        description: "gpt-image-1, qualite low",
+        model: "gpt-image-1",
+        quality: "low" as const,
+    },
+    {
         id: "mid",
         label: "Mid",
         description: "gpt-image-1, qualite medium",
