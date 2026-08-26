@@ -35,13 +35,6 @@ const IMAGE_PRESETS = [
         model: "gpt-image-1",
         quality: "medium" as const,
     },
-    {
-        id: "premium",
-        label: "Premium",
-        description: "gpt-image-1, qualite high",
-        model: "gpt-image-1",
-        quality: "high" as const,
-    },
 ];
 
 const PROMPT_OPTIMIZER_MODELS = [
