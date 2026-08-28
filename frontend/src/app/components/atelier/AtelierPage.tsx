@@ -443,6 +443,9 @@ export function AtelierPage() {
     const [importedImageDataUrl, setImportedImageDataUrl] = useState("");
     const [importedImageFilename, setImportedImageFilename] = useState("");
     const [importedImageHtmlPreview, setImportedImageHtmlPreview] = useState("");
+    const [imageHtmlInstruction, setImageHtmlInstruction] = useState("");
+    const [showImportedImagePreview, setShowImportedImagePreview] = useState(false);
+    const [showCanvasZonePreview, setShowCanvasZonePreview] = useState(false);
     const [htmlVariableReport, setHtmlVariableReport] = useState<HtmlVariableReport>(null);
     const [isCheckingHtmlVariables, setIsCheckingHtmlVariables] = useState(false);
     const [isTemplateizingHtml, setIsTemplateizingHtml] = useState(false);
