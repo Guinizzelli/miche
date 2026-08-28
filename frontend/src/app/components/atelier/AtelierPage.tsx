@@ -18,7 +18,7 @@ import {
 import type { HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 
 const DEFAULT_STYLE_PROMPT =
-    "Note juridique premium, esprit LaTeX, titre sobre, date en haut a droite, auteur sous le titre, filet horizontal, corps en serif, sections numerotees, tableau compact. Serif elegante, marges genereuses, peu de couleurs, blocs de citation sobres.";
+    "Decris librement le style visuel du template a generer.";
 
 const IMAGE_PRESETS = [
     {
