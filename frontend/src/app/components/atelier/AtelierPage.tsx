@@ -480,7 +480,7 @@ export function AtelierPage() {
         mode === "html" || mode === "edit_html"
             ? pendingModifiedHtmlPreview || importedHtmlPreview
             : mode === "image_html"
-            ? importedImageHtmlPreview
+            ? pendingModifiedHtmlPreview || importedImageHtmlPreview
             : mode === "direct"
             ? directHtmlPreview
             : selectedMoodboardId ? generatedHtmlByMoodboard[selectedMoodboardId] ?? "" : "";
