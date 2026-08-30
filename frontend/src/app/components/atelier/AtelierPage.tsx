@@ -489,6 +489,7 @@ export function AtelierPage() {
             ? directDocwowHtmlPreview
             : selectedMoodboardId ? docwowHtmlByMoodboard[selectedMoodboardId] ?? "" : "";
     const currentPreviewHtml = docwowPreviewHtml || generatedHtmlPreview;
+    const previewHasMikeZones = currentPreviewHtml ? htmlHasMikeZones(currentPreviewHtml) : false;
     const previewHasMikeVariables = currentPreviewHtml ? htmlHasMikeVariables(currentPreviewHtml) : false;
     const modifyInspectorPreviewHtml = htmlVariableReport?.has_mike_zones
         ? htmlWithVisibleMikeZones(currentPreviewHtml)
