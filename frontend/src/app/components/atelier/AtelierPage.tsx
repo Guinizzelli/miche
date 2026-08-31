@@ -491,6 +491,9 @@ export function AtelierPage() {
     const currentPreviewHtml = docwowPreviewHtml || generatedHtmlPreview;
     const previewHasMikeZones = currentPreviewHtml ? htmlHasMikeZones(currentPreviewHtml) : false;
     const previewHasMikeVariables = currentPreviewHtml ? htmlHasMikeVariables(currentPreviewHtml) : false;
+    const visibleZonePreviewHtml = showCanvasZonePreview && currentPreviewHtml
+        ? htmlWithVisibleMikeZones(currentPreviewHtml)
+        : currentPreviewHtml;
     const modifyInspectorPreviewHtml = htmlVariableReport?.has_mike_zones
         ? htmlWithVisibleMikeZones(currentPreviewHtml)
         : currentPreviewHtml;
