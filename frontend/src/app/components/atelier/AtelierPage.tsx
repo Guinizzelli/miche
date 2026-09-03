@@ -665,6 +665,8 @@ export function AtelierPage() {
         setImportedImageFilename(file.name);
         setImportedImageDataUrl(dataUrl);
         setImportedImageHtmlPreview("");
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setGeneratedBrief(`${file.name} charge. Clique sur "Transformer l'image en HTML" pour reconstruire le template.`);
     }
 
