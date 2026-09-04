@@ -692,6 +692,8 @@ export function AtelierPage() {
         if (!importedImageDataUrl) return;
         setGenerationError("");
         setIsReconstructingHtml(true);
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setGeneratedBrief("Analyse de l'image importee et reconstruction HTML en cours...");
         try {
             const result = await generateAtelierDocwowHtmlFromImage({
