@@ -416,7 +416,7 @@ function HtmlVariableReportPanel({
 export function AtelierPage() {
     const [mode, setMode] = useState<AtelierMode>("image");
     const [outputFormat, setOutputFormat] = useState<AtelierOutputFormat>("a4");
-    const [imagePresetId, setImagePresetId] = useState("premium");
+    const [imagePresetId, setImagePresetId] = useState("low");
     const [strongRandomization, setStrongRandomization] = useState(true);
     const [generationCount, setGenerationCount] = useState(0);
     const [stylePrompt, setStylePrompt] = useState(DEFAULT_STYLE_PROMPT);
