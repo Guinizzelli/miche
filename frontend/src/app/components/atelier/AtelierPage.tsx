@@ -887,6 +887,7 @@ export function AtelierPage() {
         try {
             const report = await checkAtelierHtmlTemplate({ html });
             setHtmlVariableReport(report);
+            setShowCanvasZonePreview(Boolean(report.has_mike_zones));
         } catch {
             setHtmlVariableReport(null);
         }
