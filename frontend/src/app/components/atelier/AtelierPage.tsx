@@ -890,6 +890,7 @@ export function AtelierPage() {
             setShowCanvasZonePreview(Boolean(report.has_mike_zones));
         } catch {
             setHtmlVariableReport(null);
+            setShowCanvasZonePreview(false);
         }
         setGeneratedBrief(brief);
     }
