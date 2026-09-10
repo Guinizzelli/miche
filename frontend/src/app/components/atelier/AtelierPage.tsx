@@ -121,6 +121,10 @@ function htmlHasMikeVariables(html: string) {
         || /data-mike-zone-id=["'][A-Za-z0-9_-]{1,64}["']/.test(html);
 }
 
+function htmlHasMikeZones(html: string) {
+    return /data-mike-zone-id=["'][A-Za-z0-9_-]{1,64}["']/.test(html);
+}
+
 function canonicalMikeVariableName(name: string, wantsHtml: boolean) {
     const normalized = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
     const textVars = new Set(["title", "subtitle", "analysis_date", "author", "organization", "references", "verdict", "executive_summary", "conclusion"]);
