@@ -996,9 +996,9 @@ export function AtelierPage() {
             const file = new File([templateHtml], filename, { type: "text/html;charset=utf-8" });
             const doc = await uploadProjectDocument(selectedProjectId, file);
             const project = projects.find((item) => item.id === selectedProjectId);
-            const suffix = htmlHasMikeVariables(html)
-                ? "Zones ou variables existantes conservees."
-                : "Zones Canvas neutres ajoutees automatiquement.";
+            const suffix = needsNeutralZones
+                ? "Zones Canvas neutres ajoutees automatiquement."
+                : "Zones Canvas existantes conservees.";
             setGeneratedBrief(`Template HTML enregistre dans ${project?.name ?? "le projet"} : ${doc.filename}. ${suffix}`);
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
