@@ -635,6 +635,9 @@ export function AtelierPage() {
         setImportedImageDataUrl("");
         setImportedImageFilename("");
         setImportedImageHtmlPreview("");
+        setImageHtmlInstruction("");
+        setShowImportedImagePreview(false);
+        setShowCanvasZonePreview(false);
         setHtmlVariableReport(null);
         setEditHtmlPrompt("");
         setPreserveHtmlVariables(true);
