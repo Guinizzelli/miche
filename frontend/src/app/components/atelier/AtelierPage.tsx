@@ -589,7 +589,7 @@ export function AtelierPage() {
         setIsGenerating(true);
         setGeneratedBrief("Generation OpenAI Images en cours : creation de 3 directions visuelles de template DOCX...");
         try {
-            const preset = IMAGE_PRESETS.find((item) => item.id === imagePresetId) ?? IMAGE_PRESETS[1];
+            const preset = IMAGE_PRESETS.find((item) => item.id === imagePresetId) ?? IMAGE_PRESETS[0];
             const result = await generateAtelierStyleMoodboard({
                 prompt: stylePrompt,
                 notes: styleNotes,
