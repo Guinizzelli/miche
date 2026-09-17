@@ -1581,6 +1581,15 @@ export function AtelierPage() {
                                             className="mt-2 block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-gray-900 file:px-3 file:py-2 file:text-xs file:font-medium file:text-white dark:text-neutral-300 dark:file:bg-neutral-100 dark:file:text-neutral-950"
                                         />
                                     </label>
+                                    <label className="mt-3 block text-xs font-medium text-gray-600 dark:text-neutral-300">
+                                        Instruction image vers HTML
+                                        <textarea
+                                            value={imageHtmlInstruction}
+                                            onChange={(event) => setImageHtmlInstruction(event.target.value)}
+                                            className="mt-2 min-h-16 w-full resize-y rounded-md border border-gray-200 bg-white p-2 text-xs text-gray-800 outline-hidden focus:border-gray-400 dark:border-white/10 dark:bg-[#20201f] dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25"
+                                            placeholder="Ex: respecte strictement l'image, pas de tableau si absent, marges A4 classiques, conserve deux colonnes..."
+                                        />
+                                    </label>
                                     <div className="mt-3 flex flex-wrap gap-2">
                                         <button
                                             type="button"
