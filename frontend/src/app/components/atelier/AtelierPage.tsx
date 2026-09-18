@@ -1593,6 +1593,14 @@ export function AtelierPage() {
                                     <div className="mt-3 flex flex-wrap gap-2">
                                         <button
                                             type="button"
+                                            onClick={() => setShowImportedImagePreview((value) => !value)}
+                                            disabled={!importedImageDataUrl}
+                                            className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                        >
+                                            {showImportedImagePreview ? "Afficher HTML" : "Afficher PNG"}
+                                        </button>
+                                        <button
+                                            type="button"
                                             onClick={() => void generateHtmlFromImportedImage()}
                                             disabled={isReconstructingHtml || !importedImageDataUrl}
                                             className="flex-1 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
