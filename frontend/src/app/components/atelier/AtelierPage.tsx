@@ -1607,6 +1607,14 @@ export function AtelierPage() {
                                         >
                                             {isReconstructingHtml ? "Transformation..." : "Transformer l'image en HTML"}
                                         </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => void addVariablesToImportedImageHtml()}
+                                            disabled={isTemplateizingHtml || !(pendingModifiedHtmlPreview || importedImageHtmlPreview) || !importedImageDataUrl}
+                                            className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 disabled:opacity-40 dark:border-white/10 dark:text-neutral-200 dark:hover:bg-white/[0.06]"
+                                        >
+                                            {isTemplateizingHtml ? "Ajout..." : "Ajouter variables Canvas"}
+                                        </button>
                                     </div>
                                 </div>
                             )}
