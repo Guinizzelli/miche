@@ -703,6 +703,7 @@ export function AtelierPage() {
                 direction_title: importedImageFilename || "Image importee",
                 moodboard_prompt: undefined,
                 output_format: outputFormat,
+                add_variables: false,
             });
             setImportedImageHtmlPreview(result.html);
             setGeneratedBrief("Image transformee en HTML. Tu peux maintenant ajouter/sauvegarder les variables Canvas.");
