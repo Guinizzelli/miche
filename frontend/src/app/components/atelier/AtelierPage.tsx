@@ -698,7 +698,7 @@ export function AtelierPage() {
         try {
             const result = await generateAtelierDocwowHtmlFromImage({
                 selected_image_data_url: importedImageDataUrl,
-                prompt: "",
+                prompt: imageHtmlInstruction.trim(),
                 notes: "",
                 direction_title: importedImageFilename || "Image importee",
                 moodboard_prompt: undefined,
