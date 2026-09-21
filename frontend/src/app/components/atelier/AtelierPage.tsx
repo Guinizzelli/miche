@@ -1643,6 +1643,15 @@ export function AtelierPage() {
                                         : "Apercu dynamique : selectionne un moodboard pour changer la structure."}
                                 </p>
                             </div>
+                            {previewHasMikeZones && currentPreviewHtml && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowCanvasZonePreview((value) => !value)}
+                                    className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100"
+                                >
+                                    {showCanvasZonePreview ? "Masquer zones" : "Afficher zones"}
+                                </button>
+                            )}
                         </div>
                         {mode === "image" && (
                             <div className="mb-3 space-y-3">
