@@ -792,6 +792,36 @@ export function AtelierPage() {
         }
     }
 
+    async function addVariablesToImportedImageHtml() {
+        const html = pendingModifiedHtmlPreview || importedImageHtmlPreview;
+        if (!html || !importedImageDataUrl) return;
+        setGenerationError("");
+        setIsTemplateizingHtml(true);
+        setGeneratedBrief("Ajout des zones Canvas depuis l'image source et le HTML genere...");
+        try {
+            const templated = await templateizeAtelierHtml({
+                html,
+                source: "image",
+                image_data_url: importedImageDataUrl,
+            });
+            setImportedImageHtmlPreview(templated.html);
+            setPendingModifiedHtmlPreview("");
+            const report = await checkAtelierHtmlTemplate({ html: templated.html });
+            setHtmlVariableReport(report);
+            const zoneCount = report.zones?.length ?? 0;
+            setShowCanvasZonePreview(zoneCount > 0);
+            setGeneratedBrief(
+                zoneCount
+                    ? `Variables ajoutees : ${zoneCount} zone(s) Canvas detectee(s). Verifie avant sauvegarde.`
+                    : "Variables ajoutees, mais aucune zone Canvas fiable n'a ete detectee.",
+            );
+        } catch (error) {
+            setGenerationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setIsTemplateizingHtml(false);
+        }
+    }
+
     async function applyDocumentFont() {
         const sourceHtml = pendingModifiedHtmlPreview || importedHtmlPreview;
         if (!sourceHtml) {
