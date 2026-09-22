@@ -706,7 +706,9 @@ export function AtelierPage() {
                 add_variables: false,
             });
             setImportedImageHtmlPreview(result.html);
-            setGeneratedBrief("Image transformee en HTML. Tu peux maintenant ajouter/sauvegarder les variables Canvas.");
+            setPendingModifiedHtmlPreview("");
+            setHtmlVariableReport(null);
+            setGeneratedBrief("Image transformee en HTML brut. Verifie la preview, puis clique sur Ajouter variables Canvas.");
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
         } finally {
