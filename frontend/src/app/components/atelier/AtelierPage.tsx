@@ -1748,7 +1748,7 @@ export function AtelierPage() {
                             </div>
                             </div>
                         )}
-                        <div className={advancedOpen ? "mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
+                        <div className={advancedOpen || mode === "image_html" ? "mb-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                             <div className="flex flex-col gap-2 md:flex-row md:items-end">
                                 <label className="flex-1 text-xs font-medium text-gray-600 dark:text-neutral-300">
                                     Enregistrer le template HTML dans un projet
