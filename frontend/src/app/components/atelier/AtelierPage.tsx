@@ -931,6 +931,7 @@ export function AtelierPage() {
             setHtmlVariableReport(report);
             const count = report.variables.escaped.length + report.variables.raw.length;
             const zoneCount = report.zones?.length ?? 0;
+            setShowCanvasZonePreview(zoneCount > 0);
             setGeneratedBrief(`Zones ajoutees : ${zoneCount || count} slot(s) Canvas detecte(s). Tu peux sauvegarder ce template dans le projet.`);
         } catch (error) {
             setGenerationError(error instanceof Error ? error.message : String(error));
