@@ -1784,7 +1784,11 @@ export function AtelierPage() {
                                 <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
                                     {previewHasMikeZones ? (
                                         <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 font-medium text-emerald-800 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100">
-                                            Variables Mike detectees dans le HTML
+                                            Zones Canvas neutres detectees
+                                        </span>
+                                    ) : previewHasMikeVariables ? (
+                                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 font-medium text-amber-900 dark:border-amber-300/30 dark:bg-amber-400/10 dark:text-amber-100">
+                                            Anciennes variables detectees, conversion en zones au save
                                         </span>
                                     ) : (
                                         <>
