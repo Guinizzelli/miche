@@ -972,8 +972,9 @@ export function AtelierPage() {
         setGenerationError("");
         setIsSavingTemplate(true);
         try {
-            if (mode === "html" && !htmlHasMikeVariables(html)) {
-                throw new Error("Ce HTML n'a pas encore de variables Mike. Clique d'abord sur \"Ajouter variables Canvas\".");
+            const hasZones = htmlHasMikeZones(html);
+            if ((mode === "html" || mode === "image_html" || mode === "edit_html") && !hasZones && !htmlHasMikeVariables(html)) {
+                throw new Error("Ce HTML n'a pas encore de zones Mike. Clique d'abord sur \"Ajouter variables Canvas\".");
             }
             const templateHtml = htmlHasMikeVariables(html)
                 ? html
