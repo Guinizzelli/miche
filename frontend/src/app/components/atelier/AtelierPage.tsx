@@ -976,7 +976,8 @@ export function AtelierPage() {
             if ((mode === "html" || mode === "image_html" || mode === "edit_html") && !hasZones && !htmlHasMikeVariables(html)) {
                 throw new Error("Ce HTML n'a pas encore de zones Mike. Clique d'abord sur \"Ajouter variables Canvas\".");
             }
-            const templateHtml = htmlHasMikeVariables(html)
+            const needsNeutralZones = !hasZones;
+            const templateHtml = !needsNeutralZones
                 ? html
                 : (await templateizeAtelierHtml({ html, source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" ? "image" : "prompt" })).html;
             const label = mode === "image"
