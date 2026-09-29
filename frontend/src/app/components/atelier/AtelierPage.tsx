@@ -979,7 +979,14 @@ export function AtelierPage() {
             const needsNeutralZones = !hasZones;
             const templateHtml = !needsNeutralZones
                 ? html
-                : (await templateizeAtelierHtml({ html, source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" ? "image" : "prompt" })).html;
+                : (await templateizeAtelierHtml({
+                    html,
+                    source: mode === "html" || mode === "edit_html" ? "html" : mode === "image" || mode === "image_html" ? "image" : "prompt",
+                    image_data_url: mode === "image_html" ? importedImageDataUrl : mode === "image" ? selectedMoodboard?.data_url : undefined,
+                })).html;
+            if (!htmlHasMikeZones(templateHtml)) {
+                throw new Error("La transformation n'a pas produit de zones neutres. Clique sur \"Ajouter variables Canvas\", verifie les zones, puis reenregistre.");
+            }
             const label = mode === "image"
                 ? selectedMoodboard?.title ?? selectedMoodboard?.label ?? "Moodboard"
                 : mode === "html" || mode === "edit_html"
