@@ -1924,11 +1924,8 @@ Regles obligatoires :
                             </button>
                             <button
                                 type="button"
-                                disabled={!value.html_template_document_id}
-                                onClick={() => {
-                                    ensureHtmlZoneMapping();
-                                    setHtmlTemplateMappingOpen(true);
-                                }}
+                                disabled={htmlTemplatesLoading && !value.html_template_document_id && !selectedHtmlTemplateId}
+                                onClick={() => openHtmlTemplateMappingConfigurator()}
                                 className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
                                 title={value.html_template_document_id ? "Configurer les zones HTML du template" : "Aucun template HTML associe a ce Canvas"}
                             >
