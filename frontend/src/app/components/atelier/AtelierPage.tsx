@@ -1201,19 +1201,21 @@ export function AtelierPage() {
                                     />
                                 </div>
                             )}
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (mode === "edit_html") {
-                                        setIsModifyInspectorOpen(true);
-                                        return;
-                                    }
-                                    setAdvancedOpen((value) => !value);
-                                }}
-                                className="mt-3 w-full rounded-md border border-gray-100 px-3 py-2 text-left text-xs font-medium text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:border-white/10 dark:text-neutral-400 dark:hover:bg-white/[0.04] dark:hover:text-neutral-100"
-                            >
-                                {mode === "edit_html" ? "Inspecter / choisir HTML" : advancedOpen ? "Masquer les options" : "+ d'options"}
-                            </button>
+                            {mode !== "image_html" && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (mode === "edit_html") {
+                                            setIsModifyInspectorOpen(true);
+                                            return;
+                                        }
+                                        setAdvancedOpen((value) => !value);
+                                    }}
+                                    className="mt-3 w-full rounded-md border border-gray-100 px-3 py-2 text-left text-xs font-medium text-gray-500 hover:bg-gray-50 hover:text-gray-800 dark:border-white/10 dark:text-neutral-400 dark:hover:bg-white/[0.04] dark:hover:text-neutral-100"
+                                >
+                                    {mode === "edit_html" ? "Inspecter / choisir HTML" : advancedOpen ? "Masquer les options" : "+ d'options"}
+                                </button>
+                            )}
                             {mode !== "edit_html" && (
                             <div className={advancedOpen ? "mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-white/10 dark:bg-white/[0.04]" : "hidden"}>
                                 <p className="mb-2 text-xs font-semibold text-gray-700 dark:text-neutral-200">Format de sortie</p>
