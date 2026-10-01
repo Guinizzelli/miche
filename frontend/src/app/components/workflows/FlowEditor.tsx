@@ -3615,7 +3615,7 @@ Regles obligatoires :
                     </div>
                 </div>
             )}
-            {htmlTemplateMappingOpen && selectedHtmlTemplate && (
+            {htmlTemplateMappingOpen && (
                 <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/35 p-4 backdrop-blur-xs">
                     <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-[#1f1f1e]">
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
