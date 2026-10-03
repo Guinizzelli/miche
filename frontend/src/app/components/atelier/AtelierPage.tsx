@@ -1616,6 +1616,13 @@ export function AtelierPage() {
                                             {isTemplateizingHtml ? "Ajout..." : "Ajouter variables Canvas"}
                                         </button>
                                     </div>
+                                    {htmlVariableReport && (
+                                        <HtmlVariableReportPanel
+                                            report={htmlVariableReport}
+                                            onRemoveZone={(zoneId) => void removeDetectedHtmlZone(zoneId)}
+                                            onUpdateZone={(zoneId, changes) => void updateDetectedHtmlZone(zoneId, changes)}
+                                        />
+                                    )}
                                 </div>
                             )}
                             {(generatedBrief || generationError) && (
