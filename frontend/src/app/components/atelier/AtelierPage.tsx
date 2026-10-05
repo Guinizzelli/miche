@@ -1693,9 +1693,9 @@ export function AtelierPage() {
                                           dataUrl: image.data_url,
                                       }))
                                     : [
-                                          { id: "placeholder-a", label: "A", title: "LaTeX sobre", detail: "Serif, filet, une colonne", dataUrl: "" },
-                                          { id: "placeholder-b", label: "B", title: "Cabinet premium", detail: "Verdict haut, tableaux courts", dataUrl: "" },
-                                          { id: "placeholder-c", label: "C", title: "Doctrine 2 colonnes", detail: "Titre centre, densite forte", dataUrl: "" },
+                                          { id: "placeholder-a", label: "A", title: "Une colonne nette", detail: "Intro, filet, corps principal", dataUrl: "" },
+                                          { id: "placeholder-b", label: "B", title: "Memo visuel", detail: "Blocs courts, hierarchy forte", dataUrl: "" },
+                                          { id: "placeholder-c", label: "C", title: "Editorial 2 colonnes", detail: "Titre centre, densite forte", dataUrl: "" },
                                       ]
                                 ).map((card, index) => (
                                     <button
