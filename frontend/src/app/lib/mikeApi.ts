@@ -1305,6 +1305,7 @@ export async function generateAtelierDocwowHtmlFromImage(payload: {
 export async function templateizeAtelierHtml(payload: {
     html: string;
     source?: "image" | "prompt" | "html";
+    image_data_url?: string;
 }): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
     return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/templateize-html", {
         method: "POST",
