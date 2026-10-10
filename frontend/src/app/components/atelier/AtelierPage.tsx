@@ -1782,7 +1782,7 @@ export function AtelierPage() {
                             </p>
                             {currentPreviewHtml && (
                                 <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                                    {previewHasMikeVariables ? (
+                                    {previewHasMikeZones ? (
                                         <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 font-medium text-emerald-800 dark:border-emerald-300/30 dark:bg-emerald-400/10 dark:text-emerald-100">
                                             Variables Mike detectees dans le HTML
                                         </span>
