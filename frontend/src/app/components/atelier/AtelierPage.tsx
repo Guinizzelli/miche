@@ -1804,7 +1804,15 @@ export function AtelierPage() {
                             )}
                         </div>
                         <div className="overflow-auto rounded-lg bg-[#f4f3ef] p-3 dark:bg-black/25">
-                            {docwowPreviewHtml ? (
+                            {mode === "image_html" && showImportedImagePreview && importedImageDataUrl ? (
+                                <div className="mx-auto flex h-[760px] w-full max-w-[760px] items-start justify-center overflow-auto rounded-md bg-white p-3 shadow-sm">
+                                    <img
+                                        src={importedImageDataUrl}
+                                        alt={importedImageFilename || "Preview image importee"}
+                                        className="max-h-none w-auto max-w-full rounded-sm object-contain"
+                                    />
+                                </div>
+                            ) : docwowPreviewHtml ? (
                                 <iframe
                                     title="Preview Docwow"
                                     srcDoc={docwowPreviewHtml}
