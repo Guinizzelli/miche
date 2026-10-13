@@ -1821,7 +1821,7 @@ export function AtelierPage() {
                             ) : generatedHtmlPreview ? (
                                 <iframe
                                     title="Preview HTML reconstruit"
-                                    srcDoc={generatedHtmlPreview}
+                                    srcDoc={visibleZonePreviewHtml}
                                     className="mx-auto h-[760px] w-full max-w-[760px] rounded-md bg-white shadow-sm"
                                 />
                             ) : (
