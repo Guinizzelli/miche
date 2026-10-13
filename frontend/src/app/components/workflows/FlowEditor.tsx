@@ -1053,6 +1053,25 @@ export function FlowEditor({ workflowId, value, onChange, readOnly = false, cent
         });
     }
 
+    function openHtmlTemplateMappingConfigurator() {
+        setHtmlTemplateError("");
+        const templateId = value.html_template_document_id || selectedHtmlTemplateId || htmlTemplates[0]?.id || "";
+        const projectId = value.html_template_project_id || selectedHtmlTemplateProjectId || projects[0]?.id || "";
+        if (projectId && projectId !== selectedHtmlTemplateProjectId) setSelectedHtmlTemplateProjectId(projectId);
+        if (templateId && templateId !== selectedHtmlTemplateId) setSelectedHtmlTemplateId(templateId);
+        const template = htmlTemplates.find((item) => item.id === templateId) ?? selectedHtmlTemplate;
+        const mapping = template?.zones?.length
+            ? ensureHtmlZoneMapping(template)
+            : value.html_template_zone_mapping;
+        onChange({
+            ...value,
+            html_template_document_id: templateId || value.html_template_document_id,
+            html_template_project_id: projectId || value.html_template_project_id,
+            html_template_zone_mapping: mapping,
+        });
+        setHtmlTemplateMappingOpen(true);
+    }
+
     async function loadHtmlTemplateFileForMapping(file: File | null) {
         if (!file) return;
         setHtmlTemplateError("");
