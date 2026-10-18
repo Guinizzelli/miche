@@ -3621,7 +3621,7 @@ Regles obligatoires :
                         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 dark:border-white/10">
                             <div>
                                 <p className="text-sm font-semibold text-gray-900 dark:text-neutral-100">Configurer la sortie HTML</p>
-                                <p className="text-xs text-gray-500 dark:text-neutral-500">{selectedHtmlTemplate.filename}</p>
+                                <p className="text-xs text-gray-500 dark:text-neutral-500">{selectedHtmlTemplate?.filename ?? "Choisis un template HTML"}</p>
                             </div>
                             <div className="flex items-center gap-2">
                                 <button
