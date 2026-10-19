@@ -3635,6 +3635,7 @@ Regles obligatoires :
                                 <button
                                     type="button"
                                     onClick={() => openPipelexEditFromHtmlTemplateConfig()}
+                                    disabled={!selectedHtmlTemplate}
                                     className="rounded-md border border-gray-900 bg-gray-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800 dark:border-white/20 dark:bg-white dark:text-neutral-950"
                                 >
                                     Reecrire le prompt Pipelex
