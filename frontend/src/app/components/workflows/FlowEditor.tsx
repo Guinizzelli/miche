@@ -3781,7 +3781,9 @@ Regles obligatoires :
                                     })}
                                     {!selectedHtmlTemplateZones.length && (
                                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-100">
-                                            Ce template n'a pas encore de zones neutres. Retourne dans Atelier et clique sur Ajouter variables Canvas.
+                                            {selectedHtmlTemplateVariables.length
+                                                ? "Ce template contient encore d'anciennes variables, mais pas de zones neutres. Retourne dans Atelier, clique sur Ajouter variables Canvas, puis reenregistre le template."
+                                                : "Ce template n'a pas encore de zones neutres. Retourne dans Atelier et clique sur Ajouter variables Canvas."}
                                         </div>
                                     )}
                                 </div>
