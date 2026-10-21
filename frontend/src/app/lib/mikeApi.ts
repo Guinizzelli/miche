@@ -1236,7 +1236,7 @@ export async function generateAtelierStyleMoodboard(payload: {
     notes?: string;
     count?: number;
     image_model?: string;
-    image_quality?: "medium" | "high";
+    image_quality?: "low" | "medium" | "high";
     output_format?: string;
     strong_randomization?: boolean;
 }): Promise<{ images: AtelierMoodboardImage[] }> {
