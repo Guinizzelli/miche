@@ -1293,8 +1293,9 @@ export async function generateAtelierDocwowHtmlFromImage(payload: {
     direction_title?: string;
     moodboard_prompt?: string;
     output_format?: string;
-}): Promise<{ html: string }> {
-    return apiRequest<{ html: string }>("/atelier/docwow-html-from-image", {
+    add_variables?: boolean;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/docwow-html-from-image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
