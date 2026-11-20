@@ -9,7 +9,8 @@
 #
 #   1. Reads the Supabase Marketplace integration's variable names
 #      (SUPABASE_SERVICE_ROLE_KEY, POSTGRES_URL_NON_POOLING, ...) into the
-#      ones Mike uses. A variable already set on the project always wins.
+#      ones Mike uses. Integration values take precedence over legacy aliases
+#      so stale project variables cannot silently point at a deleted database.
 #   2. Derives FRONTEND_URL and API_PUBLIC_URL from the production domain
 #      Vercel assigns, and selects Supabase Storage when no S3 bucket is
 #      configured.
@@ -46,12 +47,12 @@ first_set() {
 
 # --- 1. Supabase integration names -> Mike names ----------------------------
 export SUPABASE_URL="${SUPABASE_URL:-$(first_set NEXT_PUBLIC_SUPABASE_URL)}"
-export SUPABASE_SECRET_KEY="${SUPABASE_SECRET_KEY:-$(first_set SUPABASE_SERVICE_ROLE_KEY)}"
+export SUPABASE_SECRET_KEY="$(first_set SUPABASE_SERVICE_ROLE_KEY SUPABASE_SECRET_KEY)"
 export SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY:-$(first_set \
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY NEXT_PUBLIC_SUPABASE_ANON_KEY)}"
 # migrate.sh needs a session connection (advisory locks), never the
 # transaction pooler POSTGRES_URL points at.
-export DATABASE_URL="${DATABASE_URL:-$(first_set POSTGRES_URL_NON_POOLING)}"
+export DATABASE_URL="$(first_set POSTGRES_URL_NON_POOLING DATABASE_URL)"
 
 [ -n "$SUPABASE_URL" ] || die "SUPABASE_URL is not set. Connect a Supabase project to this Vercel project (Storage tab)."
 [ -n "$SUPABASE_SECRET_KEY" ] || die "SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is not set."
