@@ -184,10 +184,12 @@ It is a document-centric legal AI workspace with assistant chat, project documen
   where pipe names still match, so template iteration does not wipe model
   optimization work.
 - Model optimization currently supports a compact OpenAI set:
-  - `gpt-5.5`;
-  - `gpt-5.4`;
-  - `gpt-5.4-mini`;
-  - `gpt-5.4-nano` for manual selection only where appropriate.
+  - `gpt-6-astra` for maximum capability;
+  - `gpt-6.1-sol` for substantive legal reasoning;
+  - `gpt-6.1-terra` for balanced synthesis;
+  - `gpt-6-luna` for lower-cost extraction and formatting.
+- Legacy model IDs saved in existing Canvas workflows are mapped to current
+  equivalents when they run.
 
 Database note for this V1:
 
@@ -592,8 +594,8 @@ Known V1 limitations:
 - Added protection against accidental sibling-branch links.
 - Added prompt-level model configuration:
   - prompt blocks store `config.model`;
-  - new prompt blocks default to `gpt-5.5`;
-  - short/cheap tasks can use `gpt-5.4-mini`;
+  - new prompt blocks default to `gpt-6.1-sol`;
+  - short/cheap tasks can use `gpt-6-luna`;
   - backend execution resolves the model per prompt block;
   - missing provider keys block the run with the offending block/model/provider.
 - Removed the flow-run global model selector; the run wizard now executes with

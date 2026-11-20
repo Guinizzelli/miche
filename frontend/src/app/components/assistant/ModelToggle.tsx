@@ -23,31 +23,38 @@ export interface ModelOption {
     priceRange: string;
     inputPrice: string;
     outputPrice: string;
-    intelligenceIndex: string;
 }
 
 export const MODELS: ModelOption[] = [
     {
-        id: "claude-opus-4-7",
-        label: "Claude Opus 4.7",
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
         group: "Anthropic",
         priceLabel: "$$",
         priceTier: "ultra",
-        priceRange: "Prix par 1M tokens : entree $5 / sortie $25",
-        inputPrice: "$5",
-        outputPrice: "$25",
-        intelligenceIndex: "57",
+        priceRange: "Prix par 1M tokens : entree $4 / sortie $20",
+        inputPrice: "$4",
+        outputPrice: "$20",
     },
     {
-        id: "claude-sonnet-4-6",
-        label: "Claude Sonnet 4.6",
+        id: "claude-sonnet-5-5",
+        label: "Claude Sonnet 5.5",
         group: "Anthropic",
         priceLabel: "$$",
         priceTier: "premium",
-        priceRange: "Prix par 1M tokens : entree $3 / sortie $15",
-        inputPrice: "$3",
-        outputPrice: "$15",
-        intelligenceIndex: "52",
+        priceRange: "Prix par 1M tokens : entree $2 / sortie $10",
+        inputPrice: "$2",
+        outputPrice: "$10",
+    },
+    {
+        id: "claude-haiku-5-5",
+        label: "Claude Haiku 5.5",
+        group: "Anthropic",
+        priceLabel: "$",
+        priceTier: "cheap",
+        priceRange: "Prix par 1M tokens : entree $0.10 / sortie $0.50",
+        inputPrice: "$0.10",
+        outputPrice: "$0.50",
     },
     {
         id: "gemini-3.1-pro-preview",
@@ -55,91 +62,93 @@ export const MODELS: ModelOption[] = [
         group: "Google",
         priceLabel: "$$",
         priceTier: "premium",
-        priceRange: "Prix par 1M tokens : entree $2 / sortie $12",
+        priceRange: "Prix par 1M tokens : entree $2 / sortie $12 (jusqu'a 200k tokens)",
         inputPrice: "$2",
         outputPrice: "$12",
-        intelligenceIndex: "57",
     },
     {
-        id: "gemini-3-flash-preview",
-        label: "Gemini 3 Flash",
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
         group: "Google",
         priceLabel: "$",
         priceTier: "standard",
-        priceRange: "Prix par 1M tokens : entree $0.50 / sortie $3",
-        inputPrice: "$0.50",
-        outputPrice: "$3",
-        intelligenceIndex: "46",
+        priceRange: "Prix par 1M tokens : entree $0.75 / sortie $3.75 (tarif promo jusqu'au 31/12/2026)",
+        inputPrice: "$0.75",
+        outputPrice: "$3.75",
     },
     {
-        id: "gpt-5.5",
-        label: "GPT-5.5",
+        id: "gemini-3.5-flash-lite",
+        label: "Gemini 3.5 Flash-Lite",
+        group: "Google",
+        priceLabel: "$",
+        priceTier: "cheap",
+        priceRange: "Prix par 1M tokens : entree $0.30 / sortie $2.50",
+        inputPrice: "$0.30",
+        outputPrice: "$2.50",
+    },
+    {
+        id: "gpt-6-astra",
+        label: "GPT-6 Astra",
         group: "OpenAI",
         priceLabel: "$$",
         priceTier: "ultra",
-        priceRange: "Prix par 1M tokens : entree $5 / sortie $30",
+        priceRange: "Prix par 1M tokens : entree $5 / sortie $25",
         inputPrice: "$5",
-        outputPrice: "$30",
-        intelligenceIndex: "60",
+        outputPrice: "$25",
     },
     {
-        id: "gpt-5.4",
-        label: "GPT-5.4",
+        id: "gpt-6.1-sol",
+        label: "GPT-6.1 Sol",
         group: "OpenAI",
         priceLabel: "$$",
         priceTier: "premium",
-        priceRange: "Prix par 1M tokens : entree $2.50 / sortie $15",
-        inputPrice: "$2.50",
-        outputPrice: "$15",
-        intelligenceIndex: "55",
+        priceRange: "Prix par 1M tokens : entree $1 / sortie $5",
+        inputPrice: "$1",
+        outputPrice: "$5",
     },
     {
-        id: "gpt-5.4-mini",
-        label: "GPT-5.4 Mini",
+        id: "gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
         group: "OpenAI",
         priceLabel: "$",
         priceTier: "standard",
-        priceRange: "Prix par 1M tokens : entree $0.75 / sortie $4.50",
-        inputPrice: "$0.75",
-        outputPrice: "$4.50",
-        intelligenceIndex: "49",
+        priceRange: "Prix par 1M tokens : entree $0.50 / sortie $2.50",
+        inputPrice: "$0.50",
+        outputPrice: "$2.50",
     },
     {
-        id: "gpt-5.4-nano",
-        label: "GPT-5.4 Nano",
+        id: "gpt-6-luna",
+        label: "GPT-6 Luna",
         group: "OpenAI",
         priceLabel: "$",
         priceTier: "cheap",
-        priceRange: "Prix par 1M tokens : entree $0.10 / sortie $0.60",
-        inputPrice: "$0.10",
-        outputPrice: "$0.60",
-        intelligenceIndex: "38",
+        priceRange: "Prix par 1M tokens : entree $0.05 / sortie $0.25",
+        inputPrice: "$0.05",
+        outputPrice: "$0.25",
     },
     {
-        id: "MiniMax-M2.7",
-        label: "MiniMax M2.7",
+        id: "MiniMax-M3.1-Flash",
+        label: "MiniMax M3.1 Flash",
         group: "MiniMax",
         priceLabel: "$",
         priceTier: "cheap",
-        priceRange: "Prix par 1M tokens : entree $0.30 / sortie $1.20",
-        inputPrice: "$0.30",
-        outputPrice: "$1.20",
-        intelligenceIndex: "50",
+        priceRange: "Prix par 1M tokens : entree $0.15 / sortie $0.60",
+        inputPrice: "$0.15",
+        outputPrice: "$0.60",
     },
     {
-        id: "deepseek-v4-flash",
-        label: "DeepSeek V4 Flash",
+        id: "deepseek-flash",
+        label: "DeepSeek V4.1 Flash",
         group: "DeepSeek",
         priceLabel: "$",
         priceTier: "cheap",
-        priceRange: "Prix par 1M tokens : entree $0.14 / sortie $0.28",
-        inputPrice: "$0.14",
-        outputPrice: "$0.28",
-        intelligenceIndex: "47",
+        priceRange: "Prix par 1M tokens : entree $0.30 / sortie $1.20 en heures de pointe (tarif variable) ",
+        inputPrice: "$0.30",
+        outputPrice: "$1.20",
     },
 ];
 
-export const DEFAULT_MODEL_ID = "gemini-3-flash-preview";
+export const DEFAULT_MODEL_ID = "gemini-3.8-flash";
 
 export const ALLOWED_MODEL_IDS = new Set(MODELS.map((m) => m.id));
 
@@ -210,12 +219,6 @@ export function ModelPriceBadge({ model }: { model: ModelOption }) {
                             <span className="font-medium tabular-nums text-gray-800 dark:text-gray-100">
                                 {model.outputPrice}
                             </span>
-                            <span className="text-gray-500 dark:text-gray-400">
-                                Artificial Analysis Intelligence Index
-                            </span>
-                            <span className="font-medium tabular-nums text-gray-800 dark:text-gray-100">
-                                {model.intelligenceIndex}
-                            </span>
                         </div>
                     </div>,
                     document.body,
@@ -234,7 +237,7 @@ interface Props {
 export function ModelToggle({ value, onChange, apiKeys, disabled = false }: Props) {
     const [isOpen, setIsOpen] = useState(false);
     const selected = MODELS.find((m) => m.id === value);
-    const selectedLabel = selected?.label ?? "Model";
+    const selectedLabel = selected?.label ?? value;
     const selectedAvailable = apiKeys
         ? isModelAvailable(value, apiKeys)
         : true;

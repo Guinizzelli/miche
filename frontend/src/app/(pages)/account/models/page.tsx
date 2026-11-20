@@ -77,7 +77,7 @@ export default function ModelsAndApiKeysPage() {
                         <TabularModelDropdown
                             value={
                                 profile?.tabularModel ??
-                                "gemini-3-flash-preview"
+                                "gemini-3.8-flash"
                             }
                             apiKeys={profile?.apiKeys}
                             onChange={(id) =>

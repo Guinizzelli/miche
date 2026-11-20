@@ -1,7 +1,7 @@
 import { ALLOWED_MODEL_IDS } from "@/app/components/assistant/ModelToggle";
 import type { FlowConfig, FlowStep, FlowStepType } from "@/app/components/shared/types";
 
-const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
+const DEFAULT_PROMPT_MODEL_ID = "gpt-6.1-sol";
 
 type BlueprintStep = Record<string, unknown>;
 

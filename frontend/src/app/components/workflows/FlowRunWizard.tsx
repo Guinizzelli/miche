@@ -20,7 +20,7 @@ import {
 } from "@/app/lib/mikeApi";
 
 type StepId = 1 | 2 | 3;
-const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
+const FLOW_DEFAULT_PROMPT_MODEL = "gpt-6.1-sol";
 
 type PipelexStatusEvent = {
     type: "pipelex_status";

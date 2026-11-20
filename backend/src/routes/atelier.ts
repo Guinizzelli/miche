@@ -331,7 +331,7 @@ function normalizeOptimizationTarget(value: unknown): "prompt" | "notes" | "both
 }
 
 function resolveAtelierOpenAIModel(model: string | null | undefined): string {
-  return model?.startsWith("gpt-") ? model : "gpt-5.5";
+  return model?.startsWith("gpt-") ? model : "gpt-6.1-sol";
 }
 
 function normalizeMoodboardDirections(raw: unknown, count: number): MoodboardDirection[] {
