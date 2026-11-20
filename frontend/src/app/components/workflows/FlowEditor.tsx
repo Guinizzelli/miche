@@ -40,7 +40,7 @@ import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistan
 import { useUserProfile } from "@/contexts/UserProfileContext";
 import { buildFlowGraph, flowBranchChildren } from "./flowGraph";
 
-const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
+const DEFAULT_PROMPT_MODEL_ID = "gpt-6.1-sol";
 
 type CanvasNode = {
     id: string;
@@ -110,7 +110,7 @@ const CANVAS_TOOL_OPTIONS = [
 const DEFAULT_CANVAS_TOOL_IDS = ["documents", "docx"];
 
 type CanvasToolId = (typeof CANVAS_TOOL_OPTIONS)[number]["id"];
-const CANVAS_OPENAI_MODEL_IDS = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano"] as const;
+const CANVAS_OPENAI_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"] as const;
 
 const HTML_ZONE_ROLES = [
     { value: "title", label: "Titre" },

@@ -142,7 +142,7 @@ Bloc IA. C'est le seul bloc qui peut choisir un modele specifique.
   "title": "Resume rapide",
   "prompt": "Resume le document en 8 points maximum.\n\nDocument:\n{{documents}}",
   "output_var": "resume",
-  "model": "gpt-5.4-mini",
+  "model": "gpt-6-luna",
   "next": "response_resume"
 }
 ```
@@ -159,19 +159,24 @@ Regles :
 
 Modeles autorises :
 
-- `claude-opus-4-7`
-- `claude-sonnet-4-6`
+- `claude-opus-5-5`
+- `claude-sonnet-5-5`
+- `claude-haiku-5-5`
 - `gemini-3.1-pro-preview`
-- `gemini-3-flash-preview`
-- `gpt-5.5`
-- `gpt-5.4-mini`
-- `MiniMax-M2.7`
-- `deepseek-v4-flash`
+- `gemini-3.8-flash`
+- `gemini-3.5-flash-lite`
+- `gpt-6-astra`
+- `gpt-6.1-sol`
+- `gpt-6.1-terra`
+- `gpt-6-luna`
+- `MiniMax-M3.1-Flash`
+- `deepseek-flash`
 
 Conseil modele :
 
-- Tache normale/importante : `gpt-5.5`
-- Petite tache courte/simple : `gpt-5.4-mini`
+- Raisonnement juridique substantiel : `gpt-6.1-sol`
+- Synthese equilibree : `gpt-6.1-terra`
+- Tache courte/simple : `gpt-6-luna`
 - Evite de laisser `model` vide dans les nouveaux blueprints.
 
 ## Bloc response
@@ -227,7 +232,7 @@ Champs :
 - Les variables doivent etre simples : `analyse`, `resume`, `risques`, `clauses`.
 - Mets `model` uniquement sur les blocs `prompt`.
 - Mets un `model` sur chaque bloc `prompt` quand tu generes un nouveau blueprint.
-- Utilise `gpt-5.5` par defaut, sauf pour les taches courtes ou simples ou tu peux utiliser `gpt-5.4-mini`.
+- Utilise `gpt-6.1-sol` par defaut, sauf pour les taches courtes ou simples ou tu peux utiliser `gpt-6-luna`.
 
 ## Exemple complet
 
@@ -268,7 +273,7 @@ Champs :
       "title": "Resume rapide",
       "prompt": "Resume le document en 8 points maximum. Reste concis et actionnable.\n\nDocument:\n{{documents}}",
       "output_var": "resume",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-6-luna",
       "next": "response_resume"
     },
     {
@@ -283,7 +288,7 @@ Champs :
       "title": "Analyse des risques",
       "prompt": "Analyse les risques juridiques et commerciaux importants. Pour chaque risque, donne: niveau, passage concerne, raison, recommandation.\n\nDocument:\n{{documents}}",
       "output_var": "risques",
-      "model": "gpt-5.5",
+      "model": "gpt-6.1-sol",
       "next": "response_risques"
     },
     {
@@ -298,7 +303,7 @@ Champs :
       "title": "Extraction clauses",
       "prompt": "Extrait les clauses importantes: duree, paiement, responsabilite, confidentialite, resiliation, loi applicable. Si une clause manque, indique-le clairement.\n\nDocument:\n{{documents}}",
       "output_var": "clauses",
-      "model": "gpt-5.5",
+      "model": "gpt-6.1-sol",
       "next": "response_clauses"
     },
     {

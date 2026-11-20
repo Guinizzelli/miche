@@ -26,7 +26,7 @@
       "subtitle": "Tache courte et peu couteuse",
       "prompt": "Produis un resume operationnel du document en 6 points maximum. Ne fais pas encore de recommandations detaillees.\n\nObjectif final: {{objectif}}\n\nDocument:\n{{documents}}",
       "output_var": "resume_contrat",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-6-luna",
       "next": "prompt_clauses"
     },
     {
@@ -36,7 +36,7 @@
       "subtitle": "Extraction structuree",
       "prompt": "Extrait les clauses importantes du document. Regroupe uniquement les informations factuelles: parties, duree, paiement, responsabilite, confidentialite, resiliation, loi applicable, juridiction, obligations cles. Si une clause manque, indique 'non identifie'.\n\nDocument:\n{{documents}}",
       "output_var": "clauses_cles",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-6-luna",
       "next": "prompt_risques"
     },
     {
@@ -46,7 +46,7 @@
       "subtitle": "Analyse forte",
       "prompt": "Analyse les risques juridiques et commerciaux importants. Appuie-toi sur le document et sur les clauses extraites ci-dessous. Pour chaque risque, donne: niveau, passage ou clause concernee, raison, recommandation.\n\nObjectif final: {{objectif}}\n\nResume:\n{{resume_contrat}}\n\nClauses extraites:\n{{clauses_cles}}\n\nDocument:\n{{documents}}",
       "output_var": "risques_contrat",
-      "model": "gpt-5.5",
+      "model": "gpt-6.1-sol",
       "next": "prompt_questions"
     },
     {
@@ -56,7 +56,7 @@
       "subtitle": "Tache courte",
       "prompt": "A partir du resume, des clauses et des risques, liste les 5 questions prioritaires a poser au client ou a la partie adverse. Formule-les de maniere concrete.\n\nObjectif final: {{objectif}}\n\nResume:\n{{resume_contrat}}\n\nClauses:\n{{clauses_cles}}\n\nRisques:\n{{risques_contrat}}",
       "output_var": "questions_prioritaires",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-6-luna",
       "next": "prompt_final"
     },
     {
@@ -66,7 +66,7 @@
       "subtitle": "Rendu client compose depuis les variables",
       "prompt": "Compose le rendu final en francais clair a partir des variables deja produites. Ne relis pas tout depuis zero: assemble, hierarchise et harmonise.\n\nObjectif choisi: {{objectif}}\n\nVariables disponibles:\n\n1. Resume du contrat:\n{{resume_contrat}}\n\n2. Clauses cles:\n{{clauses_cles}}\n\n3. Risques:\n{{risques_contrat}}\n\n4. Questions prioritaires:\n{{questions_prioritaires}}\n\nFormat attendu:\n# Analyse du contrat\n\n## 1. Synthese executive\n\n## 2. Points contractuels cles\n\n## 3. Risques prioritaires\n\n## 4. Recommandations\n\n## 5. Questions a clarifier",
       "output_var": "analyse_finale",
-      "model": "gpt-5.5",
+      "model": "gpt-6.1-sol",
       "next": "response_finale"
     },
     {
