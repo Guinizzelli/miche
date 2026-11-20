@@ -4,7 +4,8 @@ Michelle is a work-in-progress fork/customization of the open-source Mike legal 
 
 It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped Typst notes for polished PDF note generation.
 
-> Current status: active local development. The repo now includes Windows helper launchers for local work.
+> Current status: active development in `Guinizzelli/miche`. Local development is
+> supported today; a hosted deployment is the next infrastructure step.
 
 ## Repository Structure
 
@@ -246,6 +247,12 @@ Database note for this V1:
     `Recommendations` sections unless they are visible in the source image.
 - Existing HTML can be processed through a technical pass that adds neutral
   Canvas zones without trying to decide legal meaning.
+- Image-to-HTML reconstruction and Canvas-variable insertion are separate
+  actions: first inspect and correct the reconstructed HTML, then add and review
+  neutral Canvas zones. This avoids baking guessed legacy business variables
+  into an image-derived template.
+- The image-to-HTML flow accepts extra visual instructions and can temporarily
+  show the source image in place of the HTML preview.
 - Existing HTML can also be modified from the Atelier with variables protected by
   default; edits create a pending preview and only overwrite the active HTML when
   the user confirms.
@@ -927,6 +934,39 @@ Known V1 limitations:
    - Pipelex installer/update step for `mike-main/.venv`.
    - E2E tests.
    - Better error pages and empty states.
+
+## Deployment Direction
+
+The project decision is to keep `Guinizzelli/miche` as the working repository
+and move toward a hosted setup, rather than requiring a local Supabase and
+Docker installation for everyday use:
+
+- Vercel will host the web app, API, and background worker.
+- A managed Supabase project will provide Postgres, Auth, and file storage.
+- Model-provider credentials will be configured through Mike's user settings
+  or deployment environment variables.
+- Once this deployment path is implemented, using the deployed app will not
+  require Docker or a local Supabase instance. Local development can remain
+  available as an optional workflow.
+
+**This hosted deployment is not wired up in Miche yet.** The repository does
+not currently include the Vercel Services configuration, backend container
+image, hosted startup/migration flow, or a packaged Pipelex runtime. Until those
+pieces are ported and tested, the Local Setup below remains the supported way
+to run this repository. Do not point test deployments at production documents,
+storage, API credentials, or user data; use a dedicated staging Supabase
+project.
+
+The planned hosted deployment should preserve the current product boundaries:
+
+```text
+Atelier = visual structure and reusable HTML template
+Canvas = business workflow and zone mapping
+Pipelex = workflow execution and structured outputs
+Mike = deterministic HTML rendering, run history, preview, download, PDF export
+Vercel = web app, API, and background worker
+Supabase = hosted database, authentication, and file storage
+```
 
 ## Local Setup
 
