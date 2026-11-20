@@ -1236,7 +1236,7 @@ export async function generateAtelierStyleMoodboard(payload: {
     notes?: string;
     count?: number;
     image_model?: string;
-    image_quality?: "medium" | "high";
+    image_quality?: "low" | "medium" | "high";
     output_format?: string;
     strong_randomization?: boolean;
 }): Promise<{ images: AtelierMoodboardImage[] }> {
@@ -1293,8 +1293,9 @@ export async function generateAtelierDocwowHtmlFromImage(payload: {
     direction_title?: string;
     moodboard_prompt?: string;
     output_format?: string;
-}): Promise<{ html: string }> {
-    return apiRequest<{ html: string }>("/atelier/docwow-html-from-image", {
+    add_variables?: boolean;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/docwow-html-from-image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1304,6 +1305,7 @@ export async function generateAtelierDocwowHtmlFromImage(payload: {
 export async function templateizeAtelierHtml(payload: {
     html: string;
     source?: "image" | "prompt" | "html";
+    image_data_url?: string;
 }): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
     return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/templateize-html", {
         method: "POST",
