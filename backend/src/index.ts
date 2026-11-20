@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import { readFile } from "node:fs/promises";
 import { chatRouter } from "./routes/chat";
 import { projectsRouter } from "./routes/projects";
 import { projectChatRouter } from "./routes/projectChat";
@@ -18,8 +19,22 @@ import { docxAnalysisTemplatesRouter } from "./routes/docxAnalysisTemplates";
 import { atelierRouter } from "./routes/atelier";
 
 const app = express();
-const PORT = process.env.PORT ?? 3001;
+const portValue = Number(process.env.PORT ?? 3001);
+if (!Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
+  throw new Error(`Invalid PORT value: ${process.env.PORT}`);
+}
+const PORT = portValue;
 const isProduction = process.env.NODE_ENV === "production";
+const hostedStartupStatusFile = process.env.MIKE_HOSTED_STARTUP_STATUS_FILE;
+
+async function hostedStartupStatus(): Promise<string> {
+  if (!hostedStartupStatusFile) return "ready";
+  try {
+    return (await readFile(hostedStartupStatusFile, "utf8")).trim();
+  } catch {
+    return "pending";
+  }
+}
 
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -138,6 +153,32 @@ if (apiPathPrefix) {
   });
 }
 
+app.use(async (req, res, next) => {
+  if (
+    !hostedStartupStatusFile ||
+    req.path === "/health" ||
+    req.method === "OPTIONS"
+  ) {
+    return next();
+  }
+
+  const deadline = Date.now() + 55_000;
+  while (Date.now() < deadline) {
+    const status = await hostedStartupStatus();
+    if (status === "ready") return next();
+    if (status === "failed") {
+      return res
+        .status(503)
+        .json({ detail: "API database initialization failed" });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  return res
+    .status(503)
+    .json({ detail: "API is still initializing; retry shortly" });
+});
+
 app.use(generalLimiter);
 
 app.use(express.json({ limit: "50mb" }));
@@ -168,8 +209,11 @@ app.use("/docx-analysis-templates", docxAnalysisTemplatesRouter);
 app.use("/atelier", atelierRouter);
 app.use("/", workflowRunsRouter);
 
-app.get("/health", (_req, res) => res.json({ ok: true }));
+app.get("/health", async (_req, res) => {
+  const ready = (await hostedStartupStatus()) === "ready";
+  res.status(ready ? 200 : 503).json({ ok: ready, ready });
+});
 
-app.listen(PORT, () => {
-  console.log(`Mike backend running on port ${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Mike backend listening on 0.0.0.0:${PORT}`);
 });
