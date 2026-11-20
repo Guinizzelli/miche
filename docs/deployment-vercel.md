@@ -21,8 +21,10 @@ initializes an empty Supabase database and applies pending tracked migrations.
    deployment at production data.
 4. Set `DATABASE_URL` on the API service to the Supabase direct or session
    connection string on port 5432. Do not use the transaction pooler (6543).
-   The startup script applies `backend/schema.sql` only if both core tables are
-   absent; it refuses to bootstrap a partially initialized database.
+   The API binds Vercel's numeric `PORT` immediately, then initializes the
+   database before serving application requests. The startup script applies
+   `backend/schema.sql` only if both core tables are absent; it refuses to
+   bootstrap a partially initialized database.
 5. In Supabase Storage, create a **private** bucket named `miche-files`. The
    API accesses it with `SUPABASE_SECRET_KEY`; do not expose that key to the
    browser. The bucket name can be changed with `SUPABASE_STORAGE_BUCKET`.
