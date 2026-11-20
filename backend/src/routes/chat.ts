@@ -427,6 +427,7 @@ chatRouter.post("/:chatId/generate-title", requireAuth, async (req, res) => {
 
 // POST /chat — streaming
 chatRouter.post("/", requireAuth, async (req, res) => {
+    try {
     const userId = res.locals.userId as string;
     const body =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
@@ -653,5 +654,18 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         }
     } finally {
         res.end();
+    }
+    } catch (err) {
+        console.error("[chat/stream] request preparation failed:", err);
+        if (res.headersSent) {
+            if (!res.writableEnded) {
+                res.write(
+                    `data: ${JSON.stringify({ type: "error", message: "Chat request preparation failed" })}\n\n`,
+                );
+                res.end();
+            }
+            return;
+        }
+        res.status(500).json({ detail: "Unable to prepare chat request." });
     }
 });
