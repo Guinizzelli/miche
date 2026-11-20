@@ -196,6 +196,9 @@ type AtelierStyleProfile = {
 };
 
 function resolveProjectPython(): string {
+  const configuredPython = process.env.DOCWOW_PYTHON_PATH?.trim();
+  if (configuredPython) return configuredPython;
+
   const root = path.basename(process.cwd()).toLowerCase() === "backend"
     ? path.resolve(process.cwd(), "..")
     : process.cwd();

@@ -1,0 +1,85 @@
+# Hosted Deployment (Vercel + Supabase)
+
+Miche now has a first hosted deployment foundation. The web app and API are
+configured as Vercel services; the API image includes Node, LibreOffice,
+Chromium, Pipelex 0.29.0, and Docwow 1.0.2. API calls use the same-origin
+`/api` path in production. The API handles Canvas runs directly, so this
+configuration does not add a separate worker.
+
+The deployment still needs to be configured and smoke-tested in a Vercel
+project. Docker is used by Vercel to build the API image; it is not required on
+the developer's machine to use the hosted app.
+
+## Before Deploying
+
+1. Import `Guinizzelli/miche` into Vercel and use the repository root. The
+   deployment configuration currently enables only the `main` branch.
+2. Enable Vercel Services/container builds for the project. The API service is
+   built from `backend/Dockerfile`.
+3. Create a dedicated Supabase project for this deployment. Do not point a test
+   deployment at production data.
+4. In the Supabase SQL Editor, run `backend/schema.sql` once on a fresh project.
+   For an existing database, do not rerun the full snapshot blindly; review and
+   apply the relevant incremental SQL changes instead.
+5. Create or select a Cloudflare R2 bucket. Miche currently uses its existing
+   S3-compatible R2 storage driver; Supabase Storage is not yet supported by
+   this codebase.
+
+## Environment Variables
+
+Set the values for the Vercel production environment. Public Supabase values
+belong to the web service; secret keys belong only to the API service.
+
+Web service:
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY`
+
+The production API base defaults to `/api`; set
+`NEXT_PUBLIC_API_BASE_URL=/api` explicitly if desired.
+
+API service:
+
+- `SUPABASE_URL`
+- `SUPABASE_SECRET_KEY` (never expose this as a `NEXT_PUBLIC_` variable)
+- `R2_ENDPOINT_URL`
+- `R2_ACCESS_KEY_ID`
+- `R2_SECRET_ACCESS_KEY`
+- `R2_BUCKET_NAME`
+- `USER_API_KEYS_ENCRYPTION_SECRET` (stable secret; do not rotate after users save provider keys)
+- `DOWNLOAD_SIGNING_SECRET` (stable random secret)
+- `FRONTEND_URL` set to the deployed app origin (for example,
+  `https://miche.example.com`); the API uses it to allow browser requests
+
+Provider API keys can be entered in the app's model settings. Server-level
+keys such as `OPENAI_API_KEY` can also be configured on Vercel when needed.
+Pipelex uses the OpenAI key selected for the user/run, and its CLI is installed
+inside the API image rather than expected in a repository `.venv`.
+
+## Supabase Auth
+
+Set the project's Site URL to the deployed Miche origin and add that origin to
+the allowed redirect URLs under Authentication URL Configuration. Configure
+SMTP before relying on email confirmation for sign-up.
+
+## Smoke Test
+
+After deployment, verify in order:
+
+1. `/health` on the API service returns `{ "ok": true }` (through `/api/health`).
+2. Sign-in works and the app can load projects.
+3. Upload and download a document to verify R2 credentials.
+4. Run a basic Canvas workflow, then a Pipelex Canvas workflow.
+5. Generate and download an HTML-to-PDF result to verify Chromium and margins.
+
+## Current Limits
+
+- Database schema setup is manual through Supabase SQL Editor; Miche does not
+  yet apply schema changes automatically at startup.
+- R2 remains a required hosted service for files; removing local Docker does
+  not remove the need for object storage credentials.
+- A production Vercel build and end-to-end run still need verification in the
+  target Vercel account. Local Docker is not available in this environment.
+- Local development continues to use the existing launcher and local
+  environment files; the hosted setup is an alternative, not a replacement for
+  those tools.
