@@ -15,10 +15,35 @@ export DATABASE_URL="${DATABASE_URL:-${POSTGRES_URL_NON_POOLING:-}}"
 [ -n "$SUPABASE_SECRET_KEY" ] || die "Set SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)."
 [ -n "$DATABASE_URL" ] || die "Set DATABASE_URL to the Supabase direct/session connection string."
 
+case "$SUPABASE_SECRET_KEY" in
+  sb_secret_*) ;;
+  *.*.*)
+    key_role="$(node -e 'try { process.stdout.write(JSON.parse(Buffer.from(process.argv[1].split(".")[1], "base64url").toString()).role || "") } catch {}' "$SUPABASE_SECRET_KEY")"
+    [ "$key_role" = "service_role" ] || die "SUPABASE_SECRET_KEY must be a Supabase secret key or legacy service_role key, not a publishable/anon key." ;;
+  *)
+    die "SUPABASE_SECRET_KEY must be a Supabase secret key (sb_secret_...) or legacy service_role key." ;;
+esac
+
 case "$DATABASE_URL" in
   *:6543/* | *:6543 | *:6543\?*)
     die "DATABASE_URL uses the transaction pooler; use the direct or session connection on port 5432." ;;
 esac
+
+export MIKE_HOSTED_STARTUP_STATUS_FILE="/tmp/mike-hosted-startup-status"
+rm -f "$MIKE_HOSTED_STARTUP_STATUS_FILE"
+node dist/index.js &
+api_pid=$!
+
+fail_startup() {
+  status=$?
+  trap - ERR
+  printf 'failed\n' > "$MIKE_HOSTED_STARTUP_STATUS_FILE"
+  kill "$api_pid" 2>/dev/null || true
+  wait "$api_pid" 2>/dev/null || true
+  exit "$status"
+}
+trap fail_startup ERR
+trap 'printf "failed\n" > "$MIKE_HOSTED_STARTUP_STATUS_FILE"; kill -TERM "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true; exit 143' TERM INT
 
 psql_db() {
   PGOPTIONS="-c client_min_messages=warning" psql -d "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 "$@"
@@ -71,6 +96,13 @@ grant all privileges on all tables in schema public to service_role;
 grant all privileges on all sequences in schema public to service_role;
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant all on sequences to service_role;
+select has_table_privilege('service_role', 'public.workflows', 'INSERT') as workflow_insert_granted \gset
+\if :workflow_insert_granted
+  \echo 'miche-start: service_role can insert workflows'
+\else
+  \echo 'miche-start: service_role is missing INSERT privilege on public.workflows'
+  \quit 1
+\endif
 notify pgrst, 'reload schema';
 select pg_advisory_unlock(2026112001);
 SQL
@@ -97,5 +129,7 @@ select pg_advisory_unlock(2026112001);
 SQL
 done
 
-log "starting API on port ${PORT:-80}"
-exec node dist/index.js
+printf 'ready\n' > "$MIKE_HOSTED_STARTUP_STATUS_FILE"
+trap - ERR
+log "database initialization complete; API is ready on port ${PORT:-80}"
+wait "$api_pid"
