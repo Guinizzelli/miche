@@ -3,6 +3,7 @@ import { textCardEvent } from "./textCard";
 import { internalFailure } from "../../../../lib/serviceResult";
 import { canUseWorkflowInWorkspace } from "../../../../lib/workflowWorkspace";
 import { AppError } from "../../../../lib/appError";
+import { UserFacingError } from "../../../../lib/userFacingError";
 import { reportError } from "../../../../lib/observability/sentry";
 import { safeError } from "../../../../lib/safeError";
 import {
@@ -2432,6 +2433,12 @@ export async function runToolCalls(
           orgId: options.orgId ?? null,
         },
       );
+      if (typeof result.error === "string") {
+        throw new UserFacingError(
+          "Mike couldn't create the Word document. Please try again.",
+          { cause: new Error(result.error) },
+        );
+      }
       registerGeneratedDocument(
         tc,
         result as Record<string, unknown>,
