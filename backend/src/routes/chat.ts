@@ -545,22 +545,27 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     devLog("[chat/stream] resolved chatId", chatId);
 
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
-    if (lastUser) {
-        await db.from("chat_messages").insert({
+    const saveUserMessage = lastUser
+        ? db.from("chat_messages").insert({
             chat_id: chatId,
             role: "user",
             content: lastUser.content,
             files: lastUser.files ?? null,
             workflow: lastUser.workflow ?? null,
-        });
-    }
+          })
+        : Promise.resolve();
 
-    const { docIndex, docStore } = await buildDocContext(
-        messages,
-        userId,
-        db,
-        chatId,
-    );
+    const [
+        ,
+        { docIndex, docStore, priorAssistantContent },
+        workflowStore,
+        apiKeys,
+    ] = await Promise.all([
+        saveUserMessage,
+        buildDocContext(messages, userId, db, chatId),
+        buildWorkflowStore(userId, userEmail, db),
+        getUserApiKeys(userId, db),
+    ]);
     const docAvailability = Object.entries(docIndex).map(([doc_id, info]) => ({
         doc_id,
         filename: info.filename,
@@ -570,6 +575,7 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         chatId,
         db,
         docIndex,
+        priorAssistantContent,
     );
     const apiMessages = buildMessages(
         enrichedMessages,
@@ -579,8 +585,6 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         undefined,
         structuredDocx,
     );
-
-    const workflowStore = await buildWorkflowStore(userId, userEmail, db);
 
     devLog("[chat/stream] starting LLM stream", {
         apiMessageCount: apiMessages.length,
@@ -595,8 +599,6 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     res.flushHeaders();
 
     const write = (line: string) => res.write(line);
-
-    const apiKeys = await getUserApiKeys(userId, db);
 
     try {
         write(`data: ${JSON.stringify({ type: "chat_id", chatId })}\n\n`);
