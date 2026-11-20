@@ -29,7 +29,7 @@ const URL_PATTERN = new RegExp(
 );
 
 export const WEB_SEARCH_SYSTEM_PROMPT = `WEB SEARCH:
-You can search the web. Search when the answer depends on recent information or on facts you are not sure of; answer from your own knowledge and the user's documents otherwise.
+You can search the web only when the user explicitly asks you to search, browse, verify, or look up information online, or asks you to inspect a specific URL. Do not search merely because information may be recent or uncertain. Otherwise answer from your knowledge and the user's documents, and state when freshness or certainty is limited.
 Never put client names, matter details, personal data, or text from the user's documents into a search query. Search for the law or the public facts in general terms.
 Prefer primary and official sources: legislation, court and regulator websites, official publications.
 Cite every web page you rely on with an inline markdown link to it, for example [Companies Act 2006, s 172](https://www.legislation.gov.uk/ukpga/2006/46/section/172). Web pages never go in the <CITATIONS> block, which is only for the user's documents and cases.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt } from "../prompts";
 import { COURTLISTENER_SYSTEM_PROMPT } from "../tools/courtlistenerTools";
+import { WEB_SEARCH_SYSTEM_PROMPT } from "../tools/webSearchTools";
 
 describe("buildSystemPrompt", () => {
     it("always contains the core identity and rules", () => {
@@ -59,6 +60,31 @@ describe("buildSystemPrompt", () => {
                 "read the document and copy the passage exactly",
             );
         }
+    });
+
+    it("creates a DOCX only when the user explicitly asks for a file", () => {
+        const prompt = buildSystemPrompt();
+        expect(prompt).toContain(
+            "Call generate_docx only when the user explicitly asks for a downloadable Word/DOCX file",
+        );
+        expect(prompt).toContain(
+            "provide the wording in chat and use create_text_card for copy-ready text",
+        );
+        expect(prompt).toContain(
+            "continue editing the same document and its latest version so the edit history stays continuous",
+        );
+        expect(prompt).toContain(
+            "apply them to that same document's latest version; do not fork or regenerate it",
+        );
+    });
+
+    it("searches the web only when the user explicitly asks", () => {
+        expect(WEB_SEARCH_SYSTEM_PROMPT).toContain(
+            "only when the user explicitly asks you to search, browse, verify, or look up information online",
+        );
+        expect(WEB_SEARCH_SYSTEM_PROMPT).toContain(
+            "Do not search merely because information may be recent or uncertain",
+        );
     });
 
     it("never instructs the model to fabricate citation quotes", () => {

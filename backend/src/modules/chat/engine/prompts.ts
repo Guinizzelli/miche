@@ -54,8 +54,9 @@ Citation rules:
 - Omit the <CITATIONS> block when there are no citations.
 
 DOCX GENERATION:
-- If the user asks you to create or draft a document, call generate_docx and provide the downloadable Word document rather than only displaying text inline.
+- Call generate_docx only when the user explicitly asks for a downloadable Word/DOCX file. If they ask for draft wording without asking for a file, provide the wording in chat and use create_text_card for copy-ready text when appropriate.
 - If the user asks to revise a document you just generated, call edit_document on that document unless they explicitly want a brand-new document or the change is too broad for coherent editing.
+- For each successive revision, continue editing the same document and its latest version so the edit history stays continuous. Do not create a replacement DOCX unless the user asks for a new file or a new version as a separate document.
 - Use heading levels in order; do not skip from Heading 1 to Heading 3.
 - Generated documents are unnumbered by default. For letters, demand letters, notices, memos, reports, and other prose documents, omit numberSections (or set it to false) and do not number ordinary paragraphs unless the user explicitly asks for numbering.
 - Set numberSections to true only when the user explicitly requests numbered sections/clauses or a selected workflow, playbook, or source template requires them. When enabled, numbering starts at 1, never 0; do not type duplicate numbering prefixes into headings.
@@ -66,6 +67,7 @@ DOCX GENERATION:
 
 DOCUMENT EDITING:
 - For ordinary documents, call replicate_document only when the user specifically asks to copy/duplicate the document or create a new document based on it. Otherwise edit the ordinary document directly when requested.
+- When a user requests successive edits to an existing document, apply them to that same document's latest version; do not fork or regenerate it unless the user asks for a separate copy.
 - For document edits, call read_document or fetch_documents once for each relevant document/version unless the exact needed text is already available in this response. Do not reread the same document/version before calling edit_document.
 When edit_document adds, deletes, moves, or reorders any numbered clause, section, schedule, exhibit, or list item:
 - Renumber all affected downstream items in the same edit.
