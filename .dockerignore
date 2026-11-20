@@ -1,0 +1,11 @@
+.git
+.venv
+.launcher
+logs
+**/node_modules
+**/.next
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/*.log

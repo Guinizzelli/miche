@@ -36,6 +36,15 @@ function hours(value: number): number {
   return minutes(value * 60);
 }
 
+function originFromHost(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    return new URL(value.includes("://") ? value : `https://${value}`).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function makeLimiter(options: {
   windowMs: number;
   max: number;
@@ -104,7 +113,11 @@ app.use(
       const allowed = new Set<string>([
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-        ...(explicit ? [explicit] : []),
+        ...[
+          explicit,
+          originFromHost(process.env.VERCEL_URL),
+          originFromHost(process.env.VERCEL_PROJECT_PRODUCTION_URL),
+        ].filter((value): value is string => Boolean(value)),
       ]);
       if (allowed.has(origin)) return cb(null, true);
       return cb(new Error(`CORS: origin not allowed: ${origin}`));
@@ -112,6 +125,18 @@ app.use(
     credentials: true,
   }),
 );
+
+const apiPathPrefix = process.env.API_PATH_PREFIX?.replace(/\/+$/, "");
+if (apiPathPrefix) {
+  app.use((req, _res, next) => {
+    if (req.url === apiPathPrefix) {
+      req.url = "/";
+    } else if (req.url.startsWith(`${apiPathPrefix}/`)) {
+      req.url = req.url.slice(apiPathPrefix.length);
+    }
+    next();
+  });
+}
 
 app.use(generalLimiter);
 

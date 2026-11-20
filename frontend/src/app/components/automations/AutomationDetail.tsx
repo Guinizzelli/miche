@@ -10,6 +10,7 @@ import {
     updateAutomation,
 } from "@/app/lib/mikeApi";
 import { supabase } from "@/lib/supabase";
+import { API_BASE } from "@/app/lib/apiBase";
 import type {
     AutomationConfig,
     AutomationFieldType,
@@ -17,8 +18,6 @@ import type {
     AutomationVariable,
     MikeWorkflow,
 } from "@/app/components/shared/types";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3001";
 
 function configOf(workflow: MikeWorkflow | null): AutomationConfig | null {
     const config = workflow?.flow_config as AutomationConfig | null | undefined;
