@@ -9,7 +9,7 @@ documents only.
 Create separate test resources for Mike:
 
 - a throwaway Supabase project
-- a throwaway S3-compatible storage bucket, such as Cloudflare R2
+- a throwaway Supabase Storage bucket or local MinIO bucket
 - disposable model-provider API keys with low spending limits
 - a test email account
 

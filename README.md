@@ -945,7 +945,7 @@ and move toward a hosted setup, rather than requiring a local Supabase and
 Docker installation for everyday use:
 
 - Vercel will host the web app and API.
-- Managed Supabase will provide Postgres and Auth; Cloudflare R2 will store files.
+- Managed Supabase will provide Postgres, Auth, and file storage.
 - Model-provider credentials will be configured through Mike's user settings
   or deployment environment variables.
 - Once this deployment path is implemented, using the deployed app will not
@@ -957,8 +957,8 @@ The first hosted deployment foundation is now in the repository:
 API with its document and Pipelex runtimes, and production API calls default to
 same-origin `/api`. The API image bootstraps a fresh Supabase schema and applies
 tracked, idempotent migrations on startup. This has not yet been built or
-smoke-tested in the target Vercel account, and Miche still requires Cloudflare
-R2 for file storage. See [Hosted Deployment](docs/deployment-vercel.md) for
+smoke-tested in the target Vercel account. Hosted files use a private Supabase
+Storage bucket. See [Hosted Deployment](docs/deployment-vercel.md) for
 environment setup and the test checklist. Use a dedicated staging Supabase
 project; do not point test deployments at production data.
 
@@ -970,13 +970,11 @@ Canvas = business workflow and zone mapping
 Pipelex = workflow execution and structured outputs
 Mike = deterministic HTML rendering, run history, preview, download, PDF export
 Vercel = web app and API
-Supabase = hosted database and authentication
-Cloudflare R2 = hosted file storage
+Supabase = hosted database, authentication, and private file storage
 ```
 
 In Miche's current deployment configuration the API handles workflow runs
-directly; the separate background worker and Supabase Storage driver from
-upstream Mike have not been ported.
+directly; a separate background worker is not included.
 
 ## Local Setup
 
@@ -1073,7 +1071,7 @@ http://localhost:3000
 ## Required Services
 
 - Supabase Auth and Postgres.
-- S3-compatible object storage, such as Cloudflare R2 or MinIO locally.
+- Supabase Storage for hosted files; MinIO remains available for local testing.
 - At least one supported model provider key, depending on enabled models:
   - `GEMINI_API_KEY`;
   - `ANTHROPIC_API_KEY`;
