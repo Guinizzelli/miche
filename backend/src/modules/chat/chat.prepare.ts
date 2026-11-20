@@ -485,7 +485,7 @@ export async function prepareChatStream(
     // once this function has returned it. Release on the way out instead.
     try {
         const history = createAssistantHistoryLoader(db, chatId);
-        const { docIndex, docStore } = await buildDocContext(
+        const { docIndex, docStore, priorAssistantContent } = await buildDocContext(
             messages,
             userId,
             db,
@@ -518,6 +518,7 @@ export async function prepareChatStream(
             "chat_messages",
             timeZone,
             recordForUser,
+            recordForUser ? undefined : priorAssistantContent,
         );
         const {
             api_keys: apiKeys,

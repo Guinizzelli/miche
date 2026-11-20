@@ -214,6 +214,15 @@ describe("apiKeyForConfiguredModel", () => {
         ).toBe("user-key");
     });
 
+    it("reads the user's MiniMax key for a configured compatible endpoint", () => {
+        expect(
+            apiKeyForConfiguredModel(
+                { ...CLOUD_DEEPSEEK, apiKeyProvider: "minimax" },
+                { minimax: "minimax-user-key" },
+            ),
+        ).toBe("minimax-user-key");
+    });
+
     it("returns null when no key is available", () => {
         delete process.env.DEEPSEEK_API_KEY;
         expect(apiKeyForConfiguredModel(CLOUD_DEEPSEEK)).toBeNull();

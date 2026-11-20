@@ -234,6 +234,40 @@ function reservationRow(): FakeAssistantRow {
 }
 
 describe("null-content assistant reservations", () => {
+    it("reuses prior assistant events already loaded with document context", async () => {
+        const db = {
+            from: () => {
+                throw new Error("unexpected duplicate history query");
+            },
+        };
+        const cachedContent = [
+            {
+                type: "doc_created",
+                document_id: "doc-uuid-1",
+                filename: "Brief.docx",
+            },
+        ];
+        const enriched = await enrichWithPriorEvents(
+            [
+                { role: "user", content: "Draft a brief" },
+                { role: "assistant", content: "Done." },
+                { role: "user", content: "Now edit it" },
+            ],
+            "chat-1",
+            db as never,
+            { "doc-0": { document_id: "doc-uuid-1", filename: "Brief.docx" } },
+            undefined,
+            "chat_messages",
+            undefined,
+            false,
+            cachedContent,
+        );
+
+        expect(enriched[1].content).toContain(
+            '- generated_document → doc-0 ("Brief.docx")',
+        );
+    });
+
     it("enrichWithPriorEvents surfaces the prior real turn's events past a newer reservation", async () => {
         const { db } = makeFakeMessagesDb([
             realAssistantRow([

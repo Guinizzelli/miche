@@ -32,10 +32,11 @@ export async function listWorkflows(
     return { ok: false, error };
   }
 
+  const visibleRows = ((data ?? []) as WorkflowRecord[]).filter((row) => row.type !== "flow");
   const accessSummary = await ensureResourceAccessSummaries(
     db,
     "workflow",
-    (data ?? []) as WorkflowRecord[],
+    visibleRows,
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
   const databaseWorkflows = accessSummary.rows.map(withDatabaseWorkflow);
@@ -64,10 +65,11 @@ export async function listWorkflowsPage(
   const rpcArgs = buildWorkflowsOverviewRpcArgs(params);
   const { data, error } = await db.rpc("get_workflows_overview", rpcArgs);
   if (error) return { ok: false, error };
+  const visibleRows = ((data ?? []) as WorkflowRecord[]).filter((row) => row.type !== "flow");
   const accessSummary = await ensureResourceAccessSummaries(
     db,
     "workflow",
-    (data ?? []) as WorkflowRecord[],
+    visibleRows,
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
   const workflows = accessSummary.rows.map(withDatabaseWorkflowSummary);
@@ -151,10 +153,21 @@ export async function listWorkflowIds(
     });
     const { data, error } = await db.rpc("get_workflow_ids_overview", rpcArgs);
     if (error) return { ok: false, error };
-    const rows = (data ?? []) as { id: string; user_id: string }[];
-    if (rows.length === 0) break;
-    ids.push(...rows);
-    offset += rows.length;
+    const pageRows = (data ?? []) as { id: string; user_id: string }[];
+    if (pageRows.length === 0) break;
+    let visibleRows = pageRows;
+    if (!params.type && pageRows.length) {
+      const { data: canvasRows, error: canvasError } = await db
+        .from("workflows")
+        .select("id")
+        .eq("type", "flow")
+        .in("id", pageRows.map((row) => row.id));
+      if (canvasError) return { ok: false, error: canvasError };
+      const canvasIds = new Set((canvasRows ?? []).map((row: { id: string }) => row.id));
+      visibleRows = pageRows.filter((row) => !canvasIds.has(row.id));
+    }
+    ids.push(...visibleRows);
+    offset += pageRows.length;
   }
   return { ok: true, ids };
 }

@@ -5,6 +5,7 @@ export type ApiKeyProvider =
     | "gemini"
     | "openai"
     | "mistral"
+    | "minimax"
     | "openrouter"
     | "vercel"
     | "opencode-go"

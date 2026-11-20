@@ -6,7 +6,7 @@ FROM node:22-slim AS app
 # schema and migrations applied always belong to the same release as the code
 # (scripts/migrate.sh needs psql).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates \
+  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates python3 python3-venv chromium \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -16,6 +16,10 @@ WORKDIR /app
 # refreshes the base.
 COPY backend/package*.json backend/.npmrc ./
 RUN npm ci && npm cache clean --force
+COPY backend/requirements.txt ./requirements.txt
+RUN python3 -m venv /opt/docwow-venv \
+  && /opt/docwow-venv/bin/pip install --no-cache-dir -r requirements.txt \
+  && /opt/docwow-venv/bin/pip install --no-cache-dir pipelex==0.29.0
 COPY backend/ ./
 COPY packages/contracts /packages/contracts
 # The compose db-init step (schema.sql, migrations/, scripts/migrate.sh are
@@ -39,6 +43,10 @@ ARG GIT_SHA=
 ARG SENTRY_DISABLED=
 ARG SENTRY_DSN=
 ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps \
+    DOCWOW_PYTHON_PATH=/opt/docwow-venv/bin/python \
+    PIPELEX_CLI_PATH=/opt/docwow-venv/bin/pipelex \
+    PIPELEX_CANVAS_POC_DIR=/tmp \
+    CHROME_PATH=/usr/bin/chromium \
     MIKE_VERSION=$MIKE_VERSION GIT_SHA=$GIT_SHA \
     MIKE_BUILD_SENTRY_DISABLED=$SENTRY_DISABLED MIKE_BUILD_SENTRY_DSN=$SENTRY_DSN
 EXPOSE 3001

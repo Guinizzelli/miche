@@ -86,6 +86,7 @@ const NAV_ITEMS = [
         icon: TabularReviewSkeuoIcon,
     },
     { href: "/workflows", label: "Workflows", icon: WorkflowSkeuoIcon },
+    { href: "/canvas", label: "Canvas", icon: WorkflowSkeuoIcon },
     { href: "/playbooks", label: "Playbooks", icon: PlaybookSkeuoIcon },
 ];
 

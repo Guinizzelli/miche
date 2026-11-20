@@ -131,6 +131,46 @@ export interface Document {
   latest_version_number?: number | null;
 }
 
+export interface HtmlTemplateDocument {
+  id: string;
+  filename: string;
+  updated_at: string | null;
+  html: string;
+  html_preview: string;
+  variables: { escaped: string[]; raw: string[] };
+  zones: {
+    id: string;
+    kind: "title" | "text" | "html" | "table" | "list" | "aside" | "footer";
+    label: string;
+    preview: string;
+    required: boolean;
+  }[];
+}
+
+export type ProjectNoteTemplate = "legal_memo" | "synthesis" | "timeline";
+
+export interface ProjectNote {
+  id: string;
+  project_id: string;
+  user_id: string;
+  title: string;
+  template: ProjectNoteTemplate;
+  prompt: string | null;
+  source_document_ids: string[];
+  typst_template_document_id: string | null;
+  typst_source: string;
+  pdf_storage_path: string | null;
+  typ_storage_path: string | null;
+  model: string | null;
+  created_at: string;
+  updated_at: string;
+  pdf_url?: string | null;
+  pdf_download_url?: string | null;
+  typ_url?: string | null;
+}
+
+export type MikeDocument = Document;
+
 export type PanelDocumentType = SourceDocumentType;
 export type PanelDocumentQuote = SourceDocumentQuote;
 export type PanelSubdocument = SourceSubdocument;
@@ -850,6 +890,92 @@ export interface Workflow {
   is_owner?: boolean;
   access_role?: "owner" | "editor" | "viewer";
   open_source_submission?: WorkflowOpenSourceSubmission | null;
+}
+
+// Canvas/Pipelex workflows remain a separate product surface from assistant
+// and tabular workflows. Keeping their shape distinct prevents accidental
+// serialization through the standard workflow API.
+export type MikeProject = Project;
+export type FlowStepType = "documents" | "selection" | "condition" | "switch" | "parallel" | "prompt" | "response" | "note";
+
+export interface FlowStepConfig {
+  prompt?: string; prompt_md?: string; choices?: string[]; var?: string; equals?: string;
+  if_true_step_id?: string; if_false_step_id?: string; cases?: { value: string; step_id?: string }[];
+  default_step_id?: string; branch_step_ids?: string[]; output_var?: string; model?: string;
+  source_var?: string; text?: string; subtitle?: string; visual_color?: string; visual_icon?: string;
+  shape?: "arrow" | "note"; canvas_x?: number; canvas_y?: number; angle?: number; width?: number;
+  font_size?: number; align?: "left" | "center" | "right"; variant?: "plain" | "boxed" | "callout";
+  stroke_width?: number; stroke_style?: "solid" | "dashed" | "dotted"; [key: string]: unknown;
+}
+
+export type FlowStep =
+  | { id: string; type: "documents"; title?: string; next_step_id?: string; config?: FlowStepConfig }
+  | { id: string; type: "selection"; title?: string; next_step_id?: string; config?: FlowStepConfig }
+  | { id: string; type: "condition"; title?: string; config?: FlowStepConfig }
+  | { id: string; type: "switch"; title?: string; config?: FlowStepConfig }
+  | { id: string; type: "parallel"; title?: string; next_step_id?: string; config?: FlowStepConfig }
+  | { id: string; type: "prompt"; title?: string; next_step_id?: string; config?: FlowStepConfig }
+  | { id: string; type: "response"; title?: string; next_step_id?: string; config?: FlowStepConfig }
+  | { id: string; type: "note"; title?: string; config?: FlowStepConfig };
+
+export interface HtmlTemplateZoneMapping {
+  role: string;
+  format: string;
+  instruction?: string;
+  disabled?: boolean;
+}
+
+export interface FlowConfig {
+  version: 1;
+  steps: FlowStep[];
+  pipelex_mthds?: string;
+  docx_template_id?: string;
+  html_template_document_id?: string;
+  html_template_project_id?: string;
+  html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}
+
+export interface MikeWorkflow {
+  id: string;
+  user_id: string | null;
+  org_id?: string | null;
+  title: string;
+  type: "flow";
+  prompt_md: string | null;
+  columns_config: null;
+  flow_config: FlowConfig | null;
+  is_system: false;
+  created_at: string;
+  practice?: string | null;
+  allow_edit?: boolean;
+  is_owner?: boolean;
+  access_role?: "owner" | "editor" | "viewer";
+}
+
+export interface DocxAnalysisTemplate {
+  id: string;
+  title: string;
+  description: string;
+  kind: string;
+  schema_json: Record<string, unknown>;
+  template_mthds: string;
+  render_config: Record<string, unknown>;
+  is_system: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflow_id: string;
+  user_id: string;
+  project_id: string | null;
+  model: string;
+  status: "draft" | "running" | "completed" | "failed";
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface QuickAction {

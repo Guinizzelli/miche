@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
     normalizeApiKeyProvider,
@@ -26,6 +27,7 @@ describe("normalizeApiKeyProvider", () => {
 
     it("accepts the direct Mistral provider", () => {
         expect(normalizeApiKeyProvider("mistral")).toBe("mistral");
+        expect(normalizeApiKeyProvider("minimax")).toBe("minimax");
     });
 
     it("returns the supported router providers", () => {
@@ -48,6 +50,7 @@ describe("hasEnvApiKey", () => {
         "CLAUDE_API_KEY",
         "OPENAI_API_KEY",
         "MISTRAL_API_KEY",
+        "MINIMAX_API_KEY",
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
         "AI_GATEWAY_API_KEY",
@@ -69,6 +72,11 @@ describe("hasEnvApiKey", () => {
     it("returns true for claude when ANTHROPIC_API_KEY is set", () => {
         process.env.ANTHROPIC_API_KEY = "sk-ant-test";
         expect(hasEnvApiKey("claude")).toBe(true);
+    });
+
+    it("recognizes a deployment MiniMax key", () => {
+        process.env.MINIMAX_API_KEY = "deployment-minimax-key";
+        expect(hasEnvApiKey("minimax")).toBe(true);
     });
 
     it("returns true for claude when CLAUDE_API_KEY is set as fallback", () => {
@@ -171,6 +179,61 @@ describe("user API key precedence", () => {
         await expect(getUserApiKeyStatus("user-1", db as never)).resolves.toMatchObject({ [provider]: true, sources: { [provider]: "env" } });
         delete process.env[environmentVariable];
         delete process.env.USER_API_KEYS_ENCRYPTION_SECRET;
+    });
+});
+
+describe("Miche saved API key compatibility", () => {
+    const envVars = [
+        "USER_API_KEYS_ENCRYPTION_SECRET",
+        "API_KEYS_ENCRYPTION_SECRET",
+        "SUPABASE_SECRET_KEY",
+    ];
+
+    beforeEach(() => {
+        for (const name of envVars) delete process.env[name];
+    });
+
+    afterEach(() => {
+        for (const name of envVars) delete process.env[name];
+    });
+
+    it("reads a key encrypted by Miche's legacy SHA-256 derivation", async () => {
+        const legacySecret = "miche-legacy-supabase-secret";
+        process.env.USER_API_KEYS_ENCRYPTION_SECRET = "mike-2-encryption-secret";
+        process.env.SUPABASE_SECRET_KEY = legacySecret;
+
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv(
+            "aes-256-gcm",
+            crypto.createHash("sha256").update(legacySecret).digest(),
+            iv,
+        );
+        const encrypted = Buffer.concat([
+            cipher.update("saved-provider-key", "utf8"),
+            cipher.final(),
+        ]);
+        const row = {
+            provider: "openai",
+            encrypted_key: encrypted.toString("base64"),
+            iv: iv.toString("base64"),
+            auth_tag: cipher.getAuthTag().toString("base64"),
+            settings: null,
+            enabled: true,
+        };
+        const db = {
+            from: (table: string) =>
+                table === "user_courtlistener_connections"
+                    ? noConnection
+                    : {
+                          select: () => ({
+                              eq: async () => ({ data: [row], error: null }),
+                          }),
+                      },
+        };
+
+        await expect(getUserApiKeys("user-1", db as never)).resolves.toMatchObject({
+            openai: "saved-provider-key",
+        });
     });
 });
 

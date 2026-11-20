@@ -70,17 +70,26 @@ import type {
     Citation,
     ContentVisibility,
     Document,
+    DocxAnalysisTemplate,
+    FlowConfig,
+    HtmlTemplateDocument,
+    HtmlTemplateZoneMapping,
     EditAnnotation,
     Folder,
     LibraryFolder,
     Message,
     MessageFile,
+    MikeProject,
+    MikeWorkflow,
     PanelDocument,
     OpenSourceWorkflowContributorMode,
     OpenSourceWorkflowResponse,
     Project,
+    ProjectNote,
+    ProjectNoteTemplate,
     QuickAction,
     Workflow,
+    WorkflowRun,
     WorkflowAddon,
     WorkflowContributor,
     TabularReview,
@@ -1130,6 +1139,7 @@ export type ApiKeyProvider =
     | "gemini"
     | "openai"
     | "mistral"
+    | "minimax"
     | "openrouter"
     | "vercel"
     | "opencode-go"
@@ -1622,6 +1632,58 @@ export async function getProject(projectId: string): Promise<Project> {
     return apiRequest<Project>("projects.manage", `/projects/${projectId}`);
 }
 
+export async function listProjectNotes(projectId: string): Promise<ProjectNote[]> {
+    return apiRequest<ProjectNote[]>("projects.manage", `/projects/${projectId}/notes`);
+}
+
+export async function createProjectNote(payload: {
+    projectId: string;
+    title: string;
+    template: ProjectNoteTemplate;
+    prompt: string;
+    source_document_ids: string[];
+    typst_template_document_id?: string | null;
+    model?: string;
+}): Promise<{ note: ProjectNote; compile_error: string | null }> {
+    const { projectId, ...body } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/notes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+export async function updateProjectNote(payload: {
+    projectId: string;
+    noteId: string;
+    title?: string;
+    typst_source?: string;
+}): Promise<{ note: ProjectNote; compile_error: string | null }> {
+    const { projectId, noteId, ...body } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/notes/${noteId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+export async function fetchProjectNotePdfBlob(payload: {
+    projectId: string;
+    noteId: string;
+}): Promise<Blob> {
+    const response = await apiFetch(
+        `${API_BASE}/projects/${payload.projectId}/notes/${payload.noteId}/pdf`,
+        { cache: "no-store" },
+        "projects.manage",
+    );
+    if (!response.ok) throw await toApiError(response, "project note PDF", "GET", "projects.manage");
+    return response.blob();
+}
+
+export async function deleteProjectNote(projectId: string, noteId: string): Promise<void> {
+    await apiRequest("projects.manage", `/projects/${projectId}/notes/${noteId}`, { method: "DELETE" });
+}
+
 export async function updateProject(
     projectId: string,
     payload: {
@@ -1683,6 +1745,87 @@ export async function getProjectPeople(
     projectId: string,
 ): Promise<ProjectPeople> {
     return apiRequest<ProjectPeople>("projects.manage", `/projects/${projectId}/people`);
+}
+
+export type AtelierMoodboardImage = {
+    id: string;
+    label: string;
+    title?: string;
+    direction_id?: string;
+    data_url: string;
+    revised_prompt?: string | null;
+};
+
+export async function listProjectHtmlTemplates(projectId: string): Promise<HtmlTemplateDocument[]> {
+    return apiRequest("projects.manage", `/projects/${encodeURIComponent(projectId)}/html-templates`);
+}
+
+export async function saveProjectHtmlTemplate(
+    projectId: string,
+    payload: { filename: string; html: string },
+): Promise<{ filename: string; html: string; document_id?: string }> {
+    return apiRequest("projects.manage", `/projects/${encodeURIComponent(projectId)}/html-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function generateAtelierStyleMoodboard(payload: {
+    prompt: string; notes?: string; count?: number; image_model?: string;
+    image_quality?: "low" | "medium" | "high"; output_format?: string;
+    strong_randomization?: boolean;
+}): Promise<{ images: AtelierMoodboardImage[] }> {
+    return apiRequest("workflows.run", "/atelier/style-moodboard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function optimizeAtelierPrompt(payload: {
+    prompt?: string; notes?: string; target?: "prompt" | "notes" | "both"; model?: string;
+}): Promise<{ prompt: string; notes: string; model: string }> {
+    return apiRequest("workflows.run", "/atelier/optimize-prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function generateAtelierDocwowHtmlFromImage(payload: {
+    selected_image_data_url: string; prompt?: string; notes?: string; direction_title?: string;
+    moodboard_prompt?: string; output_format?: string; add_variables?: boolean;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/docwow-html-from-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function templateizeAtelierHtml(payload: {
+    html: string; source?: "image" | "prompt" | "html"; image_data_url?: string;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/templateize-html", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function editAtelierHtml(payload: {
+    html: string; prompt: string; preserve_variables?: boolean; output_format?: string;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/edit-html", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function applyAtelierDocumentFont(payload: {
+    html: string; font: "latex" | "academic" | "editorial" | "premium";
+}): Promise<{ html: string; font: string }> {
+    return apiRequest("workflows.run", "/atelier/apply-font", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function checkAtelierHtmlTemplate(payload: { html: string }): Promise<{
+    variables: { escaped: string[]; raw: string[] }; zones?: unknown[]; has_mike_zones?: boolean;
+    has_mike_variables: boolean; unknown_variables: string[]; is_standard: boolean;
+}> {
+    return apiRequest("workflows.run", "/atelier/check-html-template", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function convertWorkflowHtmlToPdf(payload: {
+    html: string;
+    filename?: string;
+}): Promise<{ filename: string; mime_type: "application/pdf"; base64: string; bytes: number }> {
+    return apiRequest("workflows.run", "/workflows/html-to-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -3885,6 +4028,145 @@ export async function getWorkflowFilterOptions(options?: {
 
 export async function getWorkflow(workflowId: string): Promise<Workflow> {
     return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`);
+}
+
+// Canvas/Pipelex is intentionally routed separately from standard Mike
+// workflows so legacy flow rows can never be serialized as assistants.
+export async function listCanvasWorkflows(): Promise<MikeWorkflow[]> {
+    return apiRequest<MikeWorkflow[]>("workflows.run", "/canvas/workflows");
+}
+
+export async function getCanvasWorkflow(workflowId: string): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`);
+}
+
+export async function createCanvasWorkflow(payload: {
+    title: string;
+    flow_config: FlowConfig;
+    org_id?: string;
+    visibility?: ContentVisibility;
+}): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", "/canvas/workflows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function updateCanvasWorkflow(workflowId: string, payload: {
+    title?: string;
+    flow_config?: FlowConfig;
+}): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function deleteCanvasWorkflow(workflowId: string): Promise<void> {
+    await apiRequest<void>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`, { method: "DELETE" });
+}
+
+type CanvasPipelexResult = { ok: boolean; method: string; methodPath: string; stdout: string; stderr: string; error?: string };
+export type PipelexModelAuditItem = { pipe_id: string; description: string; current_model: string; suggested_model: string; risk_level: "low" | "medium" | "high"; reason: string; apply: boolean };
+
+export async function mapWorkflowToPipelex(payload: { workflowId: string; flow_config: unknown }): Promise<CanvasPipelexResult> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-map`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow_config: payload.flow_config }),
+    });
+}
+
+export async function generateWorkflowWithPipelex(payload: {
+    workflowId: string; prompt: string; model?: string; allowed_tools?: string[];
+    docx_template_id?: string; html_template_document_id?: string; html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}): Promise<{ flow_config: FlowConfig; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-generate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function editWorkflowWithPipelex(payload: {
+    workflowId: string; instruction?: string; method?: string; flow_config?: unknown; model?: string;
+    preview_only?: boolean; allowed_tools?: string[]; docx_template_id?: string;
+    html_template_document_id?: string; html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}): Promise<{ flow_config: FlowConfig; current_method?: string; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-edit`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function autoMapWorkflowHtmlZones(payload: {
+    workflowId: string; flow_config?: unknown; html_template_document_id?: string; html_template_project_id?: string;
+    current_mapping?: Record<string, HtmlTemplateZoneMapping>; canvas_prompt?: string;
+}): Promise<{ model: string; mapping: Record<string, HtmlTemplateZoneMapping>; notes?: string; screenshot_data_url?: string }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/html-zone-mapping-auto`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function auditWorkflowPipelexModels(payload: { workflowId: string; flow_config?: unknown; model?: string }): Promise<{
+    source: "api" | "heuristic"; audit_model: string; method: string; items: PipelexModelAuditItem[];
+    summary: { total_pipes: number; proposed_changes: number; auto_apply_changes: number; current_models: string[]; suggested_models: string[] };
+}> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-model-audit`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function applyWorkflowPipelexModels(payload: { workflowId: string; flow_config?: unknown; changes: { pipe_id: string; model: string }[] }): Promise<{ flow_config: FlowConfig; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-model-apply`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function listDocxAnalysisTemplates(): Promise<DocxAnalysisTemplate[]> {
+    return apiRequest("workflows.run", "/docx-analysis-templates");
+}
+
+export async function generateDocxAnalysisTemplate(payload: { prompt: string; model?: string }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", "/docx-analysis-templates/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function iterateDocxAnalysisTemplate(payload: { templateId: string; template?: DocxAnalysisTemplate; instruction: string; model?: string }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/iterate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function previewDocxAnalysisTemplate(payload: { templateId: string; template?: DocxAnalysisTemplate; sample_data?: Record<string, unknown> }): Promise<{ sections: unknown[] }> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function saveDocxAnalysisTemplate(payload: { templateId: string; template: DocxAnalysisTemplate }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/save`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function listWorkflowRuns(workflowId: string): Promise<WorkflowRun[]> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}/runs`);
+}
+
+export async function createWorkflowRun(payload: { workflowId: string; project_id: string | null; document_ids: string[] }): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/runs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_id: payload.project_id, document_ids: payload.document_ids }) });
+}
+
+export async function getWorkflowRun(runId: string): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function updateWorkflowRunInputs(runId: string, inputs: Record<string, unknown>): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/runs/${encodeURIComponent(runId)}/inputs`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(inputs) });
+}
+
+export async function streamWorkflowRunExecute(payload: { runId: string; model?: string; engine?: "mike" | "pipelex"; pipelex_dry_run?: boolean; generate_docx?: boolean; signal?: AbortSignal }): Promise<Response> {
+    const { runId, signal, ...body } = payload;
+    return apiFetch(`${API_BASE}/canvas/runs/${encodeURIComponent(runId)}/execute`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body), signal }, "workflows.run");
+}
+
+export async function downloadGeneratedFile(downloadUrl: string): Promise<Blob> {
+    const response = await apiFetch(`${API_BASE}${downloadUrl}`, undefined, "workflows.run");
+    if (!response.ok) throw new Error(`Could not download generated file (${response.status}).`);
+    return response.blob();
 }
 
 export async function createWorkflow(payload: {

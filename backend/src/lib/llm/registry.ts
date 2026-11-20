@@ -166,10 +166,12 @@ const USER_API_KEY_PROVIDERS = new Set<ApiKeyName>([
   "gemini",
   "openai",
   "mistral",
+  "minimax",
   "openrouter",
   "vercel",
   "opencode-go",
   "courtlistener",
+  "deepseek",
 ]);
 
 function optionalString(

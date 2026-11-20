@@ -8,6 +8,7 @@ import { Router, type Response } from "express";
 import { requireAuth, requireMfaIfEnrolled } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { createServerSupabase } from "../../lib/supabase";
+import { checkProjectAccess } from "../../lib/access";
 import { sendInternalError } from "../../lib/httpError";
 import {
   DOCUMENT_WORKSPACE_MISMATCH_CODE,
@@ -21,6 +22,15 @@ import {
 } from "../../lib/workspace";
 import { parseProjectSort } from "../../lib/sort";
 import { parseProjectScope } from "./projects.overview";
+import { can } from "../../lib/permissions";
+import {
+  ensureHtmlCanvasTemplate,
+  extractTemplateVariables,
+  extractTemplateZones,
+  loadHtmlTemplateDocument,
+  type HtmlTemplateZone,
+} from "../../lib/htmlTemplates";
+import { createGeneratedDocument } from "../documents/documents.service";
 import {
   getProjectsOverview,
   getProjectSummaries,
@@ -51,6 +61,77 @@ import {
 } from "./projects.service";
 
 export const projectsRouter = Router();
+
+// Atelier HTML templates are project assets, not source documents. Keep them
+// outside the normal document upload pipeline so arbitrary HTML is never sent
+// through document extraction or conversion.
+projectsRouter.get("/:projectId/html-templates", requireAuth, asyncRoute(async (req, res) => {
+  const { projectId } = req.params;
+  const userId = res.locals.userId as string;
+  const userEmail = res.locals.userEmail as string | undefined;
+  const db = createServerSupabase();
+  const access = await checkProjectAccess(projectId, userId, userEmail, db);
+  if (!access.ok) return void res.status(404).json({ detail: "Project not found." });
+  const { data: rows, error } = await db
+    .from("documents")
+    .select("id, filename, updated_at")
+    .eq("project_id", projectId)
+    .eq("file_type", "html")
+    .eq("status", "ready")
+    .order("updated_at", { ascending: false });
+  if (error) return void sendInternalError(res, error);
+
+  const templates = await Promise.all((rows ?? []).map(async (row) => {
+    try {
+      const template = await loadHtmlTemplateDocument({
+        db,
+        userId,
+        userEmail,
+        projectId,
+        documentId: row.id as string,
+      });
+      const html = ensureHtmlCanvasTemplate(template.html);
+      return {
+        ...template,
+        html,
+        html_preview: html,
+        variables: extractTemplateVariables(html),
+        zones: extractTemplateZones(html) as HtmlTemplateZone[],
+      };
+    } catch {
+      return null;
+    }
+  }));
+  res.json(templates.filter((template) => template !== null));
+}));
+
+projectsRouter.post("/:projectId/html-templates", requireAuth, asyncRoute(async (req, res) => {
+  const { projectId } = req.params;
+  const userId = res.locals.userId as string;
+  const userEmail = res.locals.userEmail as string | undefined;
+  const html = typeof req.body?.html === "string" ? req.body.html : "";
+  const filename = typeof req.body?.filename === "string" ? req.body.filename : "template-html";
+  if (!html.trim()) return void res.status(400).json({ detail: "HTML template is required." });
+  if (Buffer.byteLength(html, "utf8") > 1_500_000)
+    return void res.status(413).json({ detail: "HTML template exceeds the 1.5 MB limit." });
+
+  const db = createServerSupabase();
+  const access = await checkProjectAccess(projectId, userId, userEmail, db);
+  if (!access.ok) return void res.status(404).json({ detail: "Project not found." });
+  if (!can(access.projectRole, "content.edit"))
+    return void res.status(403).json({ detail: "You cannot add templates to this project." });
+
+  const saved = await createGeneratedDocument({
+    db,
+    userId,
+    projectId,
+    title: filename.replace(/\.html$/i, ""),
+    extension: "html",
+    contentType: "text/html; charset=utf-8",
+    content: Buffer.from(html, "utf8"),
+  });
+  res.status(201).json({ ...saved, html });
+}));
 
 // GET /projects
 // Pass ?include=documents to also receive each project's documents in the

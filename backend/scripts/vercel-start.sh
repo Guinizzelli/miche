@@ -57,6 +57,16 @@ export DATABASE_URL="${DATABASE_URL:-$(first_set POSTGRES_URL_NON_POOLING)}"
 [ -n "$SUPABASE_SECRET_KEY" ] || die "SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is not set."
 [ -n "$DATABASE_URL" ] || die "DATABASE_URL (or POSTGRES_URL_NON_POOLING) is not set."
 
+# Miche used a separate migration ledger and a schema that predates Mike's
+# current migration chain. Never let the generic Mike startup path infer a
+# baseline or apply migrations to that database automatically.
+legacy_miche_schema="$(psql -d "$DATABASE_URL" -X -q -At -v ON_ERROR_STOP=1 -c \
+  "select to_regclass('mike_deploy.schema_migrations') is not null")" \
+  || die "could not inspect the database migration state"
+if [ "$legacy_miche_schema" = "t" ]; then
+  die "this database has Miche's migration ledger (mike_deploy.schema_migrations). Startup stopped before changing the schema. Migrate a database copy and establish a verified baseline before deploying Mike 2.x."
+fi
+
 # --- 2. Public URLs and storage ---------------------------------------------
 if [ -z "${FRONTEND_URL:-}" ] && [ -n "${VERCEL_PROJECT_PRODUCTION_URL:-}" ]; then
   export FRONTEND_URL="https://${VERCEL_PROJECT_PRODUCTION_URL}"

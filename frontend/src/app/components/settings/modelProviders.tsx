@@ -43,6 +43,18 @@ export const MODEL_API_KEY_FIELDS: readonly ModelApiKeyField[] = [
         label: "Mistral AI API Key",
     },
     {
+        provider: "minimax",
+        name: "MiniMax",
+        icon: Plug,
+        label: "MiniMax API Key",
+    },
+    {
+        provider: "deepseek",
+        name: "DeepSeek",
+        icon: Plug,
+        label: "DeepSeek API Key",
+    },
+    {
         provider: "xai",
         name: "xAI",
         logo: "xai",

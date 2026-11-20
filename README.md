@@ -76,6 +76,22 @@ Marketplace Supabase project for the database, sign-in and files. See
 Open your new deployment as soon as it is ready: its first visitor creates
 the first account.
 
+### Miche integration status
+
+The Miche upgrade work is being prepared on a separate integration branch based
+on Mike 2.1.0. It includes compatibility for the existing Vercel/Supabase
+environment and saved API-key encryption, plus MiniMax keys for configured
+OpenAI-compatible endpoints and a chat-history optimization from the Miche
+branch. It is **not yet a production replacement**: Miche's existing database
+uses a different migration ledger. Project Typst notes have now been ported in
+this branch, but their migration is not applied to production. The standalone
+Atelier prompt/image/HTML editor is now ported with project template storage.
+The integration branch also includes the Canvas/Pipelex editor and execution
+path, visual HTML-zone mapping, run history, HTML/PDF output, and optional DOCX
+templates. See the hosted upgrade notes for verification status and remaining
+deployment gates.
+See [Miche hosted upgrade notes](docs/miche-hosted-upgrade.md) before deploying.
+
 ### Telemetry
 
 Mike sends scrubbed error reports (no document content, user identities, or

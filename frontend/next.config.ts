@@ -36,6 +36,11 @@ const nextConfig: NextConfig = {
         root: REPO_ROOT,
     },
     experimental: {
+        // Can be lowered in constrained Windows/CI runners where concurrent
+        // route emission intermittently fails with EPERM.
+        ...(process.env.MIKE_NEXT_BUILD_CPUS
+            ? { cpus: Math.max(1, Number(process.env.MIKE_NEXT_BUILD_CPUS) || 1) }
+            : {}),
         // Webpack builds (`next build --webpack`, used for the desktop app's
         // standalone server) transpile only files under this directory unless
         // told otherwise; the shared packages live one level up.

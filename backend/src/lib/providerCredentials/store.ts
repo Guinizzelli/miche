@@ -60,6 +60,7 @@ const PROVIDERS: ApiKeyProvider[] = [
     "gemini",
     "openai",
     "mistral",
+    "minimax",
     "openrouter",
     "vercel",
     "opencode-go",
@@ -132,6 +133,8 @@ function envApiKey(provider: ApiKeyProvider): string | null {
             return process.env.GEMINI_API_KEY?.trim() || null;
         case "mistral":
             return process.env.MISTRAL_API_KEY?.trim() || null;
+        case "minimax":
+            return process.env.MINIMAX_API_KEY?.trim() || null;
         case "openai":
             return process.env.OPENAI_API_KEY?.trim() || null;
         case "openrouter":
@@ -212,20 +215,41 @@ function encrypt(value: string): Omit<EncryptedKeyRow, "provider"> {
     };
 }
 
+function decryptWithKey(row: EncryptedKeyRow, key: Buffer): string {
+    const decipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        key,
+        Buffer.from(row.iv, "base64"),
+    );
+    decipher.setAuthTag(Buffer.from(row.auth_tag, "base64"));
+    const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(row.encrypted_key, "base64")),
+        decipher.final(),
+    ]);
+    return decrypted.toString("utf8");
+}
+
 function decrypt(row: EncryptedKeyRow): string | null {
     try {
-        const decipher = crypto.createDecipheriv(
-            "aes-256-gcm",
-            encryptionKey(),
-            Buffer.from(row.iv, "base64"),
-        );
-        decipher.setAuthTag(Buffer.from(row.auth_tag, "base64"));
-        const decrypted = Buffer.concat([
-            decipher.update(Buffer.from(row.encrypted_key, "base64")),
-            decipher.final(),
-        ]);
-        return decrypted.toString("utf8");
+        return decryptWithKey(row, encryptionKey());
     } catch (err) {
+        const legacySecrets = [
+            process.env.USER_API_KEYS_ENCRYPTION_SECRET,
+            process.env.API_KEYS_ENCRYPTION_SECRET,
+            process.env.SUPABASE_SECRET_KEY,
+        ].filter((secret): secret is string => Boolean(secret));
+        for (const secret of new Set(legacySecrets)) {
+            try {
+                // Miche derived its AES key with SHA-256; Mike 2.x uses scrypt.
+                // Keep old saved credentials readable during the upgrade.
+                return decryptWithKey(
+                    row,
+                    crypto.createHash("sha256").update(secret).digest(),
+                );
+            } catch {
+                // Try the next legacy secret without logging credential material.
+            }
+        }
         reportError(err, { tags: { operation: "credentials.decrypt", component: "provider-credentials" } });
         logError("user-api-keys", err, {
             detail: "failed to decrypt stored key",
@@ -317,6 +341,7 @@ function envApiKeyStatus(): ApiKeyStatus {
         gemini: false,
         openai: false,
         mistral: false,
+        minimax: false,
         openrouter: false,
         vercel: false,
         "opencode-go": false,
@@ -335,6 +360,7 @@ function envApiKeyStatus(): ApiKeyStatus {
             gemini: null,
             openai: null,
             mistral: null,
+            minimax: null,
             openrouter: null,
             vercel: null,
             "opencode-go": null,

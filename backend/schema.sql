@@ -637,7 +637,7 @@ $$;
 create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  provider text not null check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
+  provider text not null check (provider in ('claude', 'gemini', 'openai', 'mistral', 'minimax', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
   encrypted_key text not null,
   iv text not null,
   auth_tag text not null,
@@ -673,7 +673,7 @@ create table if not exists public.org_api_keys (
   org_id uuid not null references public.organizations(id) on delete cascade,
   provider text not null
     constraint org_api_keys_provider_check
-    check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
+    check (provider in ('claude', 'gemini', 'openai', 'mistral', 'minimax', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
   encrypted_key text not null,
   iv text not null,
   auth_tag text not null,
@@ -1569,6 +1569,7 @@ create table if not exists public.workflows (
   type text not null,
   prompt_md text,
   columns_config jsonb,
+  flow_config jsonb,
   language text default 'English',
   practice text default 'General Transactions',
   jurisdictions text[] default array['General']::text[],
@@ -1581,6 +1582,70 @@ create table if not exists public.workflows (
   constraint workflows_visibility_scope_check
     check (visibility = 'private' or org_id is not null)
 );
+
+create table if not exists public.workflow_runs (
+  id uuid primary key default gen_random_uuid(),
+  workflow_id uuid not null references public.workflows(id) on delete cascade,
+  user_id text not null,
+  project_id uuid references public.projects(id) on delete set null,
+  model text not null,
+  status text not null default 'draft'
+    check (status in ('draft', 'running', 'completed', 'failed')),
+  inputs jsonb not null default '{}'::jsonb,
+  outputs jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_workflow_runs_workflow
+  on public.workflow_runs(workflow_id, created_at desc);
+create index if not exists idx_workflow_runs_user
+  on public.workflow_runs(user_id, created_at desc);
+alter table public.workflow_runs enable row level security;
+revoke all on public.workflow_runs from anon, authenticated;
+
+create table if not exists public.docx_analysis_templates (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  title text not null,
+  description text not null default '',
+  kind text not null default 'custom_analysis',
+  schema_json jsonb not null default '{}'::jsonb,
+  template_mthds text not null default '',
+  render_config jsonb not null default '{}'::jsonb,
+  is_system boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_docx_analysis_templates_user
+  on public.docx_analysis_templates(user_id, updated_at desc);
+alter table public.docx_analysis_templates enable row level security;
+revoke all on public.docx_analysis_templates from anon, authenticated;
+
+create table if not exists public.project_notes (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  user_id text not null,
+  title text not null,
+  template text not null default 'legal_memo'
+    check (template in ('legal_memo', 'synthesis', 'timeline')),
+  prompt text,
+  source_document_ids jsonb not null default '[]'::jsonb,
+  typst_template_document_id uuid references public.documents(id) on delete set null,
+  typst_source text not null,
+  pdf_storage_path text,
+  typ_storage_path text,
+  model text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists project_notes_project_updated_idx
+  on public.project_notes(project_id, updated_at desc);
+create index if not exists project_notes_user_updated_idx
+  on public.project_notes(user_id, updated_at desc);
+alter table public.project_notes enable row level security;
+revoke all on public.project_notes from anon, authenticated;
 
 create index if not exists idx_workflows_user
   on public.workflows(user_id);
@@ -12557,5 +12622,8 @@ insert into public.schema_migrations (filename) values
   ('20261101_24_wipe_memory_files_batch.sql'),
   ('20261107_01_playbook_review_publication.sql'),
   ('20261116_01_tabular_cache_revisions.sql'),
-  ('20261118_01_connector_write_approval_default.sql')
+  ('20261118_01_connector_write_approval_default.sql'),
+  ('20261120_01_add_minimax_user_api_key_provider.sql'),
+  ('20261120_02_project_notes.sql'),
+  ('20261120_03_canvas_pipelex.sql')
 on conflict (filename) do nothing;

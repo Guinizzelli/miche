@@ -112,6 +112,7 @@ export type UserApiKeys = {
     gemini?: string | null;
     openai?: string | null;
     mistral?: string | null;
+    minimax?: string | null;
     openrouter?: string | null;
     vercel?: string | null;
     "opencode-go"?: string | null;

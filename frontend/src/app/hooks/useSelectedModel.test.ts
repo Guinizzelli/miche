@@ -12,6 +12,7 @@ const keys: ApiKeyState = {
     gemini: { configured: false, source: null },
     openai: { configured: true, source: "user" },
     mistral: { configured: false, source: null },
+    minimax: { configured: false, source: null },
     openrouter: { configured: true, source: "user" },
     vercel: { configured: false, source: null },
     "opencode-go": { configured: false, source: null },

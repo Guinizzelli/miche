@@ -183,7 +183,7 @@ export async function updateWorkflow(
     updates.jurisdictions = normalizeJurisdictions(metadata.jurisdictions);
 
   const access = await resolveWorkflowAccess(db, workflowId, userId, userEmail);
-  if (!access || !access.allowEdit) {
+  if (!access || !access.allowEdit || access.workflow.type === "flow") {
     return { ok: false, kind: "not_editable" };
   }
   // Who can open a workflow is an Owner's decision, unlike its content,
@@ -244,7 +244,7 @@ export async function deleteWorkflow(
     userId,
     userEmail,
   );
-  if (!workflow) return { ok: false, kind: "not_found" };
+  if (!workflow || workflow.type === "flow") return { ok: false, kind: "not_found" };
 
   const keys = await captureInlineDocumentCleanup(db, { workflowId });
   const { error } = await db
@@ -263,7 +263,7 @@ export async function getWorkflowDetail(
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false }> {
   const { workflowId, userId, userEmail } = params;
   const access = await resolveWorkflowAccess(db, workflowId, userId, userEmail);
-  if (!access) return { ok: false };
+  if (!access || access.workflow.type === "flow") return { ok: false };
   const openSourceSubmission = access.isOwner
     ? await getLatestOpenSourceSubmission(db, workflowId, userId)
     : null;

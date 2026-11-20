@@ -468,25 +468,33 @@ export async function enrichWithPriorEvents(
    * buildMessages, which explains the record in the system prompt.
    */
   recordForUser = false,
+  /** Cached by buildDocContext from the shared history read. */
+  priorAssistantContent?: unknown,
 ): Promise<ChatMessage[]> {
   if (!chatId) return messages;
-  // Skip streaming reservations: routeStreaming inserts the assistant row
-  // with content = null BEFORE the stream runs, so a crashed stream (or a
-  // concurrently streaming POST) leaves a newer null-content row that would
-  // otherwise shadow the previous turn's real events here.
-  const { data: rows } = await db
-    .from(messageTable)
-    .select("content, citations, created_at")
-    .eq("chat_id", chatId)
-    .eq("role", "assistant")
-    .not("content", "is", null)
-    .order("created_at", { ascending: false })
-    .limit(1);
+  let lastRow: { content?: unknown; citations?: unknown } | undefined;
+  let content = priorAssistantContent;
+  if (content === undefined || recordForUser) {
+    // Skip streaming reservations: routeStreaming inserts the assistant row
+    // with content = null BEFORE the stream runs, so a crashed stream (or a
+    // concurrently streaming POST) leaves a newer null-content row that would
+    // otherwise shadow the previous turn's real events here. Models that
+    // replay citations still need this narrower read, since buildDocContext's
+    // shared history intentionally loads only event content.
+    const { data: rows } = await db
+      .from(messageTable)
+      .select("content, citations, created_at")
+      .eq("chat_id", chatId)
+      .eq("role", "assistant")
+      .not("content", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1);
 
-  const lastRow = rows?.[0] as
-    | { content?: unknown; citations?: unknown }
-    | undefined;
-  const content = lastRow?.content;
+    lastRow = rows?.[0] as
+      | { content?: unknown; citations?: unknown }
+      | undefined;
+    content = lastRow?.content;
+  }
   if (!Array.isArray(content)) return messages;
 
   const slugByDocumentId = new Map<string, string>();
@@ -1475,9 +1483,14 @@ export async function buildDocContext(
   messageTable = "chat_messages",
   userEmail?: string | null,
   history?: AssistantHistoryLoader,
-): Promise<{ docIndex: DocIndex; docStore: DocStore }> {
+): Promise<{
+  docIndex: DocIndex;
+  docStore: DocStore;
+  priorAssistantContent?: unknown;
+}> {
   const docIndex: DocIndex = {};
   const docStore: DocStore = new Map();
+  let priorAssistantContent: unknown;
 
   const documentIds = new Set<string>();
   for (const m of messages) {
@@ -1498,6 +1511,10 @@ export async function buildDocContext(
       .select("content")
       .eq("chat_id", chatId)
       .eq("role", "assistant"));
+    if (Array.isArray(rows)) {
+      priorAssistantContent =
+        (rows.at(-1) as { content?: unknown } | undefined)?.content ?? null;
+    }
     for (const row of rows ?? []) {
       const content = (row as { content?: unknown }).content;
       if (!Array.isArray(content)) continue;
@@ -1623,7 +1640,7 @@ export async function buildDocContext(
       document_id: info.document_id,
     })),
   );
-  return { docIndex, docStore };
+  return { docIndex, docStore, priorAssistantContent };
 }
 
 /** Build project context and resolve message attachments with the caller's identity. */

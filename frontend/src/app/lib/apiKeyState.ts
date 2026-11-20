@@ -5,6 +5,7 @@ export const API_KEY_PROVIDERS: readonly ApiKeyProvider[] = [
     "gemini",
     "openai",
     "mistral",
+    "minimax",
     "openrouter",
     "vercel",
     "opencode-go",

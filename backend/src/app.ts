@@ -14,6 +14,9 @@ import { documentsRouter } from "./modules/documents/documents.routes";
 import { libraryRouter } from "./modules/library/library.routes";
 import { tabularRouter } from "./modules/tabular/tabular.routes";
 import { workflowsRouter } from "./modules/workflows/workflows.routes";
+import { canvasRouter } from "./modules/canvas/canvas.routes";
+import { canvasRunsRouter } from "./modules/canvas/canvasRuns.routes";
+import { docxAnalysisTemplatesRouter } from "./modules/canvas/docxAnalysisTemplates.routes";
 import { quickActionsRouter } from "./modules/quick-actions/quickActions.routes";
 import { workflowAddonsRouter } from "./modules/workflows/workflowAddons.routes";
 import { userRouter } from "./modules/user/user.routes";
@@ -31,6 +34,8 @@ import {
   userMemoryRouter,
 } from "./modules/memory/memory.routes";
 import { playbooksRouter } from "./modules/playbooks/playbooks.routes";
+import { atelierRouter } from "./modules/atelier/atelier.routes";
+import { projectNotesRouter } from "./modules/project-notes/projectNotes.routes";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
   handleUnhandledError,
@@ -331,6 +336,7 @@ app.use("/chat", chatRouter);
 app.use("/word-chat", wordChatRouter);
 app.use("/models", modelsRouter);
 app.use("/projects/:projectId/memory", projectMemoryRouter);
+app.use("/projects/:projectId/notes", projectNotesRouter);
 app.use("/projects", projectsRouter);
 app.use("/orgs", orgsRouter);
 app.use("/projects/:projectId/chat", projectChatRouter);
@@ -338,6 +344,9 @@ app.use("/single-documents", documentsRouter);
 app.use("/library", libraryRouter);
 app.use("/tabular-review", tabularRouter);
 app.use("/workflows", workflowsRouter);
+app.use("/canvas", canvasRouter);
+app.use("/canvas", canvasRunsRouter);
+app.use("/docx-analysis-templates", docxAnalysisTemplatesRouter);
 app.use("/quick-actions", quickActionsRouter);
 app.use("/workflow-addons", workflowAddonsRouter);
 app.use("/user/memory", userMemoryRouter);
@@ -346,6 +355,7 @@ app.use("/download", downloadsRouter);
 app.use("/documents", sourceDocumentsRouter);
 app.use("/audit", auditRouter);
 app.use("/playbooks", playbooksRouter);
+app.use("/atelier", atelierRouter);
 app.use("/upload-sessions", uploadSessionsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

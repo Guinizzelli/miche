@@ -42,6 +42,7 @@ infrastructure, and development workflow, including optional local integrations.
 | [react-markdown](https://github.com/remarkjs/react-markdown), [remark](https://github.com/remarkjs/remark), and [rehype](https://github.com/rehypejs/rehype) | Rendering Markdown, tables, and formatted assistant responses. |
 | [Marked](https://github.com/markedjs/marked) | Markdown parsing. |
 | [KaTeX](https://katex.org/) | Mathematical notation. |
+| [STIX Two Text](https://github.com/stipub/stixfonts), [Source Serif 4](https://github.com/adobe-fonts/source-serif), [Cormorant](https://github.com/CatharsisFonts/Cormorant), and Computer Modern (CMU Serif) | Locally embedded fonts for Atelier HTML templates; font files are distributed under the SIL Open Font License. |
 | [DOMPurify](https://github.com/cure53/DOMPurify) | Sanitizing HTML content. |
 | [Recharts](https://recharts.org/) | Charts and data visualization. |
 
@@ -64,6 +65,7 @@ infrastructure, and development workflow, including optional local integrations.
 | [Mailpit](https://github.com/axllent/mailpit) | Capturing email during local development. |
 | [Sentry JavaScript SDKs](https://github.com/getsentry/sentry-javascript) | Error reporting across the backend, web app, and Word add-in. |
 | [Undici](https://github.com/nodejs/undici) | Backend HTTP requests. |
+| [Docwow](https://github.com/py-prit/docwow) | HTML/DOCX round-trip conversion used by the Atelier compatibility preview (MIT). |
 
 ## Development and testing
 

@@ -16,6 +16,7 @@ import {
 import { parseWorkflowSort } from "../../lib/sort";
 import { parseWorkflowScope } from "./workflows.overview";
 import { sendInternalError } from "../../lib/httpError";
+import { htmlToPdfBuffer } from "../../lib/htmlPdf";
 import {
   DOCUMENT_WORKSPACE_MISMATCH_CODE,
   DOCUMENT_WORKSPACE_MISMATCH_DETAIL,
@@ -49,6 +50,27 @@ import {
 } from "./workflows.service";
 
 export const workflowsRouter = Router();
+
+workflowsRouter.post("/html-to-pdf", requireAuth, asyncRoute(async (req, res) => {
+  const html = typeof req.body?.html === "string" ? req.body.html : "";
+  if (!html.trim()) return void res.status(400).json({ detail: "html is required" });
+  if (Buffer.byteLength(html, "utf8") > 5_000_000)
+    return void res.status(413).json({ detail: "HTML is too large to convert." });
+
+  const pdf = await htmlToPdfBuffer(html);
+  const rawName = typeof req.body?.filename === "string" && req.body.filename.trim()
+    ? req.body.filename.trim()
+    : "rendu-canvas.pdf";
+  const filename = rawName.toLowerCase().endsWith(".pdf")
+    ? rawName
+    : `${rawName.replace(/\.html?$/i, "")}.pdf`;
+  res.json({
+    filename,
+    mime_type: "application/pdf",
+    base64: pdf.toString("base64"),
+    bytes: pdf.byteLength,
+  });
+}));
 
 
 // Installs missing default workflows before any listing; a failure here is
@@ -119,6 +141,9 @@ workflowsRouter.get("/", requireAuth, asyncRoute(async (req, res) => {
   const { type } = req.query as { type?: string };
   const db = createServerSupabase();
   const workflowType = typeof type === "string" && type ? type : null;
+  if (workflowType === "flow") {
+    return void res.status(400).json({ detail: "Canvas workflows use /canvas/workflows." });
+  }
 
   if (!(await ensureDefaultsForRequest(db, userId, res))) return;
 
@@ -207,6 +232,9 @@ workflowsRouter.get("/ids", requireAuth, asyncRoute(async (req, res) => {
     typeof req.query.type === "string" && req.query.type
       ? req.query.type
       : null;
+  if (workflowType === "flow") {
+    return void res.status(400).json({ detail: "Canvas workflows use /canvas/workflows." });
+  }
   const workspace = await resolveWorkspaceFilter(
     db,
     userId,

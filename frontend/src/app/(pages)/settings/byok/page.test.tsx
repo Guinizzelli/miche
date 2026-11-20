@@ -127,7 +127,13 @@ describe("BYOK page cloud-platform keys", () => {
         const user = userEvent.setup();
         render(<ByokPage />);
         const available = screen.getByRole("region", { name: "Available Providers" });
-        expect(within(available).getAllByRole("button", { name: /^Add / })).toHaveLength(12);
+        expect(within(available).getAllByRole("button", { name: /^Add / })).toHaveLength(14);
+        await user.click(within(available).getByRole("button", { name: "Add MiniMax" }));
+        expect(screen.getByLabelText("MiniMax API Key")).toBeVisible();
+        await user.keyboard("{Escape}");
+        await user.click(within(available).getByRole("button", { name: "Add DeepSeek" }));
+        expect(screen.getByLabelText("DeepSeek API Key")).toBeVisible();
+        await user.keyboard("{Escape}");
         expect(
             within(screen.getByRole("region", { name: "Saved Providers" })).queryByRole("button", { name: /^Add / }),
         ).not.toBeInTheDocument();
@@ -253,7 +259,7 @@ describe("BYOK page cloud-platform keys", () => {
         ).toBeVisible();
         expect(
             within(available).getAllByRole("button", { name: /^Add / }),
-        ).toHaveLength(12);
+        ).toHaveLength(14);
         expect(
             within(available).queryByRole("button", { name: "Manage Azure OpenAI" }),
         ).not.toBeInTheDocument();
@@ -283,7 +289,7 @@ describe("BYOK page cloud-platform keys", () => {
         render(<ByokPage />);
         // Only a saved provider's card opens as a whole; the rest open from Add.
         expect(screen.getAllByRole("button", { name: /^Manage / })).toHaveLength(1);
-        expect(screen.getAllByRole("button", { name: /^Add / })).toHaveLength(12);
+        expect(screen.getAllByRole("button", { name: /^Add / })).toHaveLength(14);
         expect(screen.queryByLabelText("OpenAI API Key")).not.toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: "Add OpenAI" }));
         expect(screen.getByRole("dialog", { name: "OpenAI" })).toBeVisible();
