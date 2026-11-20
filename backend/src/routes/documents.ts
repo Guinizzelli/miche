@@ -264,8 +264,8 @@ documentsRouter.get("/:documentId/url", requireAuth, async (req, res) => {
 
 // GET /single-documents/:documentId/docx
 // Streams the raw .docx bytes for the given document, optionally at a
-// specific tracked-changes version. Unlike /url, this bypasses R2 (avoids
-// the browser CORS problem on signed URLs) so the frontend docx-preview
+// specific tracked-changes version. Unlike /url, this streams the file through
+// the backend to avoid browser CORS issues with signed URLs.
 // viewer can load tracked-change documents directly.
 documentsRouter.get("/:documentId/docx", requireAuth, async (req, res) => {
   const userId = res.locals.userId as string;

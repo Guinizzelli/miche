@@ -5,13 +5,16 @@ Michelle is a work-in-progress fork/customization of the open-source Mike legal 
 It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped Typst notes for polished PDF note generation.
 
 > Current status: active development in `Guinizzelli/miche`. Local development is
-> supported today; a hosted deployment is the next infrastructure step.
+> supported today; hosted deployment scaffolding is in place and still needs
+> its first live Vercel/Supabase verification.
 
 ## Repository Structure
 
 - `frontend/` — Next.js application.
 - `backend/` — Express API, Supabase access, model-provider calls, document processing, and workflow execution.
 - `backend/schema.sql` — Supabase schema for fresh databases.
+- `backend/migrations/` — versioned, idempotent schema updates applied by the hosted API startup.
+- `backend/Dockerfile` and `vercel.json` — hosted Vercel build configuration.
 - `launcher.bat` / `launcher.ps1` - single-window Windows launcher for backend/frontend start, stop, status, and logs.
 - `start-dev.bat` - quick Windows launcher that opens backend and frontend in two separate terminals.
 
@@ -941,21 +944,23 @@ The project decision is to keep `Guinizzelli/miche` as the working repository
 and move toward a hosted setup, rather than requiring a local Supabase and
 Docker installation for everyday use:
 
-- Vercel will host the web app, API, and background worker.
-- A managed Supabase project will provide Postgres, Auth, and file storage.
+- Vercel will host the web app and API.
+- Managed Supabase will provide Postgres, Auth, and file storage.
 - Model-provider credentials will be configured through Mike's user settings
   or deployment environment variables.
 - Once this deployment path is implemented, using the deployed app will not
   require Docker or a local Supabase instance. Local development can remain
   available as an optional workflow.
 
-**This hosted deployment is not wired up in Miche yet.** The repository does
-not currently include the Vercel Services configuration, backend container
-image, hosted startup/migration flow, or a packaged Pipelex runtime. Until those
-pieces are ported and tested, the Local Setup below remains the supported way
-to run this repository. Do not point test deployments at production documents,
-storage, API credentials, or user data; use a dedicated staging Supabase
-project.
+The first hosted deployment foundation is now in the repository:
+`vercel.json` defines the web/API services, `backend/Dockerfile` packages the
+API with its document and Pipelex runtimes, and production API calls default to
+same-origin `/api`. The API image bootstraps a fresh Supabase schema and applies
+tracked, idempotent migrations on startup. This has not yet been built or
+smoke-tested in the target Vercel account. Hosted files use a private Supabase
+Storage bucket. See [Hosted Deployment](docs/deployment-vercel.md) for
+environment setup and the test checklist. Use a dedicated staging Supabase
+project; do not point test deployments at production data.
 
 The planned hosted deployment should preserve the current product boundaries:
 
@@ -964,9 +969,12 @@ Atelier = visual structure and reusable HTML template
 Canvas = business workflow and zone mapping
 Pipelex = workflow execution and structured outputs
 Mike = deterministic HTML rendering, run history, preview, download, PDF export
-Vercel = web app, API, and background worker
-Supabase = hosted database, authentication, and file storage
+Vercel = web app and API
+Supabase = hosted database, authentication, and private file storage
 ```
+
+In Miche's current deployment configuration the API handles workflow runs
+directly; a separate background worker is not included.
 
 ## Local Setup
 
@@ -1063,7 +1071,7 @@ http://localhost:3000
 ## Required Services
 
 - Supabase Auth and Postgres.
-- S3-compatible object storage, such as Cloudflare R2 or MinIO locally.
+- Supabase Storage for hosted files; MinIO remains available for local testing.
 - At least one supported model provider key, depending on enabled models:
   - `GEMINI_API_KEY`;
   - `ANTHROPIC_API_KEY`;

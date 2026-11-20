@@ -14,7 +14,7 @@
     "@google/genai": "^1.50.1",
     "@myriaddreamin/typst-ts-node-compiler": "^0.7.0-rc2",
     "@supabase/supabase-js": "^2.49.4",
-    "@usejunior/docx-core": "file:../../safe-docx-main/packages/docx-core",
+    "@usejunior/docx-core": "0.9.1",
     "@xmldom/xmldom": "^0.9.10",
     "cors": "^2.8.5",
     "docx": "^9.5.0",
