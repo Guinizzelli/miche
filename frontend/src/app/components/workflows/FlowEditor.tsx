@@ -1904,19 +1904,19 @@ Regles obligatoires :
 
     return (
         <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col gap-3">
                 <div>
                     <p className="text-sm font-semibold text-gray-800">{tr("flow.canvas.title")}</p>
                     <p className="text-xs text-gray-500">{tr("flow.canvas.hint")}</p>
                 </div>
-                <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setViewport((v) => ({ ...v, scale: Math.max(MIN_SCALE, v.scale - 0.1) }))} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" aria-label="Zoom arrière" title="Zoom arrière" onClick={() => setViewport((v) => ({ ...v, scale: Math.max(MIN_SCALE, v.scale - 0.1) }))} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gray-200 text-xs text-gray-700 hover:bg-gray-50">
                         <Minus className="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onClick={() => setViewport({ x: 0, y: 0, scale: 1 })} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                    <button type="button" onClick={() => setViewport({ x: 0, y: 0, scale: 1 })} className="inline-flex h-8 shrink-0 items-center rounded-md border border-gray-200 px-2.5 text-xs text-gray-700 hover:bg-gray-50">
                         {tr("flow.canvas.reset_view")}
                     </button>
-                    <button type="button" onClick={() => setViewport((v) => ({ ...v, scale: Math.min(MAX_SCALE, v.scale + 0.1) }))} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                    <button type="button" aria-label="Zoom avant" title="Zoom avant" onClick={() => setViewport((v) => ({ ...v, scale: Math.min(MAX_SCALE, v.scale + 0.1) }))} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gray-200 text-xs text-gray-700 hover:bg-gray-50">
                         <Plus className="h-3.5 w-3.5" />
                     </button>
                     {workflowId && (

@@ -16,6 +16,15 @@ import {
   ChevronsUpDown,
   ChevronDown,
   Loader2,
+  MessageSquareText,
+  Code2,
+  FolderClosed,
+  LibraryBig,
+  Table2,
+  Workflow,
+  PanelsTopLeft,
+  BookOpen,
+  WandSparkles,
 } from "lucide-react";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
@@ -42,14 +51,8 @@ import { SidebarHeading } from "@/app/components/shared/SidebarHeading";
 import { SidebarLogo } from "@/app/components/shared/SidebarLogo";
 import { SidebarProjectItem } from "@/app/components/shared/SidebarProjectItem";
 import {
-    ChatSkeuoIcon,
-    IdeSkeuoIcon,
-    FolderSkeuoIcon,
-    LibrarySkeuoIcon,
     TabularReviewSkeuoIcon,
     TabularReviewCompleteIcon,
-    WorkflowSkeuoIcon,
-    PlaybookSkeuoIcon,
     OrganizationSkeuoIcon,
     SettingsSkeuoIcon,
     SignOutSkeuoIcon,
@@ -76,18 +79,19 @@ import {
 const WORKSPACE_HOME = "/assistant";
 
 const NAV_ITEMS = [
-    { href: "/assistant", label: "Assistant", icon: ChatSkeuoIcon },
-    { href: "/ide", label: "IDE", icon: IdeSkeuoIcon },
-    { href: "/projects", label: "Projects", icon: FolderSkeuoIcon },
-    { href: "/library", label: "Library", icon: LibrarySkeuoIcon },
+    { href: "/assistant", label: "Assistant", icon: MessageSquareText },
+    { href: "/ide", label: "IDE", icon: Code2 },
+    { href: "/projects", label: "Projects", icon: FolderClosed },
+    { href: "/library", label: "Library", icon: LibraryBig },
     {
         href: "/tabular-reviews",
         label: "Tabular Review",
-        icon: TabularReviewSkeuoIcon,
+        icon: Table2,
     },
-    { href: "/workflows", label: "Workflows", icon: WorkflowSkeuoIcon },
-    { href: "/canvas", label: "Canvas", icon: WorkflowSkeuoIcon },
-    { href: "/playbooks", label: "Playbooks", icon: PlaybookSkeuoIcon },
+    { href: "/workflows", label: "Workflows", icon: Workflow },
+    { href: "/canvas", label: "Canvas", icon: PanelsTopLeft },
+    { href: "/atelier", label: "Atelier", icon: WandSparkles },
+    { href: "/playbooks", label: "Playbooks", icon: BookOpen },
 ];
 
 const RECENT_PROJECT_PAGE_SIZE = 10;

@@ -92,6 +92,12 @@ describe("AppSidebar account dropdown", () => {
     expect(assistant.parentElement?.nextElementSibling).toContainElement(ide);
   });
 
+  it("keeps the Atelier feature directly accessible from navigation", () => {
+    render(<AppSidebar isOpen onToggle={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: "Atelier" })).toBeVisible();
+  });
+
   it("shows a recovery toast when sign out fails", async () => {
     state.signOut.mockRejectedValue(new Error("network unavailable"));
     const user = userEvent.setup();
