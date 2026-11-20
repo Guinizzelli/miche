@@ -8,7 +8,8 @@ configuration does not add a separate worker.
 
 The deployment still needs to be configured and smoke-tested in a Vercel
 project. Docker is used by Vercel to build the API image; it is not required on
-the developer's machine to use the hosted app.
+the developer's machine to use the hosted app. On startup, the API safely
+initializes an empty Supabase database and applies pending tracked migrations.
 
 ## Before Deploying
 
@@ -18,9 +19,10 @@ the developer's machine to use the hosted app.
    built from `backend/Dockerfile`.
 3. Create a dedicated Supabase project for this deployment. Do not point a test
    deployment at production data.
-4. In the Supabase SQL Editor, run `backend/schema.sql` once on a fresh project.
-   For an existing database, do not rerun the full snapshot blindly; review and
-   apply the relevant incremental SQL changes instead.
+4. Set `DATABASE_URL` on the API service to the Supabase direct or session
+   connection string on port 5432. Do not use the transaction pooler (6543).
+   The startup script applies `backend/schema.sql` only if both core tables are
+   absent; it refuses to bootstrap a partially initialized database.
 5. Create or select a Cloudflare R2 bucket. Miche currently uses its existing
    S3-compatible R2 storage driver; Supabase Storage is not yet supported by
    this codebase.
@@ -42,6 +44,7 @@ API service:
 
 - `SUPABASE_URL`
 - `SUPABASE_SECRET_KEY` (never expose this as a `NEXT_PUBLIC_` variable)
+- `DATABASE_URL` (Supabase direct/session connection, port 5432; keep private)
 - `R2_ENDPOINT_URL`
 - `R2_ACCESS_KEY_ID`
 - `R2_SECRET_ACCESS_KEY`
@@ -74,8 +77,8 @@ After deployment, verify in order:
 
 ## Current Limits
 
-- Database schema setup is manual through Supabase SQL Editor; Miche does not
-  yet apply schema changes automatically at startup.
+- Existing installations receive only the versioned, idempotent migrations
+  in `backend/migrations`; new schema changes must be added there.
 - R2 remains a required hosted service for files; removing local Docker does
   not remove the need for object storage credentials.
 - A production Vercel build and end-to-end run still need verification in the

@@ -5,13 +5,16 @@ Michelle is a work-in-progress fork/customization of the open-source Mike legal 
 It is a document-centric legal AI workspace with assistant chat, project document management, tabular review, visual workflow/canvas runs, contract automation from DOCX templates, and project-scoped Typst notes for polished PDF note generation.
 
 > Current status: active development in `Guinizzelli/miche`. Local development is
-> supported today; a hosted deployment is the next infrastructure step.
+> supported today; hosted deployment scaffolding is in place and still needs
+> its first live Vercel/Supabase verification.
 
 ## Repository Structure
 
 - `frontend/` — Next.js application.
 - `backend/` — Express API, Supabase access, model-provider calls, document processing, and workflow execution.
 - `backend/schema.sql` — Supabase schema for fresh databases.
+- `backend/migrations/` — versioned, idempotent schema updates applied by the hosted API startup.
+- `backend/Dockerfile` and `vercel.json` — hosted Vercel build configuration.
 - `launcher.bat` / `launcher.ps1` - single-window Windows launcher for backend/frontend start, stop, status, and logs.
 - `start-dev.bat` - quick Windows launcher that opens backend and frontend in two separate terminals.
 
@@ -952,11 +955,12 @@ Docker installation for everyday use:
 The first hosted deployment foundation is now in the repository:
 `vercel.json` defines the web/API services, `backend/Dockerfile` packages the
 API with its document and Pipelex runtimes, and production API calls default to
-same-origin `/api`. This has not yet been built or smoke-tested in the target
-Vercel account. Supabase schema setup remains manual, and Miche still requires
-Cloudflare R2 for file storage. See [Hosted Deployment](docs/deployment-vercel.md)
-for environment setup and the test checklist. Use a dedicated staging
-Supabase project; do not point test deployments at production data.
+same-origin `/api`. The API image bootstraps a fresh Supabase schema and applies
+tracked, idempotent migrations on startup. This has not yet been built or
+smoke-tested in the target Vercel account, and Miche still requires Cloudflare
+R2 for file storage. See [Hosted Deployment](docs/deployment-vercel.md) for
+environment setup and the test checklist. Use a dedicated staging Supabase
+project; do not point test deployments at production data.
 
 The planned hosted deployment should preserve the current product boundaries:
 
