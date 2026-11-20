@@ -131,7 +131,7 @@ export function useFetchDocxBytes(
                     data: { session },
                 } = await supabase.auth.getSession();
                 const token = session?.access_token;
-                // Stream bytes through the backend (avoids CORS on R2
+                // Stream bytes through the backend (avoids storage CORS issues
                 // signed URLs).
                 const bin = await fetch(url, {
                     headers: token ? { Authorization: `Bearer ${token}` } : {},
