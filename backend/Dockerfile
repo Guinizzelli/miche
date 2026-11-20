@@ -5,9 +5,11 @@ RUN apt-get update \
     ca-certificates \
     chromium \
     libreoffice-writer \
+    postgresql-client \
     python3 \
     python3-pip \
     python3-venv \
+    bash \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -39,3 +41,4 @@ FROM app AS vercel-api
 ENV API_PATH_PREFIX=/api \
     PORT=80
 EXPOSE 80
+CMD ["bash", "/app/scripts/hosted-start.sh"]
