@@ -9,11 +9,31 @@ export function configuredAllowedOrigins(
           ...(env.WORD_ADDIN_URL ? [] : ["https://localhost:3200"]),
         ];
 
+  const vercelOrigins = [
+    env.VERCEL_URL,
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+    env.VERCEL_BRANCH_URL,
+  ]
+    .map((host) => {
+      const value = host?.trim();
+      if (!value) return undefined;
+      try {
+        const url = new URL(value.includes("://") ? value : `https://${value}`);
+        return url.protocol === "https:" && url.pathname === "/" && !url.search
+          ? url.origin
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((origin): origin is string => !!origin);
+
   return new Set(
     [
       env.FRONTEND_URL ?? "http://localhost:3000",
       env.WORD_ADDIN_URL,
       ...(env.ALLOWED_ORIGINS ?? "").split(","),
+      ...vercelOrigins,
       ...developmentOrigins,
     ]
       .map((origin) => origin?.trim().replace(/\/$/, ""))
