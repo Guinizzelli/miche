@@ -75,6 +75,7 @@ describe("Supabase storage adapter", () => {
     expect(call.headers.get("authorization")).toBe("Bearer service-role-key");
     expect(call.headers.get("x-upsert")).toBe("true");
     expect(call.headers.get("content-type")).toBe("application/pdf");
+    expect(call.headers.has("content-length")).toBe(false);
   });
 
   it("maps object info to metadata and a missing object to null", async () => {

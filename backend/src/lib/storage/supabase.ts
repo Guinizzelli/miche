@@ -147,7 +147,10 @@ export function createSupabaseStorageAdapter(): StorageAdapter {
       "SUPABASE_URL and SUPABASE_SECRET_KEY must be set for STORAGE_DRIVER=supabase",
 
     async uploadFile(key, content, contentType) {
-      await putObject(key, Buffer.from(content), contentType, content.byteLength);
+      // Fetch computes Content-Length for a buffered body. Supplying it
+      // manually can be rejected by Node's undici before the request reaches
+      // Supabase (notably on the hosted Node runtime).
+      await putObject(key, Buffer.from(content), contentType);
     },
 
     async uploadFileFromPath(key, filePath, contentType) {
