@@ -10,7 +10,14 @@ export type ModelProvider =
 
 export function getModelProvider(modelId: string): ModelProvider | null {
     const model = MODELS.find((m) => m.id === modelId);
-    if (!model) return null;
+    if (!model) {
+        if (modelId.startsWith("claude-")) return "claude";
+        if (modelId.startsWith("gemini-")) return "gemini";
+        if (modelId.startsWith("gpt-")) return "openai";
+        if (modelId.startsWith("MiniMax-")) return "minimax";
+        if (modelId.startsWith("deepseek-")) return "deepseek";
+        return null;
+    }
     return modelGroupToProvider(model.group);
 }
 
