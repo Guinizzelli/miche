@@ -23,9 +23,9 @@ initializes an empty Supabase database and applies pending tracked migrations.
    connection string on port 5432. Do not use the transaction pooler (6543).
    The startup script applies `backend/schema.sql` only if both core tables are
    absent; it refuses to bootstrap a partially initialized database.
-5. Create or select a Cloudflare R2 bucket. Miche currently uses its existing
-   S3-compatible R2 storage driver; Supabase Storage is not yet supported by
-   this codebase.
+5. In Supabase Storage, create a **private** bucket named `miche-files`. The
+   API accesses it with `SUPABASE_SECRET_KEY`; do not expose that key to the
+   browser. The bucket name can be changed with `SUPABASE_STORAGE_BUCKET`.
 
 ## Environment Variables
 
@@ -45,10 +45,7 @@ API service:
 - `SUPABASE_URL`
 - `SUPABASE_SECRET_KEY` (never expose this as a `NEXT_PUBLIC_` variable)
 - `DATABASE_URL` (Supabase direct/session connection, port 5432; keep private)
-- `R2_ENDPOINT_URL`
-- `R2_ACCESS_KEY_ID`
-- `R2_SECRET_ACCESS_KEY`
-- `R2_BUCKET_NAME`
+- `SUPABASE_STORAGE_BUCKET` (optional; defaults to `miche-files`)
 - `USER_API_KEYS_ENCRYPTION_SECRET` (stable secret; do not rotate after users save provider keys)
 - `DOWNLOAD_SIGNING_SECRET` (stable random secret)
 - `FRONTEND_URL` set to the deployed app origin (for example,
@@ -71,7 +68,7 @@ After deployment, verify in order:
 
 1. `/health` on the API service returns `{ "ok": true }` (through `/api/health`).
 2. Sign-in works and the app can load projects.
-3. Upload and download a document to verify R2 credentials.
+3. Upload and download a document to verify the private Supabase Storage bucket.
 4. Run a basic Canvas workflow, then a Pipelex Canvas workflow.
 5. Generate and download an HTML-to-PDF result to verify Chromium and margins.
 
@@ -79,8 +76,8 @@ After deployment, verify in order:
 
 - Existing installations receive only the versioned, idempotent migrations
   in `backend/migrations`; new schema changes must be added there.
-- R2 remains a required hosted service for files; removing local Docker does
-  not remove the need for object storage credentials.
+- Supabase Storage's free plan has a limited storage quota and per-file upload
+  limit; check the project's current plan before storing larger files.
 - A production Vercel build and end-to-end run still need verification in the
   target Vercel account. Local Docker is not available in this environment.
 - Local development continues to use the existing launcher and local
