@@ -985,7 +985,12 @@ export function initSentry(
     attachStacktrace: true,
     // Bodies are stripped in beforeSend as well; not collecting them at all
     // means they never sit in memory on the event either.
-    integrations: [
+    integrations: (defaults) => [
+      // Sentry's Vercel AI subscriber replaces the stream on a telemetry
+      // result copy. AI SDK 7.0.169+ redacts that result first, so the
+      // original stream remains locked and streamText fails before yielding
+      // a response. Keep the other default integrations and our own below.
+      ...defaults.filter((integration) => integration.name !== "VercelAI"),
       privacyBoundaryIntegration({
         acceptEvent: eventBudget({ repeatEventsPerDay: config.repeatEventsPerDay, eventsPerDay: config.eventsPerDay }),
         ...(sentryLogsEnabled(env) ? { telemetry: telemetryBudget(sentryLogsPerDay(env)) } : {}),

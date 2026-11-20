@@ -289,6 +289,20 @@ describe("initSentry", () => {
     expect(options.initialScope).toEqual({
       tags: { service: "mike-backend", role: "worker", install: "community", build_mode: "test", diagnostics_version: "2" },
     });
+    const integrations = options.integrations as (defaults: Array<{ name: string }>) => Array<{ name: string }>;
+    const resolvedIntegrations = integrations([
+      { name: "Http" },
+      { name: "VercelAI" },
+      { name: "OnUnhandledRejection" },
+    ]);
+    expect(resolvedIntegrations.map(({ name }) => name)).toEqual([
+      "Http",
+      "OnUnhandledRejection",
+      "MikePrivacyBoundary",
+      "Http",
+      "CaptureConsole",
+      "OnUnhandledRejection",
+    ]);
     expect(sentryMock.httpIntegration).toHaveBeenCalledWith();
     // Crash parity: an unhandled rejection must still take the process
     // down, as it does without a DSN (Node's default), not be swallowed.
