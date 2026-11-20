@@ -38,7 +38,7 @@ const FLOW_SYSTEM_PROMPT =
   "Answer the user's instructions directly using only the provided document text and the user's inputs. " +
   "Do not call any tools or functions. Respond with plain text/markdown only. " +
   "If the document text is missing or empty, say so and ask for a readable PDF/DOCX.";
-const FLOW_DEFAULT_PROMPT_MODEL = "gpt-5.5";
+const FLOW_DEFAULT_PROMPT_MODEL = "gpt-6.1-sol";
 
 type FlowConfigV1 = {
   version: 1;

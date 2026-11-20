@@ -33,9 +33,9 @@ type WorkflowRecord = {
   [key: string]: unknown;
 };
 
-const PIPELEX_GENERATE_DEFAULT_MODEL = "gpt-5.5";
-const PIPELEX_MODEL_AUDIT_DEFAULT_MODEL = "gpt-5.4-mini";
-const PIPELEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"] as const;
+const PIPELEX_GENERATE_DEFAULT_MODEL = "gpt-6.1-sol";
+const PIPELEX_MODEL_AUDIT_DEFAULT_MODEL = "gpt-6-luna";
+const PIPELEX_MODEL_OPTIONS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"] as const;
 
 const CANVAS_TOOL_REGISTRY = {
   documents: {
@@ -264,19 +264,19 @@ function heuristicModelSuggestion(block: PipeLlmModelBlock): PipeModelAuditItem 
   let reason = "Modele conserve : le bloc semble porter la qualite juridique principale.";
 
   if (isTemplateMapper) {
-    suggested_model = "gpt-5.4-mini";
+    suggested_model = "gpt-6-luna";
     risk_level = "low";
     reason = "Adaptation de JSON vers zones HTML : tache surtout structurelle, bon candidat pour un modele plus leger.";
   } else if (isContentOrchestrator || isFinalSynthesis) {
-    suggested_model = "gpt-5.4";
+    suggested_model = "gpt-6.1-terra";
     risk_level = "medium";
-    reason = "Synthese/orchestration : gpt-5.4 reduit le cout/temps sans descendre jusqu'au mini sur un bloc qui arbitre le fond final.";
+    reason = "Synthese/orchestration : GPT-6.1 Terra reduit le cout et la latence tout en gardant un niveau adapte a l'arbitrage du fond.";
   } else if (isExtraction) {
-    suggested_model = "gpt-5.4-mini";
+    suggested_model = "gpt-6-luna";
     risk_level = isLegalReasoning ? "medium" : "low";
     reason = "Extraction et condensation : gros gain de cout/temps, risque limite si les prompts demandent citations et references.";
   } else if (isLegalReasoning) {
-    suggested_model = "gpt-5.5";
+    suggested_model = "gpt-6.1-sol";
     risk_level = "high";
     reason = "Analyse juridique substantielle : mieux vaut garder le modele fort, sauf test manuel sur dossier peu sensible.";
   }
@@ -1067,7 +1067,7 @@ Required shape:
 - Use PipeSequence for multi-step chains.
 - Use PipeCondition for user-choice routing.
 - Use PipeParallel when several independent analyses can run from the same compact input, then synthesize after the parallel block.
-- Use model = "gpt-5.5" inside PipeLLM pipes by default, unless the user explicitly requested another model. For complex legal analysis, content_orchestrator, and template_orchestrator, do not downgrade to "$writing-factual-cheap".
+- Use model = "gpt-6.1-sol" inside PipeLLM pipes by default, unless the user explicitly requested another model. Use gpt-6-astra only when the user explicitly wants maximum capability, gpt-6.1-terra for cost-conscious synthesis, and gpt-6-luna for lightweight extraction or formatting. For complex legal analysis, content_orchestrator, and template_orchestrator, do not downgrade to "$writing-factual-cheap".
 - Inputs should use DocumentText for documents and UserSelection for a user choice.
 - Prompt variables must use Pipelex @variable references, for example @documents, @analyse, @facts.
 
@@ -1123,7 +1123,7 @@ type = "PipeLLM"
 description = "Extract facts"
 inputs = { documents = "DocumentText" }
 output = "CanvasResult"
-model = "gpt-5.5"
+model = "gpt-6.1-sol"
 prompt = """
 Extract the key facts, obligations, deadlines, monetary terms, sensitive clauses,
 and short supporting excerpts from:
@@ -1136,7 +1136,7 @@ type = "PipeLLM"
 description = "Final analysis"
 inputs = { facts_with_quotes = "CanvasResult" }
 output = "CanvasResult"
-model = "gpt-5.5"
+model = "gpt-6.1-sol"
 prompt = """
 Use only the extracted facts and supporting excerpts below:
 
@@ -1347,7 +1347,7 @@ Constraints:
 - Preserve domain = "mike_canvas" and the required concepts DocumentText, UserSelection, CanvasResult.
 - Keep valid Pipelex syntax.
 - Use PipeLLM, PipeSequence, PipeCondition, and PipeParallel only.
-- Preserve each PipeLLM model when it already matches the model configured in the Canvas bubble. If adding a new PipeLLM, use model = "gpt-5.5" by default unless the user explicitly requested another model. Do not downgrade HTML orchestrators to "$writing-factual-cheap".
+- Preserve each PipeLLM model when it already matches the model configured in the Canvas bubble. If adding a new PipeLLM, use model = "gpt-6.1-sol" by default unless the user explicitly requested another model. Do not downgrade HTML orchestrators to "$writing-factual-cheap".
 - Keep stable ASCII pipe ids unless renaming is necessary.
 - If adding independent analyses, prefer PipeParallel with add_each_output = true and branches = [...].
 - Preserve useful existing prompts and only change what the instruction asks for.
@@ -1489,7 +1489,7 @@ workflowsRouter.post("/:workflowId/html-zone-mapping-auto", requireAuth, async (
 
     const screenshot = await htmlToPngBuffer(htmlTemplatePreviewWithZones(htmlTemplate.html), { width: 1200, height: 1600 });
     const imageDataUrl = `data:image/png;base64,${screenshot.toString("base64")}`;
-    const model = "gpt-5.4-mini";
+    const model = "gpt-6-luna";
     const currentMapping = current_mapping ?? flowConfig.html_template_zone_mapping ?? {};
     const workflowContext = [
       typeof canvas_prompt === "string" && canvas_prompt.trim()
@@ -1630,14 +1630,15 @@ workflowsRouter.post("/:workflowId/pipelex-model-audit", requireAuth, async (req
 Return only strict JSON with { "items": [...] }.
 
 Available models:
-- gpt-5.5: strongest, slowest/costliest.
-- gpt-5.4: balanced downgrade for substantive synthesis or secondary legal reasoning.
-- gpt-5.4-mini: cheaper/faster, good for extraction, formatting, template mapping, most synthesis.
+- gpt-6-astra: highest capability, reserve for tasks that genuinely need it.
+- gpt-6.1-sol: balanced choice for substantive legal reasoning.
+- gpt-6.1-terra: lower-cost/faster choice for synthesis and orchestration.
+- gpt-6-luna: low-cost choice for extraction, formatting, and template mapping.
 
 Audit principle:
-- Keep high-stakes legal reasoning on gpt-5.5 unless the block is only extraction or formatting.
+- Keep high-stakes legal reasoning on gpt-6.1-sol or gpt-6-astra unless the block is only extraction or formatting.
 - Downgrade extraction/condensation/template mapping when quality risk is acceptable.
-- Do not suggest unsupported model names. Use only gpt-5.5, gpt-5.4, or gpt-5.4-mini.
+- Do not suggest unsupported model names. Use only gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, or gpt-6-luna.
 - risk_level must be low, medium, or high.
 - apply should be true only when the downgrade is reasonably safe.`,
           user: JSON.stringify({
@@ -1645,7 +1646,7 @@ Audit principle:
             heuristic: heuristicItems,
             expected_item_shape: {
               pipe_id: "string",
-              suggested_model: "gpt-5.5 | gpt-5.4 | gpt-5.4-mini",
+              suggested_model: "gpt-6-astra | gpt-6.1-sol | gpt-6.1-terra | gpt-6-luna",
               risk_level: "low | medium | high",
               reason: "short French explanation",
               apply: true,

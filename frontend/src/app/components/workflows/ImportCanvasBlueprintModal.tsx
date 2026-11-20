@@ -36,7 +36,7 @@ const EXAMPLE_BLUEPRINT = `{
       "title": "Analyse risques",
       "prompt": "Analyse les risques principaux.\\n\\n{{documents}}",
       "output_var": "risques",
-      "model": "gpt-5.5",
+      "model": "gpt-6.1-sol",
       "next": "risk_response"
     },
     { "id": "risk_response", "type": "response", "title": "Resultat risques", "source_var": "risques" },
@@ -46,7 +46,7 @@ const EXAMPLE_BLUEPRINT = `{
       "title": "Resume",
       "prompt": "Resume le document.\\n\\n{{documents}}",
       "output_var": "resume",
-      "model": "gpt-5.4-mini",
+      "model": "gpt-6-luna",
       "next": "summary_response"
     },
     { "id": "summary_response", "type": "response", "title": "Resultat resume", "source_var": "resume" }

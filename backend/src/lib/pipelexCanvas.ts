@@ -74,7 +74,7 @@ type PipelexCommandLog = {
   stderr: string;
 };
 
-const DEFAULT_PROMPT_MODEL_ID = "gpt-5.5";
+const DEFAULT_PROMPT_MODEL_ID = "gpt-6.1-sol";
 
 type PipelexOutputFile = {
   path: string;

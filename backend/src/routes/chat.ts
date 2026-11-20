@@ -427,6 +427,7 @@ chatRouter.post("/:chatId/generate-title", requireAuth, async (req, res) => {
 
 // POST /chat — streaming
 chatRouter.post("/", requireAuth, async (req, res) => {
+    try {
     const userId = res.locals.userId as string;
     const body =
         req.body && typeof req.body === "object" && !Array.isArray(req.body)
@@ -544,22 +545,27 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     devLog("[chat/stream] resolved chatId", chatId);
 
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
-    if (lastUser) {
-        await db.from("chat_messages").insert({
+    const saveUserMessage = lastUser
+        ? db.from("chat_messages").insert({
             chat_id: chatId,
             role: "user",
             content: lastUser.content,
             files: lastUser.files ?? null,
             workflow: lastUser.workflow ?? null,
-        });
-    }
+          })
+        : Promise.resolve();
 
-    const { docIndex, docStore } = await buildDocContext(
-        messages,
-        userId,
-        db,
-        chatId,
-    );
+    const [
+        ,
+        { docIndex, docStore, priorAssistantContent },
+        workflowStore,
+        apiKeys,
+    ] = await Promise.all([
+        saveUserMessage,
+        buildDocContext(messages, userId, db, chatId),
+        buildWorkflowStore(userId, userEmail, db),
+        getUserApiKeys(userId, db),
+    ]);
     const docAvailability = Object.entries(docIndex).map(([doc_id, info]) => ({
         doc_id,
         filename: info.filename,
@@ -569,6 +575,7 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         chatId,
         db,
         docIndex,
+        priorAssistantContent,
     );
     const apiMessages = buildMessages(
         enrichedMessages,
@@ -578,8 +585,6 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         undefined,
         structuredDocx,
     );
-
-    const workflowStore = await buildWorkflowStore(userId, userEmail, db);
 
     devLog("[chat/stream] starting LLM stream", {
         apiMessageCount: apiMessages.length,
@@ -594,8 +599,6 @@ chatRouter.post("/", requireAuth, async (req, res) => {
     res.flushHeaders();
 
     const write = (line: string) => res.write(line);
-
-    const apiKeys = await getUserApiKeys(userId, db);
 
     try {
         write(`data: ${JSON.stringify({ type: "chat_id", chatId })}\n\n`);
@@ -653,5 +656,18 @@ chatRouter.post("/", requireAuth, async (req, res) => {
         }
     } finally {
         res.end();
+    }
+    } catch (err) {
+        console.error("[chat/stream] request preparation failed:", err);
+        if (res.headersSent) {
+            if (!res.writableEnded) {
+                res.write(
+                    `data: ${JSON.stringify({ type: "error", message: "Chat request preparation failed" })}\n\n`,
+                );
+                res.end();
+            }
+            return;
+        }
+        res.status(500).json({ detail: "Unable to prepare chat request." });
     }
 });

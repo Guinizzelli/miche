@@ -416,7 +416,20 @@ export function useAssistantChat({
 
             if (!response.ok) {
                 const errText = await response.text();
-                throw new Error(`HTTP ${response.status}: ${errText}`);
+                let detail = "Le serveur n'a pas pu traiter la demande.";
+                try {
+                    const payload = JSON.parse(errText) as {
+                        detail?: unknown;
+                        message?: unknown;
+                    };
+                    if (typeof payload.detail === "string") detail = payload.detail;
+                    else if (typeof payload.message === "string") detail = payload.message;
+                } catch {
+                    if (errText.trim() && !/^\s*<!doctype html/i.test(errText)) {
+                        detail = errText.trim().slice(0, 500);
+                    }
+                }
+                throw new Error(`Erreur serveur (${response.status}) : ${detail}`);
             }
 
             const reader = response.body?.getReader();

@@ -811,18 +811,21 @@ export async function enrichWithPriorEvents(
     chatId: string | null | undefined,
     db: ReturnType<typeof createServerSupabase>,
     docIndex: DocIndex,
+    priorAssistantContent?: unknown,
 ): Promise<ChatMessage[]> {
     if (!chatId) return messages;
-    const { data: rows } = await db
-        .from("chat_messages")
-        .select("content, created_at")
-        .eq("chat_id", chatId)
-        .eq("role", "assistant")
-        .order("created_at", { ascending: false })
-        .limit(1);
-
-    const lastRow = rows?.[0] as { content?: unknown } | undefined;
-    const content = lastRow?.content;
+    let content = priorAssistantContent;
+    if (content === undefined) {
+        const { data: rows } = await db
+            .from("chat_messages")
+            .select("content, created_at")
+            .eq("chat_id", chatId)
+            .eq("role", "assistant")
+            .order("created_at", { ascending: false })
+            .limit(1);
+        const lastRow = rows?.[0] as { content?: unknown } | undefined;
+        content = lastRow?.content;
+    }
     if (!Array.isArray(content)) return messages;
 
     const slugByDocumentId = new Map<string, string>();
@@ -4271,9 +4274,14 @@ export async function buildDocContext(
     userId: string,
     db: ReturnType<typeof createServerSupabase>,
     chatId?: string | null,
-): Promise<{ docIndex: DocIndex; docStore: DocStore }> {
+): Promise<{
+    docIndex: DocIndex;
+    docStore: DocStore;
+    priorAssistantContent?: unknown;
+}> {
     const docIndex: DocIndex = {};
     const docStore: DocStore = new Map();
+    let priorAssistantContent: unknown;
 
     const documentIds = new Set<string>();
     for (const m of messages) {
@@ -4291,9 +4299,12 @@ export async function buildDocContext(
     if (chatId) {
         const { data: rows } = await db
             .from("chat_messages")
-            .select("content")
+            .select("content, created_at")
             .eq("chat_id", chatId)
-            .eq("role", "assistant");
+            .eq("role", "assistant")
+            .order("created_at", { ascending: false });
+        priorAssistantContent = (rows?.[0] as { content?: unknown } | undefined)
+            ?.content;
         for (const row of rows ?? []) {
             const content = (row as { content?: unknown }).content;
             if (!Array.isArray(content)) continue;
@@ -4352,7 +4363,7 @@ export async function buildDocContext(
             document_id: info.document_id,
         })),
     );
-    return { docIndex, docStore };
+    return { docIndex, docStore, priorAssistantContent };
 }
 
 export async function buildProjectDocContext(
@@ -4463,12 +4474,20 @@ export async function buildWorkflowStore(
         store.set(wf.id, { title: wf.title, prompt_md: wf.prompt_md });
     }
 
-    // Then overlay user-owned assistant workflows.
-    const { data: workflows } = await db
-        .from("workflows")
-        .select("id, title, prompt_md")
-        .eq("user_id", userId)
-        .eq("type", "assistant");
+    // These lookups are independent; fetch them together to avoid serial DB round trips.
+    const [{ data: workflows }, { data: shares }] = await Promise.all([
+        db
+            .from("workflows")
+            .select("id, title, prompt_md")
+            .eq("user_id", userId)
+            .eq("type", "assistant"),
+        normalizedUserEmail
+            ? db
+                  .from("workflow_shares")
+                  .select("workflow_id")
+                  .eq("shared_with_email", normalizedUserEmail)
+            : Promise.resolve({ data: [] }),
+    ]);
     for (const wf of workflows ?? []) {
         if (wf.prompt_md) {
             store.set(wf.id, { title: wf.title, prompt_md: wf.prompt_md });
@@ -4477,10 +4496,6 @@ export async function buildWorkflowStore(
 
     // Shared assistant workflows must also be readable by workflow tools.
     if (normalizedUserEmail) {
-        const { data: shares } = await db
-            .from("workflow_shares")
-            .select("workflow_id")
-            .eq("shared_with_email", normalizedUserEmail);
         const sharedIds = [
             ...new Set((shares ?? []).map((share) => share.workflow_id)),
         ];

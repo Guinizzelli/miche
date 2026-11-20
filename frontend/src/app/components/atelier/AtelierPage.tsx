@@ -39,9 +39,8 @@ const IMAGE_PRESETS = [
 
 const PROMPT_OPTIMIZER_MODELS = [
     { id: "__default", label: "Modele Mike par defaut" },
-    { id: "gpt-5.4-mini", label: "GPT-5.4 mini" },
-    { id: "gpt-5.5", label: "GPT-5.5" },
-    { id: "gpt-5.4-nano", label: "GPT-5.4 nano" },
+    { id: "gpt-6-luna", label: "GPT-6 Luna" },
+    { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
 ];
 
 const DOCUMENT_FONT_OPTIONS = [

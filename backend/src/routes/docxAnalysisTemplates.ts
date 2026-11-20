@@ -12,7 +12,7 @@ import {
 
 export const docxAnalysisTemplatesRouter = Router();
 
-const TEMPLATE_DEFAULT_MODEL = "gpt-5.5";
+const TEMPLATE_DEFAULT_MODEL = "gpt-6.1-sol";
 
 function hasApiKeyForModel(model: string, apiKeys: Awaited<ReturnType<typeof getUserApiKeys>>): boolean {
   const provider = providerForModel(model);
