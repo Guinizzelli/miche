@@ -1636,6 +1636,87 @@ export async function listProjectNotes(projectId: string): Promise<ProjectNote[]
     return apiRequest<ProjectNote[]>("projects.manage", `/projects/${projectId}/notes`);
 }
 
+export type ProjectStyleAxis =
+    | "vanilla"
+    | "styleprism"
+    | "musicalite"
+    | "finesse_lexicale"
+    | "interactions_stylistiques";
+
+export type ProjectStyleExtractionResult = {
+    id: string;
+    document_id: string;
+    document_name: string;
+    document_version_id: string;
+    axis: ProjectStyleAxis;
+    axis_label: string;
+    repetition: number;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    cost_usd: number | string | null;
+    cost_status: "unavailable" | "estimated" | "provider_reported";
+    phonetic_status: "not_required" | "pending" | "ready" | "unavailable";
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleExtractionRun = {
+    id: string;
+    status: "queued" | "running" | "partial" | "completed" | "failed";
+    model_id: string;
+    prompt_version: string;
+    vanilla_repetitions: number;
+    counts: { queued: number; running: number; completed: number; failed: number };
+    results: ProjectStyleExtractionResult[];
+};
+
+export type ProjectStyleExtractionSummary = {
+    id: string;
+    created_at: string;
+    model_id: string;
+    status: ProjectStyleExtractionRun["status"];
+    counts: ProjectStyleExtractionRun["counts"];
+};
+
+export async function createProjectStyleExtraction(payload: {
+    projectId: string;
+    documentIds: string[];
+    axes: ProjectStyleAxis[];
+    model?: string;
+}): Promise<{ id: string; queued: number; failed: number; model_id: string }> {
+    const { projectId, documentIds, axes, model } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document_ids: documentIds, axes, model }),
+    });
+}
+
+export async function getProjectStyleExtraction(
+    projectId: string,
+    runId: string,
+): Promise<ProjectStyleExtractionRun> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}`);
+}
+
+export async function listProjectStyleExtractions(
+    projectId: string,
+): Promise<ProjectStyleExtractionSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`);
+}
+
+export async function retryProjectStyleExtraction(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/retry`, {
+        method: "POST",
+    });
+}
+
 export async function createProjectNote(payload: {
     projectId: string;
     title: string;

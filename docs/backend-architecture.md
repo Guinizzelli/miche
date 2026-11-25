@@ -205,6 +205,11 @@ nothing that could ever attach.
 
 ### The service contract
 
+The project-level qualitative style extraction is documented separately in
+[Qualitative style extraction](qualitative-style-extraction.md). It is reached
+through the projects facade and dispatches independent document/axis calls to
+the existing DB job queue; its HTTP routes do not perform the analysis inline.
+
 A service function takes the database handle first (`db: Db`, exported from
 `lib/supabase.ts`), then request-derived primitives, and returns a
 discriminated union rather than throwing or writing a response:

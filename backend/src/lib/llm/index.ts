@@ -1,4 +1,4 @@
-import { completeWithProvider, streamWithProvider } from "./providers";
+import { completeWithProvider, completeWithProviderUsage, streamWithProvider } from "./providers";
 import type { StreamChatParams, StreamChatResult, UserApiKeys } from "./types";
 
 export * from "./types";
@@ -19,4 +19,18 @@ export async function completeText(params: {
     apiKeys?: UserApiKeys;
 }): Promise<string> {
     return completeWithProvider(params);
+}
+
+export async function completeTextWithUsage(params: {
+    model: string;
+    systemPrompt?: string;
+    user: string;
+    maxTokens?: number;
+    abortSignal?: AbortSignal;
+    apiKeys?: UserApiKeys;
+}): Promise<{
+    text: string;
+    usage: { inputTokens: number | null; outputTokens: number | null };
+}> {
+    return completeWithProviderUsage(params);
 }

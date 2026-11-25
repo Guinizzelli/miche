@@ -42,6 +42,9 @@
 - [Backend architecture](backend-architecture.md) — domain modules over a
   shared kernel: module anatomy, the service contract, the layering rules, and
   the fitness test that enforces them
+- [Qualitative style extraction](qualitative-style-extraction.md) — independent
+  per-document stylistic analyses, local French phonetics, persistence and
+  setup limits
 
 ## Frontend
 

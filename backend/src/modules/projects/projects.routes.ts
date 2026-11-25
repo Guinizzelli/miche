@@ -51,6 +51,10 @@ import {
   assignOrCopyDocument,
   renameProjectDocument,
   listProjectChats,
+  createProjectStyleExtractionRun,
+  listProjectStyleExtractionRuns,
+  getProjectStyleExtractionRun,
+  retryFailedProjectStyleExtractionResults,
   createProjectFolder,
   updateProjectFolder,
   deleteProjectFolder,
@@ -61,6 +65,68 @@ import {
 } from "./projects.service";
 
 export const projectsRouter = Router();
+
+projectsRouter.post("/:projectId/style-extractions", requireAuth, asyncRoute(async (req, res) => {
+  const result = await createProjectStyleExtractionRun(createServerSupabase(), {
+    projectId: req.params.projectId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+    documentIds: req.body?.document_ids,
+    axes: req.body?.axes,
+    model: req.body?.model,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: "Project or document not found." });
+    if (result.kind === "forbidden") return void res.status(403).json({ detail: result.detail });
+    if (result.kind === "validation") return void res.status(400).json({ detail: result.detail });
+    if (result.kind === "conflict") return void res.status(409).json({ detail: result.detail });
+    if (result.kind === "model") return void res.status(result.status).json({ code: result.code, detail: result.detail });
+    return void sendInternalError(res, result.error);
+  }
+  res.status(202).json(result.data);
+}));
+
+projectsRouter.get("/:projectId/style-extractions", requireAuth, asyncRoute(async (req, res) => {
+  const result = await listProjectStyleExtractionRuns(createServerSupabase(), {
+    projectId: req.params.projectId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    return void sendInternalError(res, result.kind === "error" ? result.error : new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.get("/:projectId/style-extractions/:runId", requireAuth, asyncRoute(async (req, res) => {
+  const result = await getProjectStyleExtractionRun(createServerSupabase(), {
+    projectId: req.params.projectId,
+    runId: req.params.runId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    return void sendInternalError(res, result.kind === "error" ? result.error : new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.post("/:projectId/style-extractions/:runId/retry", requireAuth, asyncRoute(async (req, res) => {
+  const result = await retryFailedProjectStyleExtractionResults(createServerSupabase(), {
+    projectId: req.params.projectId,
+    runId: req.params.runId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "forbidden") return void res.status(403).json({ detail: result.detail });
+    return void sendInternalError(res, result.kind === "error" ? result.error : new Error(result.kind));
+  }
+  res.json(result.data);
+}));
 
 // Atelier HTML templates are project assets, not source documents. Keep them
 // outside the normal document upload pipeline so arbitrary HTML is never sent

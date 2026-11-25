@@ -1,1 +1,2 @@
 docwow==1.0.2
+phonemizer==3.3.0

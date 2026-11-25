@@ -6,7 +6,7 @@ FROM node:22-slim AS app
 # schema and migrations applied always belong to the same release as the code
 # (scripts/migrate.sh needs psql).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates python3 python3-venv chromium \
+  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates python3 python3-venv chromium espeak-ng \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

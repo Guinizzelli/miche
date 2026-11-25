@@ -10,7 +10,7 @@ import {
     useState,
 } from "react";
 import { useRouter } from "next/navigation";
-import { Plus } from "lucide-react";
+import { Plus, Sparkles } from "lucide-react";
 import {
     createProjectFolder,
     deleteProjectFolder,
@@ -33,6 +33,7 @@ import {
 } from "@/app/components/documents/DocTable";
 import { TabPillButtonUI } from "@mike/ui";
 import { ProjectSectionToolbar, useProjectWorkspace } from "./ProjectWorkspace";
+import { ProjectStyleExtractionModal } from "./ProjectStyleExtractionModal";
 
 interface Props {
     projectId: string;
@@ -72,6 +73,7 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
     const [selectionActions, setSelectionActions] =
         useState<DocTableSelectionActions | null>(null);
     const [actionsOpen, setActionsOpen] = useState(false);
+    const [styleExtractionOpen, setStyleExtractionOpen] = useState(false);
     const [directoryPagination, setDirectoryPagination] = useState<{
         projectId: string;
         limits: Record<string, number>;
@@ -286,6 +288,15 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
 
     const toolbarActions = (
         <div className="flex items-center gap-1.5">
+            {roleKnown && canDo("content.edit") && (
+                <TabPillButtonUI
+                    onClick={() => setStyleExtractionOpen(true)}
+                    disabled={projectLoading || documents.length === 0}
+                >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Analyse stylistique</span>
+                </TabPillButtonUI>
+            )}
             {selectionActions && (
                 <SelectionActionsMenu
                     open={actionsOpen}
@@ -320,6 +331,12 @@ export function ProjectDocumentsView({ projectId, folderId = null }: Props) {
             <ProjectSectionToolbar
                 backAction={folderBackAction}
                 actions={toolbarActions}
+            />
+            <ProjectStyleExtractionModal
+                open={styleExtractionOpen}
+                onClose={() => setStyleExtractionOpen(false)}
+                projectId={projectId}
+                documents={documents}
             />
             <DocTable
                 showCreator

@@ -1,0 +1,108 @@
+# Qualitative style extraction
+
+Mike's qualitative style extraction is a project-level, per-document analysis
+surface. It complements the existing vector-based MSR / mStyleDistance work;
+it does not replace it and does not create a consolidated author profile.
+
+## Axes and isolation
+
+The project documents view offers five independent dimensions, all selected by
+default:
+
+- Vanilla: open-ended literary and stylistic observations.
+- StylePrism: the 28 criteria in the supplied `styleprism.json` reference.
+- Musicality and prosody: sound patterns and rhythm, with phonetic data when
+  locally available.
+- Lexical finesse: concrete word and phrase choices.
+- Stylistic interactions: combined effects across diction, syntax, sound and
+  rhetoric.
+
+Each selected document/version and axis becomes its own durable database job
+and its own model call. Calls receive no previous axis result, cross-document
+context, chat history, or generated style profile. There is intentionally no
+synthesis step. The UI preserves each raw response separately and lets the
+user retry failed results without restarting successful ones.
+
+The selector accepts at most 20 ready documents at a time, with a 120,000
+character ceiling per document. It initially selects up to five ready
+documents as a cost-conscious default. Vanilla runs once by default;
+`STYLE_ANALYSIS_VANILLA_REPETITIONS` can be set by the backend operator to an
+integer from 1 to 4. Repetitions are stored as separate results. Other axes
+run once per selected document. Work is dispatched through Mike's existing
+database job queue and therefore uses its existing retry and concurrency
+controls.
+
+## Local phonetics
+
+Phonemizer with the eSpeak backend is used for French (`fr-fr`). The process is
+local to the backend worker: it reads document text through stdin, emits
+structured JSON on stdout, and makes no phonetics API call. The persisted
+output includes sentence-level contextual IPA, word-level IPA with source
+character offsets, phoneme counts, vowel/consonant counts, and candidate
+alliteration, assonance, repeated-sound and internal-rhyme groups. It also
+includes a heuristic syllable estimate. To avoid sending a second copy of the
+source text to the LLM, the prompt receives only capped sound-pattern
+candidates, offsets and contextual transcriptions for relevant sentences; the
+full local artifact remains available for later evaluation.
+
+These are candidate observations, not literary judgments. Word-by-word IPA
+can differ from connected speech; eSpeak-NG does not establish an author's
+actual liaison, silent-e realization, intonation, or timing. Syllable counts
+are explicitly marked heuristic. The prompts ask the model to report these
+limits and not to maximize musicality or turn one occurrence into an author
+rule.
+
+The two phonetic axes continue if the local engine is unavailable. They receive
+an explicit `not_available` marker and complete without invented phonetic
+measurements; the artifact is recorded as unavailable, and the result shows a
+warning. A later run retries phonetic calculation rather than treating an old
+environment failure as permanent. The other three axes do not depend on Python
+or eSpeak-NG.
+
+The backend Docker image installs `python3`, `python3-venv`, `espeak-ng` and
+`phonemizer==3.3.0`. For a non-Docker backend, install eSpeak-NG and the Python
+requirements in the backend's isolated environment. Set
+`STYLE_PHONETICS_PYTHON_PATH` to that Python executable if it is not the
+default; otherwise the implementation also honors `DOCWOW_PYTHON_PATH` before
+falling back to `python` on Windows or `python3` elsewhere.
+
+## Persistence and operations
+
+Migration `backend/migrations/20261125_01_project_style_extractions.sql`
+creates:
+
+- `style_extraction_runs` for selected axes, chosen model, prompt revision and
+  run settings;
+- `style_extraction_results` for every independent call, repetitions, raw
+  output, token usage, optional cost, duration, status and errors;
+- `style_phonetic_artifacts` for cached, version-specific local phonetic data.
+
+Document text is not put into the job payload. A worker re-reads the exact
+document version under project access checks before analyzing it. The derived
+phonetic artifact retains word text and offsets to preserve alignment with the
+source. The tables have RLS enabled and no grants for `anon` or
+`authenticated`; server-side access goes through the existing privileged
+backend client and project checks.
+
+The LLM adapter records input/output token counts when the provider returns
+them. Exact cost is currently marked unavailable because the shared completion
+adapter does not expose provider billing amounts and Mike supports providers
+with differing price schedules. No guessed cost is presented as fact. Prompt
+revision, model id, normalized per-axis output-token ceiling, provider and
+completion duration are retained for later comparisons.
+
+The database migration must be applied before deploying code that uses this
+feature. Updating `backend/schema.sql` supports fresh databases; it does not
+apply the migration to a hosted database by itself. This change has not been
+applied to any remote database or deployed from this worktree.
+
+## Current validation limits
+
+Prompt isolation and StylePrism criterion coverage have unit tests. The Python
+tests use a mocked Phonemizer module to test offsets and candidate grouping;
+they do not validate real French output. The current development machine does
+not have Phonemizer/eSpeak-NG installed, so a live pronunciation check remains
+to be run in an environment with those local dependencies. The backend build
+and frontend typecheck should be run after changes; the hosted job flow also
+needs an integration test after the migration is applied in a disposable
+database.

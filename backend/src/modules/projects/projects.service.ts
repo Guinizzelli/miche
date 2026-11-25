@@ -57,5 +57,14 @@ export {
 
 export { listProjectChats } from "./projects.chats";
 
+export {
+  createProjectStyleExtractionRun,
+  listProjectStyleExtractionRuns,
+  getProjectStyleExtractionRun,
+  retryFailedProjectStyleExtractionResults,
+  handleStyleExtractionAnalyze,
+  markStyleExtractionAnalyzeFailed,
+} from "./projects.styleExtractions";
+
 export { deleteProjectsByIds } from "./projects.lifecycle";
 export { buildProjectExportManifest, projectManifestFilename } from "./projects.export";
