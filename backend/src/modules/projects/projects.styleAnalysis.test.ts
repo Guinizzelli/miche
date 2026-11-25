@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { parseAndVerifyStyleAnalysis } from "./projects.styleAnalysis";
 
 const context = {
-  resultId: "result-1",
   documentId: "document-1",
   documentVersionId: "version-1",
   axis: "vanilla" as const,
+  repetition: 1,
 };
 
 function output(excerpt: string) {
@@ -51,6 +51,22 @@ describe("structured style evidence", () => {
       { start_char: 0, end_char: 4 },
       { start_char: 10, end_char: 14 },
     ]);
+  });
+
+  it("creates stable evidence identifiers for the same immutable input", () => {
+    const first = parseAndVerifyStyleAnalysis(output("déjà"), "déjà", context);
+    const second = parseAndVerifyStyleAnalysis(output("déjà"), "déjà", { ...context, documentId: "renamed-document" });
+
+    expect(first.status).toBe("valid");
+    expect(second.status).toBe("valid");
+    if (first.status !== "valid" || second.status !== "valid") return;
+    expect(first.parsed.observations[0].observation_id).toBe(second.parsed.observations[0].observation_id);
+    expect(first.parsed.observations[0].observation_id).toMatch(/^obs_[a-f0-9]{24}$/);
+    const repeated = parseAndVerifyStyleAnalysis(output("déjà"), "déjà", { ...context, repetition: 2 });
+    expect(repeated.status).toBe("valid");
+    if (repeated.status === "valid") {
+      expect(repeated.parsed.observations[0].observation_id).not.toBe(first.parsed.observations[0].observation_id);
+    }
   });
 
   it("bounds offset storage for a highly repetitive excerpt", () => {

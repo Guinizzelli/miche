@@ -1700,7 +1700,66 @@ export type ProjectStyleExtractionRun = {
     vanilla_repetitions: number;
     counts: { queued: number; running: number; completed: number; failed: number };
     results: ProjectStyleExtractionResult[];
+    profiles: ProjectStyleProfileSynthesis[];
 };
+
+export type ProjectStyleProfile = {
+    summary: string;
+    rules: Array<{
+        id: string;
+        instruction: string;
+        conditions: string[];
+        intensity: "low" | "medium" | "high";
+        exceptions: string[];
+        confidence: "low" | "medium" | "high";
+        evidence_refs: string[];
+        scope: string;
+    }>;
+    contradictions: Array<{ description: string; evidence_refs: string[] }>;
+    limitations: string[];
+    evidence_refs: string[];
+};
+
+export type ProjectStyleProfileSynthesis = {
+    id: string;
+    axis: ProjectStyleAxis;
+    model_id: string;
+    prompt_version: string;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    parsed_result: ProjectStyleProfile | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unknown_evidence_ref" | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+    completed_at: string | null;
+};
+
+export type ProjectStyleDraft = {
+    id: string;
+    mode: "instruction" | "draft";
+    status: "completed" | "failed";
+    original_input: string;
+    input_hash: string;
+    v0_text: string | null;
+    raw_result: string | null;
+    content_constraints: string[];
+    uncertainties: string[];
+    model_id: string | null;
+    prompt_version: string;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleDraftSummary = Pick<ProjectStyleDraft,
+    "id" | "mode" | "status" | "model_id" | "prompt_version" | "duration_ms" | "error_code" | "created_at">
+    & { preview: string };
 
 export type ProjectStyleExtractionSummary = {
     id: string;
@@ -1744,6 +1803,36 @@ export async function retryProjectStyleExtraction(
     return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/retry`, {
         method: "POST",
     });
+}
+
+export async function createProjectStyleProfiles(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number; reused: number; unavailable_axes: ProjectStyleAxis[] }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/profiles`, {
+        method: "POST",
+    });
+}
+
+export async function createProjectStyleDraft(payload: {
+    projectId: string;
+    mode: ProjectStyleDraft["mode"];
+    input: string;
+}): Promise<ProjectStyleDraft> {
+    const { projectId, ...body } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+export async function listProjectStyleDrafts(projectId: string): Promise<ProjectStyleDraftSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`);
+}
+
+export async function getProjectStyleDraft(projectId: string, draftId: string): Promise<ProjectStyleDraft> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts/${draftId}`);
 }
 
 export async function createProjectNote(payload: {

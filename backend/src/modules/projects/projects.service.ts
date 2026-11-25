@@ -66,5 +66,17 @@ export {
   markStyleExtractionAnalyzeFailed,
 } from "./projects.styleExtractions";
 
+export {
+  createProjectStyleProfiles,
+  handleStyleProfileSynthesize,
+  markStyleProfileSynthesizeFailed,
+} from "./projects.styleProfiles";
+
+export {
+  createProjectStyleDraftV0,
+  getProjectStyleDraftV0,
+  listProjectStyleDraftV0,
+} from "./projects.styleDrafts";
+
 export { deleteProjectsByIds } from "./projects.lifecycle";
 export { buildProjectExportManifest, projectManifestFilename } from "./projects.export";

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { StyleAxis } from "./projects.stylePrompts";
 
@@ -42,10 +43,10 @@ export type VerifiedStyleAnalysis = {
 };
 
 type ParseContext = {
-  resultId: string;
   documentId: string;
   documentVersionId: string;
   axis: StyleAxis;
+  repetition: number;
 };
 
 export type StyleAnalysisParseResult =
@@ -122,8 +123,16 @@ export function parseAndVerifyStyleAnalysis(
     if (exactExcerpts.some((excerpt) => excerpt.offsets.length === 0)) {
       return { status: "invalid", errorCode: "unverified_excerpt" };
     }
+    const stableIdentity = JSON.stringify({
+      documentVersionId: context.documentVersionId,
+      axis: context.axis,
+      repetition: context.repetition,
+      index,
+      fact: item.fact,
+      excerpts: item.exact_excerpts,
+    });
     observations.push({
-      observation_id: `${context.resultId}:${index + 1}`,
+      observation_id: `obs_${createHash("sha256").update(stableIdentity).digest("hex").slice(0, 24)}`,
       dimension: item.dimension,
       fact: item.fact,
       exact_excerpts: exactExcerpts,

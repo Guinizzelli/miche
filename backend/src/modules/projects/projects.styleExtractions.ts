@@ -13,6 +13,7 @@ import { completeTextWithUsage, providerForModel } from "../../lib/llm";
 import { getEffectiveApiKeys } from "../../lib/providerCredentials";
 import { isUuid } from "../../lib/uuid";
 import { parseAndVerifyStyleAnalysis } from "./projects.styleAnalysis";
+import { STYLE_PROFILE_PROMPT_VERSION, styleProfileInputHash } from "./projects.styleProfiles";
 import {
   AXIS_MAX_OUTPUT_TOKENS,
   PHONETIC_AXES,
@@ -362,6 +363,9 @@ export async function createProjectStyleExtractionRun(
 
   const repetitions = axes.includes("vanilla") ? configuredVanillaRepetitions() : 1;
   const runId = randomUUID();
+  const corpusHash = createHash("sha256").update(JSON.stringify(sources
+    .map(({ doc, inputHash }) => ({ document_id: doc.id, document_version_id: doc.current_version_id, input_hash: inputHash }))
+    .sort((left, right) => left.document_version_id!.localeCompare(right.document_version_id!))), "utf8").digest("hex");
   const modelParameters = {
     maxOutputTokensByAxis: Object.fromEntries(axes.map((axis) => [axis, AXIS_MAX_OUTPUT_TOKENS[axis]])),
     reasoning: "none (normalized by model adapter when supported)",
@@ -377,6 +381,7 @@ export async function createProjectStyleExtractionRun(
     model_parameters: modelParameters,
     prompt_version: STYLE_PROMPT_VERSION,
     vanilla_repetitions: repetitions,
+    corpus_hash: corpusHash,
   });
   if (runError) return { ok: false, kind: "error", error: runError };
 
@@ -446,7 +451,7 @@ export async function getProjectStyleExtractionRun(
   const access = await checkProjectAccess(args.projectId, args.userId, args.userEmail, db);
   if (!access.ok) return failure("not_found", "Project not found.");
   const { data: run, error } = await db.from("style_extraction_runs")
-    .select("id, selected_axes, model_id, model_parameters, prompt_version, vanilla_repetitions, created_at, updated_at")
+    .select("id, selected_axes, model_id, model_parameters, prompt_version, vanilla_repetitions, corpus_hash, created_at, updated_at")
     .eq("id", args.runId)
     .eq("project_id", args.projectId)
     .maybeSingle();
@@ -458,6 +463,25 @@ export async function getProjectStyleExtractionRun(
     .order("created_at", { ascending: true });
   if (rowsError) return internalFailure(rowsError);
   const results = (rows ?? []) as Record<string, unknown>[];
+  const corpusHash = run.corpus_hash as string | null;
+  const profileKeys = corpusHash && Array.isArray(run.selected_axes)
+    ? run.selected_axes.map((axis) => ({
+      axis: axis as StyleAxis,
+      inputHash: styleProfileInputHash(axis as StyleAxis, results, run.model_id as string),
+    })).filter((item): item is { axis: StyleAxis; inputHash: string } => !!item.inputHash)
+    : [];
+  const profileHashes = [...new Set(profileKeys.map((item) => item.inputHash))];
+  const { data: profileRows, error: profilesError } = profileHashes.length
+    ? await db.from("style_profile_syntheses")
+      .select("id, axis, model_id, prompt_version, status, raw_result, parsed_result, parse_status, parse_error_code, input_tokens, output_tokens, duration_ms, error_code, created_at, completed_at")
+      .eq("project_id", args.projectId)
+      .eq("corpus_hash", corpusHash as string)
+      .eq("model_id", run.model_id as string)
+      .eq("prompt_version", STYLE_PROFILE_PROMPT_VERSION)
+      .in("input_hash", profileHashes)
+      .order("axis")
+    : { data: [], error: null };
+  if (profilesError) return internalFailure(profilesError);
   const documentIds = [...new Set(results.map((row) => row.document_id as string))];
   const { data: docs, error: docsError } = documentIds.length
     ? await db.from("documents").select("id, filename").in("id", documentIds)
@@ -470,6 +494,7 @@ export async function getProjectStyleExtractionRun(
     ...run,
     status: styleExtractionRunStatus(counts),
     counts,
+    profiles: profileRows ?? [],
     results: results.map((row) => ({
       ...row,
       document_name: fileNames.get(row.document_id as string) ?? "Document unavailable",
@@ -656,10 +681,10 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
       abortSignal: AbortSignal.timeout(180_000),
     });
     const parsed = parseAndVerifyStyleAnalysis(completion.text, stored.text, {
-      resultId,
       documentId: result.document_id as string,
       documentVersionId: result.document_version_id as string,
       axis,
+      repetition: result.repetition as number,
     });
     const { error: saveError } = await db.from("style_extraction_results").update({
       status: "completed",

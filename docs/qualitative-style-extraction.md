@@ -18,10 +18,13 @@ default:
   rhetoric.
 
 Each selected document/version and axis becomes its own durable database job
-and its own model call. Calls receive no previous axis result, cross-document
-context, chat history, or generated style profile. There is intentionally no
-synthesis step. The UI preserves each raw response separately and lets the
-user retry failed results without restarting successful ones.
+and its own model call. Calls receive no previous axis result, cross-axis
+context, chat history, or generated style profile. After extraction finishes,
+the user may explicitly request a separate profile synthesis for each axis.
+Each synthesis consumes only verified structured observations from that same
+axis; it never mixes axes and does not resend full source documents. The UI
+preserves each raw response separately and lets the user retry failed results
+without restarting successful ones.
 
 The five active user prompts are loaded from the versioned JSON resources in
 `backend/src/modules/projects/style-prompts/`: `vanilla.json`,
@@ -34,7 +37,8 @@ contract asks each call for a free-form summary and evidenced observations; it
 does not impose analysis categories on Vanilla. Prompt changes increment
 `STYLE_PROMPT_VERSION`; tests compare the active prompt text with the JSON
 resources so a stale inline copy cannot silently return.
-The current combined prompt/schema revision is `2026-11-25.3`.
+The current combined extraction prompt/schema revision is `2026-11-25.3`.
+The independent profile output contract is versioned `meta.axis.v1`.
 
 The selector accepts at most 20 ready documents at a time, with a 120,000
 character ceiling per document. It initially selects up to five ready
@@ -72,6 +76,23 @@ warning. A later run retries phonetic calculation rather than treating an old
 environment failure as permanent. The other three axes do not depend on Python
 or eSpeak-NG.
 
+## Semantic draft V0
+
+The project document toolbar now offers a separate V0 drafting surface with two
+inputs. In `draft` mode, the server stores the supplied text unchanged as V0;
+the branch does not resolve a model or call a provider. In `instruction` mode,
+the selected chat model makes one semantic first-draft call using the
+versioned `draft.v0.v1` prompt. That call receives only the user's original
+instruction: no style profile, corpus text or extraction evidence is
+assembled. The original input and its hash remain immutable alongside the
+result, detected content constraints and uncertainties. Recent V0 runs can be
+reopened from the same project view.
+
+The V0 response is validated against a strict JSON schema. Invalid provider
+output is saved as raw output and marked failed; it is never displayed as a
+usable draft. A completed V0 is a semantic baseline only: no stylistic pass,
+automatic rewriting, score or fidelity claim is performed yet.
+
 The backend Docker image installs `python3`, `python3-venv`, `espeak-ng` and
 `phonemizer==3.3.0`. For a non-Docker backend, install eSpeak-NG and the Python
 requirements in the backend's isolated environment. Set
@@ -98,6 +119,23 @@ source. The tables have RLS enabled and no grants for `anon` or
 `authenticated`; server-side access goes through the existing privileged
 backend client and project checks.
 
+Migration `backend/migrations/20261125_03_style_profile_syntheses.sql` adds a
+corpus fingerprint and `style_profile_syntheses`, cached by project, corpus,
+axis, model, prompt version and verified-input hash. The compact input is
+capped at 100 observations and sampled round-robin across extraction results
+so one large result cannot monopolize a profile. Cache hits do not call a
+model again. A profile is marked usable only when every returned evidence
+reference resolves to a verified observation in that axis input; malformed or
+unsupported references remain visible as raw output but are not shown as a
+validated profile. When the corpus contains one document, the profile prompt
+explicitly prohibits claims of recurrence across documents.
+
+Migration `backend/migrations/20261125_04_style_draft_v0.sql` adds
+`style_draft_runs` for immutable instruction/draft inputs and V0 results.
+Draft-copy rows are constrained to keep `v0_text` equal to `original_input`
+and to have no model or raw provider response. The style data tables have RLS
+enabled and no grants for `anon` or `authenticated`.
+
 The LLM adapter records input/output token counts when the provider returns
 them. Exact cost is currently marked unavailable because the shared completion
 adapter does not expose provider billing amounts and Mike supports providers
@@ -121,7 +159,7 @@ and frontend typecheck should be run after changes; the hosted job flow also
 needs an integration test after the migration is applied in a disposable
 database.
 
-Structured outputs are parsed without automatic repair. Each quoted excerpt
+Structured extraction outputs are parsed without automatic repair. Each quoted excerpt
 must match the exact stored source text; the backend records every matching
 position as Unicode code-point offsets with its document and immutable version
 IDs. A malformed response or a fabricated/paraphrased quote stays available as
@@ -138,10 +176,10 @@ provider responded and before the result was durably saved.
 ## Cahier des charges: écarts connus
 
 Cette fonctionnalité couvre aujourd'hui l'extraction indépendante des cinq
-axes et la phonétique locale. Elle ne constitue pas encore un profil d'auteur
-consolidé et ne réalise aucune rédaction V0/V1/V2. Les observations structurées
-sont maintenant disponibles, mais la synthèse de profil versionnée, les
-annotations Word-like et l'édition V2 atomique restent à construire.
+axes, la phonétique locale, les profils versionnés avec preuves par axe et la
+base sémantique V0. Les cinq passes V1, leur sélection par scoring, le double
+diagnostic final, les annotations Word-like et l'édition V2 atomique restent à
+construire. Les seuils et budgets ne sont toujours pas calibrés.
 L'extraction traite un document en un seul appel sous une limite de caractères,
 sans segmentation naturelle ni mesure réelle de la longueur par tokenizer.
 La reprise est atomique au niveau de la tâche, mais le cas d'une réponse
