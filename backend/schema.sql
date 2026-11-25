@@ -1647,6 +1647,225 @@ create index if not exists project_notes_user_updated_idx
 alter table public.project_notes enable row level security;
 revoke all on public.project_notes from anon, authenticated;
 
+create table if not exists public.style_extraction_runs (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  user_id text not null,
+  user_email text,
+  selected_axes jsonb not null,
+  model_id text not null,
+  model_parameters jsonb not null default '{}'::jsonb,
+  prompt_version text not null,
+  vanilla_repetitions integer not null default 1 check (vanilla_repetitions between 1 and 4),
+  corpus_hash text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists style_extraction_runs_project_created_idx
+  on public.style_extraction_runs(project_id, created_at desc);
+create index if not exists style_extraction_runs_user_created_idx
+  on public.style_extraction_runs(user_id, created_at desc);
+alter table public.style_extraction_runs enable row level security;
+revoke all on public.style_extraction_runs from anon, authenticated;
+
+create table if not exists public.style_phonetic_artifacts (
+  id uuid primary key default gen_random_uuid(),
+  document_id uuid not null references public.documents(id) on delete cascade,
+  document_version_id uuid not null references public.document_versions(id) on delete cascade,
+  engine_version text not null,
+  status text not null check (status in ('ready', 'failed')),
+  data jsonb,
+  duration_ms integer,
+  error_code text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (document_id, document_version_id, engine_version),
+  check ((status = 'ready' and data is not null and error_code is null)
+    or (status = 'failed' and data is null and error_code is not null))
+);
+alter table public.style_phonetic_artifacts enable row level security;
+revoke all on public.style_phonetic_artifacts from anon, authenticated;
+
+create table if not exists public.style_extraction_results (
+  id uuid primary key default gen_random_uuid(),
+  run_id uuid not null references public.style_extraction_runs(id) on delete cascade,
+  document_id uuid not null references public.documents(id) on delete cascade,
+  document_version_id uuid not null references public.document_versions(id) on delete cascade,
+  axis text not null check (axis in ('vanilla', 'styleprism', 'musicalite', 'finesse_lexicale', 'interactions_stylistiques')),
+  repetition integer not null default 1 check (repetition > 0),
+  status text not null default 'queued' check (status in ('queued', 'running', 'completed', 'failed')),
+  model_id text not null,
+  model_parameters jsonb not null default '{}'::jsonb,
+  prompt_version text not null,
+  phonetic_artifact_id uuid references public.style_phonetic_artifacts(id) on delete set null,
+  phonetic_status text not null default 'not_required' check (phonetic_status in ('not_required', 'pending', 'ready', 'unavailable')),
+  raw_result text,
+  input_hash text,
+  parsed_result jsonb,
+  parse_status text not null default 'not_attempted' check (parse_status in ('not_attempted', 'valid', 'invalid')),
+  parse_error_code text,
+  input_tokens integer,
+  output_tokens integer,
+  cost_usd numeric(14, 8),
+  cost_status text not null default 'unavailable' check (cost_status in ('unavailable', 'estimated', 'provider_reported')),
+  duration_ms integer,
+  error_code text,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (run_id, document_id, document_version_id, axis, repetition),
+  check ((parse_status = 'not_attempted' and parsed_result is null and parse_error_code is null)
+    or (parse_status = 'valid' and parsed_result is not null and parse_error_code is null)
+    or (parse_status = 'invalid' and parsed_result is null
+      and parse_error_code in ('invalid_json', 'invalid_schema', 'unverified_excerpt'))),
+  check ((status = 'completed' and raw_result is not null and error_code is null)
+    or (status <> 'completed'))
+);
+create index if not exists style_extraction_results_run_created_idx
+  on public.style_extraction_results(run_id, created_at);
+create index if not exists style_extraction_results_doc_version_idx
+  on public.style_extraction_results(document_id, document_version_id);
+alter table public.style_extraction_results enable row level security;
+revoke all on public.style_extraction_results from anon, authenticated;
+
+create table if not exists public.style_profile_syntheses (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  extraction_run_id uuid references public.style_extraction_runs(id) on delete set null,
+  corpus_hash text not null,
+  axis text not null check (axis in ('vanilla', 'styleprism', 'musicalite', 'finesse_lexicale', 'interactions_stylistiques')),
+  user_id text not null,
+  user_email text,
+  model_id text not null,
+  prompt_version text not null,
+  input_hash text not null,
+  input_data jsonb not null,
+  status text not null default 'queued' check (status in ('queued', 'running', 'completed', 'failed')),
+  raw_result text,
+  parsed_result jsonb,
+  parse_status text not null default 'not_attempted' check (parse_status in ('not_attempted', 'valid', 'invalid')),
+  parse_error_code text,
+  input_tokens integer,
+  output_tokens integer,
+  duration_ms integer,
+  error_code text,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (project_id, corpus_hash, axis, model_id, prompt_version, input_hash),
+  check ((parse_status = 'not_attempted' and parsed_result is null and parse_error_code is null)
+    or (parse_status = 'valid' and parsed_result is not null and parse_error_code is null)
+    or (parse_status = 'invalid' and parsed_result is null
+      and parse_error_code in ('invalid_json', 'invalid_schema', 'unknown_evidence_ref'))),
+  check ((status = 'completed' and raw_result is not null and error_code is null)
+    or status <> 'completed')
+);
+create index if not exists style_profile_syntheses_project_corpus_idx
+  on public.style_profile_syntheses(project_id, corpus_hash, axis);
+create index if not exists style_profile_syntheses_extraction_run_idx
+  on public.style_profile_syntheses(extraction_run_id, axis)
+  where extraction_run_id is not null;
+alter table public.style_profile_syntheses enable row level security;
+revoke all on public.style_profile_syntheses from anon, authenticated;
+
+create table if not exists public.style_draft_runs (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  user_id text not null,
+  user_email text,
+  mode text not null check (mode in ('instruction', 'draft')),
+  original_input text not null,
+  input_hash text not null,
+  v0_text text,
+  content_constraints jsonb not null default '[]'::jsonb,
+  uncertainties jsonb not null default '[]'::jsonb,
+  model_id text,
+  prompt_version text not null,
+  status text not null check (status in ('completed', 'failed')),
+  raw_result text,
+  input_tokens integer,
+  output_tokens integer,
+  duration_ms integer not null default 0,
+  error_code text,
+  created_at timestamptz not null default now(),
+  check ((status = 'completed' and v0_text is not null and error_code is null)
+    or (status = 'failed' and v0_text is null and error_code is not null)),
+  check ((mode = 'draft' and v0_text = original_input and model_id is null and raw_result is null)
+    or mode = 'instruction')
+);
+create index if not exists style_draft_runs_project_created_idx
+  on public.style_draft_runs(project_id, created_at desc);
+alter table public.style_draft_runs enable row level security;
+revoke all on public.style_draft_runs from anon, authenticated;
+
+create table if not exists public.style_draft_v1_runs (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  source_draft_id uuid not null references public.style_draft_runs(id) on delete cascade,
+  user_id text not null,
+  user_email text,
+  source_hash text not null,
+  input_hash text not null,
+  profile_corpus_hash text not null,
+  profile_model_id text not null,
+  profile_prompt_version text not null,
+  profile_extraction_run_id uuid not null references public.style_extraction_runs(id) on delete cascade,
+  model_id text not null,
+  selected_axes jsonb not null check (jsonb_typeof(selected_axes) = 'array' and jsonb_array_length(selected_axes) > 0),
+  emphasize_musicality boolean not null default false,
+  current_pass_index integer not null default 0 check (current_pass_index >= 0),
+  current_text text not null,
+  status text not null default 'queued' check (status in ('queued', 'running', 'awaiting_selection', 'completed', 'failed')),
+  prompt_version text not null,
+  error_code text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+create index if not exists style_draft_v1_runs_project_created_idx
+  on public.style_draft_v1_runs(project_id, created_at desc);
+
+create table if not exists public.style_draft_v1_passes (
+  id uuid primary key default gen_random_uuid(),
+  run_id uuid not null references public.style_draft_v1_runs(id) on delete cascade,
+  axis text not null check (axis in ('vanilla', 'styleprism', 'musicalite', 'finesse_lexicale', 'interactions_stylistiques')),
+  pass_index integer not null check (pass_index >= 0),
+  profile_id uuid references public.style_profile_syntheses(id) on delete set null,
+  input_text text,
+  recipe_snapshot jsonb not null,
+  authentic_examples jsonb not null default '[]'::jsonb,
+  diagnosis jsonb,
+  variants jsonb not null default '[]'::jsonb check (jsonb_typeof(variants) = 'array'),
+  status text not null default 'queued' check (status in ('queued', 'running', 'awaiting_selection', 'completed', 'failed')),
+  selected_variant_id text,
+  selected_text text,
+  diagnosis_input_tokens integer,
+  diagnosis_output_tokens integer,
+  rewrite_input_tokens integer,
+  rewrite_output_tokens integer,
+  input_tokens integer,
+  output_tokens integer,
+  duration_ms integer,
+  error_code text,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (run_id, pass_index),
+  unique (run_id, axis),
+  check ((status = 'completed' and selected_variant_id is not null and selected_text is not null and error_code is null)
+    or status <> 'completed'),
+  check ((status = 'failed' and error_code is not null) or status <> 'failed')
+);
+create index if not exists style_draft_v1_passes_run_idx
+  on public.style_draft_v1_passes(run_id, pass_index);
+alter table public.style_draft_v1_runs enable row level security;
+alter table public.style_draft_v1_passes enable row level security;
+revoke all on public.style_draft_v1_runs from anon, authenticated;
+revoke all on public.style_draft_v1_passes from anon, authenticated;
+
 create index if not exists idx_workflows_user
   on public.workflows(user_id);
 
@@ -12625,5 +12844,11 @@ insert into public.schema_migrations (filename) values
   ('20261118_01_connector_write_approval_default.sql'),
   ('20261120_01_add_minimax_user_api_key_provider.sql'),
   ('20261120_02_project_notes.sql'),
-  ('20261120_03_canvas_pipelex.sql')
+  ('20261120_03_canvas_pipelex.sql'),
+  ('20261125_01_project_style_extractions.sql'),
+  ('20261125_02_structured_style_evidence.sql'),
+  ('20261125_03_style_profile_syntheses.sql'),
+  ('20261125_04_style_draft_v0.sql'),
+  ('20261125_05_style_draft_v1.sql'),
+  ('20261125_06_style_profile_extraction_provenance.sql')
 on conflict (filename) do nothing;
