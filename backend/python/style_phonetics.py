@@ -9,19 +9,33 @@ import time
 import unicodedata
 from collections import defaultdict
 
-VOWELS = set("ɑɐæɛœəɜɪɔɵɤoøʊuʌʏyɐaɒeiiː")
+VOWELS = set("ɑɐæɛœəɜɪɔɵɤoøʊuʌʏyaɒei")
 SENTENCE_RE = re.compile(r"[^.!?…]+(?:[.!?…]+|$)", re.S)
 WORD_RE = re.compile(r"[\wÀ-ÖØ-öø-ÿ]+(?:['’][\wÀ-ÖØ-öø-ÿ]+)*", re.UNICODE)
 
 
 def ipa_units(value: str) -> list[str]:
     units: list[str] = []
+    join_next = False
     for char in value:
-        if unicodedata.combining(char) and units:
+        if char.isspace():
+            join_next = False
+        elif char in "ːˑ":
+            if units:
+                units[-1] += char
+        elif char in "͜͡":
+            if units:
+                units[-1] += char
+                join_next = True
+        elif unicodedata.combining(char):
+            if units:
+                units[-1] += char
+        elif join_next and units:
             units[-1] += char
+            join_next = False
         else:
             units.append(char)
-    return [unit for unit in units if not unit.isspace()]
+    return units
 
 
 def is_vowel(unit: str) -> bool:

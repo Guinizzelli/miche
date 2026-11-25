@@ -62,6 +62,7 @@ export function ProjectStyleExtractionModal({
     const [history, setHistory] = useState<ProjectStyleExtractionSummary[]>([]);
     const [starting, setStarting] = useState(false);
     const [retrying, setRetrying] = useState(false);
+    const [pollError, setPollError] = useState(false);
 
     useEffect(() => {
         if (!open) return;
@@ -82,24 +83,27 @@ export function ProjectStyleExtractionModal({
     useEffect(() => {
         if (!open || !runId) return;
         let active = true;
-        let pending = false;
+        let timer: number | undefined;
+        let delay = 2500;
         const poll = async () => {
-            if (pending) return;
-            pending = true;
             try {
                 const next = await getProjectStyleExtraction(projectId, runId);
-                if (active) setRun(next);
-            } catch (error) {
-                if (active) notifyError(error, { operation: "projects.manage" });
-            } finally {
-                pending = false;
+                if (!active) return;
+                setRun(next);
+                setPollError(false);
+                delay = 2500;
+                if (next.counts.queued + next.counts.running === 0) return;
+            } catch {
+                if (!active) return;
+                setPollError(true);
+                delay = Math.min(delay * 2, 15_000);
             }
+            if (active) timer = window.setTimeout(() => void poll(), delay);
         };
         void poll();
-        const timer = window.setInterval(() => void poll(), 2500);
         return () => {
             active = false;
-            window.clearInterval(timer);
+            if (timer != null) window.clearTimeout(timer);
         };
     }, [open, projectId, runId]);
 
@@ -125,6 +129,7 @@ export function ProjectStyleExtractionModal({
             });
             setRunId(created.id);
             setRun(null);
+            setPollError(false);
         } catch (error) {
             notifyError(error, { operation: "projects.manage" });
         } finally {
@@ -149,11 +154,13 @@ export function ProjectStyleExtractionModal({
     const openSavedRun = (id: string) => {
         setRunId(id);
         setRun(null);
+        setPollError(false);
     };
 
     const startNewRun = () => {
         setRunId(null);
         setRun(null);
+        setPollError(false);
     };
 
     const isActive = run?.counts.queued || run?.counts.running;
@@ -250,7 +257,10 @@ export function ProjectStyleExtractionModal({
                                         {!isActive && <button type="button" className="text-sm text-blue-700 underline-offset-2 hover:underline" onClick={startNewRun}>Nouvelle extraction</button>}
                                     </div>
                                 </div>
-                                <div className="divide-y divide-gray-200">
+                                {pollError && <p role="status" className="text-xs text-amber-700">Impossible d’actualiser pour le moment. Nouvelle tentative automatique en cours.</p>}
+                                {run.results.length === 0 ? (
+                                    <p className="py-4 text-sm text-gray-500">Aucun résultat n’a été enregistré pour cette extraction. Tu peux en lancer une nouvelle.</p>
+                                ) : <div className="divide-y divide-gray-200">
                                     {run.results.map((result) => (
                                         <article key={result.id} className="py-3">
                                             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -271,10 +281,13 @@ export function ProjectStyleExtractionModal({
                                             </details>}
                                         </article>
                                     ))}
-                                </div>
+                                </div>}
                             </>
                         ) : (
-                            <p className="text-sm text-gray-500">Initialisation de l’extraction…</p>
+                            <div className="space-y-2">
+                                <p className="text-sm text-gray-500">Initialisation de l’extraction…</p>
+                                {pollError && <p role="status" className="text-xs text-amber-700">Impossible d’actualiser pour le moment. Nouvelle tentative automatique en cours.</p>}
+                            </div>
                         )}
                     </section>
                 )}
