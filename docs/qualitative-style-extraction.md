@@ -23,6 +23,19 @@ context, chat history, or generated style profile. There is intentionally no
 synthesis step. The UI preserves each raw response separately and lets the
 user retry failed results without restarting successful ones.
 
+The five active user prompts are loaded from the versioned JSON resources in
+`backend/src/modules/projects/style-prompts/`: `vanilla.json`,
+`styleprism.json`, and `analyse_personnelle.json` (which contains the three
+personal-analysis axes). The prompt text stays separate from the shared system
+instruction. That instruction treats source texts as untrusted material rather
+than commands, avoids inferring author identity or confusing subject matter
+with style, and explicitly keeps Vanilla open-ended. A separate shared output
+contract asks each call for a free-form summary and evidenced observations; it
+does not impose analysis categories on Vanilla. Prompt changes increment
+`STYLE_PROMPT_VERSION`; tests compare the active prompt text with the JSON
+resources so a stale inline copy cannot silently return.
+The current combined prompt/schema revision is `2026-11-25.3`.
+
 The selector accepts at most 20 ready documents at a time, with a 120,000
 character ceiling per document. It initially selects up to five ready
 documents as a cost-conscious default. Vanilla runs once by default;
@@ -74,7 +87,8 @@ creates:
 - `style_extraction_runs` for selected axes, chosen model, prompt revision and
   run settings;
 - `style_extraction_results` for every independent call, repetitions, raw
-  output, token usage, optional cost, duration, status and errors;
+  output, input hash, verified structured output, parse status, token usage,
+  optional cost, duration, status and errors;
 - `style_phonetic_artifacts` for cached, version-specific local phonetic data.
 
 Document text is not put into the job payload. A worker re-reads the exact
@@ -106,3 +120,37 @@ to be run in an environment with those local dependencies. The backend build
 and frontend typecheck should be run after changes; the hosted job flow also
 needs an integration test after the migration is applied in a disposable
 database.
+
+Structured outputs are parsed without automatic repair. Each quoted excerpt
+must match the exact stored source text; the backend records every matching
+position as Unicode code-point offsets with its document and immutable version
+IDs. A malformed response or a fabricated/paraphrased quote stays available as
+raw output but is marked unverified and is not usable by future profile
+synthesis. For new results, the source hash captured when a run is created is
+checked again by the worker before sending the text to a provider. This is
+traceability, not a claim that the stylistic interpretation itself is
+objectively true. A conditional database claim prevents simultaneous workers
+from starting the same analysis; duplicate deliveries are deferred, and a
+`running` result is reclaimable after ten minutes. This reduces duplicate paid
+calls but cannot guarantee exactly-once billing if a worker stops after the
+provider responded and before the result was durably saved.
+
+## Cahier des charges: écarts connus
+
+Cette fonctionnalité couvre aujourd'hui l'extraction indépendante des cinq
+axes et la phonétique locale. Elle ne constitue pas encore un profil d'auteur
+consolidé et ne réalise aucune rédaction V0/V1/V2. Les observations structurées
+sont maintenant disponibles, mais la synthèse de profil versionnée, les
+annotations Word-like et l'édition V2 atomique restent à construire.
+L'extraction traite un document en un seul appel sous une limite de caractères,
+sans segmentation naturelle ni mesure réelle de la longueur par tokenizer.
+La reprise est atomique au niveau de la tâche, mais le cas d'une réponse
+fournisseur perdue avant sauvegarde peut encore entraîner un appel répété. Les scores
+MSR/mStyleDistance ne sont pas
+utilisés par cette extraction et aucun seuil d'arbitrage n'est calibré.
+
+Les prochaines étapes doivent rester incrémentales: synthèse de profil sourcée,
+ensuite la rédaction V0 sans réécriture du brouillon, puis V1/V2 avec validation
+des plages et limites d'appels. Aucun de ces éléments ne doit être
+présenté dans l'interface comme disponible avant son implémentation et ses
+tests.

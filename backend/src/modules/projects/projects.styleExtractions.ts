@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { Db, DbJob } from "../../lib/dbq/types";
+import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { checkProjectAccess } from "../../lib/access";
@@ -12,6 +12,7 @@ import { resolveUserChatSelection } from "../user/user.service";
 import { completeTextWithUsage, providerForModel } from "../../lib/llm";
 import { getEffectiveApiKeys } from "../../lib/providerCredentials";
 import { isUuid } from "../../lib/uuid";
+import { parseAndVerifyStyleAnalysis } from "./projects.styleAnalysis";
 import {
   AXIS_MAX_OUTPUT_TOKENS,
   PHONETIC_AXES,
@@ -31,6 +32,8 @@ const DEFAULT_VANILLA_REPETITIONS = 1;
 const MAX_VANILLA_REPETITIONS = 4;
 const PYTHON_TIMEOUT_MS = 120_000;
 const PYTHON_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const STYLE_ANALYSIS_STALE_AFTER_MS = 10 * 60_000;
+const STYLE_ANALYSIS_DUPLICATE_RETRY_MS = 30_000;
 
 type ProjectStyleExtractionFailure =
   | { ok: false; kind: "not_found" }
@@ -101,6 +104,19 @@ export function styleExtractionRunStatus(counts: { queued: number; running: numb
   if (active > 0) return counts.completed + counts.failed > 0 ? "partial" : counts.running > 0 ? "running" : "queued";
   if (counts.failed > 0) return counts.completed > 0 ? "partial" : "failed";
   return "completed";
+}
+
+export function styleExtractionClaimAction(
+  status: string,
+  startedAt: string | null,
+  now = Date.now(),
+): "claim_queued" | "claim_stale" | "defer" | "skip" {
+  if (status === "queued") return "claim_queued";
+  if (status !== "running") return "skip";
+  const startedAtMs = startedAt ? Date.parse(startedAt) : Number.NaN;
+  return !Number.isFinite(startedAtMs) || now - startedAtMs >= STYLE_ANALYSIS_STALE_AFTER_MS
+    ? "claim_stale"
+    : "defer";
 }
 
 function configuredVanillaRepetitions(): number {
@@ -221,6 +237,52 @@ async function updateRunTimestamp(db: Db, runId: string): Promise<void> {
     .eq("id", runId);
 }
 
+async function claimStyleExtractionResult(
+  db: Db,
+  result: { id: string; status: string; started_at: string | null },
+): Promise<string | null> {
+  const action = styleExtractionClaimAction(result.status, result.started_at);
+  if (action === "skip") return null;
+  if (action === "defer") {
+    throw new DbJobDeferredError(
+      new Date(Date.now() + STYLE_ANALYSIS_DUPLICATE_RETRY_MS).toISOString(),
+      "style_analysis_already_running",
+    );
+  }
+
+  const claimedAt = new Date().toISOString();
+  let claim = db.from("style_extraction_results").update({
+    status: "running",
+    started_at: claimedAt,
+    completed_at: null,
+    error_code: null,
+    duration_ms: null,
+    updated_at: claimedAt,
+  }).eq("id", result.id);
+  if (action === "claim_queued") {
+    claim = claim.eq("status", "queued");
+  } else {
+    claim = claim.eq("status", "running");
+    claim = result.started_at
+      ? claim.eq("started_at", result.started_at)
+      : claim.is("started_at", null);
+  }
+  const { data, error } = await claim.select("id").maybeSingle();
+  if (error) throw error;
+  if (data) return claimedAt;
+
+  const { data: latest, error: latestError } = await db.from("style_extraction_results")
+    .select("status, started_at")
+    .eq("id", result.id)
+    .maybeSingle();
+  if (latestError) throw latestError;
+  if (!latest || latest.status === "completed" || latest.status === "failed") return null;
+  throw new DbJobDeferredError(
+    new Date(Date.now() + STYLE_ANALYSIS_DUPLICATE_RETRY_MS).toISOString(),
+    "style_analysis_claim_raced",
+  );
+}
+
 export async function createProjectStyleExtractionRun(
   db: Db,
   args: {
@@ -287,11 +349,16 @@ export async function createProjectStyleExtractionRun(
     if (stored.text.length > MAX_SOURCE_CHARACTERS) {
       return { ok: false as const, filename: doc.filename, detail: `A selected document exceeds the ${MAX_SOURCE_CHARACTERS.toLocaleString()}-character analysis limit.` };
     }
-    return { ok: true as const, doc, text: stored.text };
+    return {
+      ok: true as const,
+      doc,
+      text: stored.text,
+      inputHash: createHash("sha256").update(stored.text, "utf8").digest("hex"),
+    };
   }));
   const rejected = sourceRows.find((row) => !row.ok);
   if (rejected && !rejected.ok) return { ok: false, kind: "conflict", detail: rejected.detail };
-  const sources = sourceRows as { ok: true; doc: typeof docs[number]; text: string }[];
+  const sources = sourceRows as { ok: true; doc: typeof docs[number]; text: string; inputHash: string }[];
 
   const repetitions = axes.includes("vanilla") ? configuredVanillaRepetitions() : 1;
   const runId = randomUUID();
@@ -313,12 +380,13 @@ export async function createProjectStyleExtractionRun(
   });
   if (runError) return { ok: false, kind: "error", error: runError };
 
-  const rows = sources.flatMap(({ doc }) => axes.flatMap((axis) =>
+  const rows = sources.flatMap(({ doc, inputHash }) => axes.flatMap((axis) =>
     Array.from({ length: axis === "vanilla" ? repetitions : 1 }, (_, index) => ({
       id: randomUUID(),
       run_id: runId,
       document_id: doc.id,
       document_version_id: doc.current_version_id!,
+      input_hash: inputHash,
       axis,
       repetition: index + 1,
       status: "queued",
@@ -385,7 +453,7 @@ export async function getProjectStyleExtractionRun(
   if (error) return internalFailure(error);
   if (!run) return failure("not_found", "Analysis not found.");
   const { data: rows, error: rowsError } = await db.from("style_extraction_results")
-    .select("id, document_id, document_version_id, axis, repetition, status, model_id, model_parameters, prompt_version, phonetic_artifact_id, phonetic_status, raw_result, input_tokens, output_tokens, cost_usd, cost_status, duration_ms, error_code, started_at, completed_at, created_at")
+    .select("id, document_id, document_version_id, axis, repetition, status, model_id, model_parameters, prompt_version, input_hash, parsed_result, parse_status, parse_error_code, phonetic_artifact_id, phonetic_status, raw_result, input_tokens, output_tokens, cost_usd, cost_status, duration_ms, error_code, started_at, completed_at, created_at")
     .eq("run_id", args.runId)
     .order("created_at", { ascending: true });
   if (rowsError) return internalFailure(rowsError);
@@ -499,7 +567,7 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
   const resultId = typeof job.payload.resultId === "string" ? job.payload.resultId : "";
   if (!resultId) return;
   const { data: result, error } = await db.from("style_extraction_results")
-    .select("id, run_id, document_id, document_version_id, axis, repetition, status, model_id, model_parameters")
+    .select("id, run_id, document_id, document_version_id, axis, repetition, status, started_at, model_id, model_parameters, input_hash")
     .eq("id", resultId)
     .maybeSingle();
   if (error) throw error;
@@ -512,11 +580,12 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
   if (runError) throw runError;
   if (!run) return;
 
-  const now = new Date().toISOString();
-  const { error: runningUpdateError } = await db.from("style_extraction_results").update({
-    status: "running", started_at: now, error_code: null, updated_at: now,
-  }).eq("id", resultId);
-  if (runningUpdateError) throw runningUpdateError;
+  const claimedAt = await claimStyleExtractionResult(db, {
+    id: resultId,
+    status: result.status as string,
+    started_at: (result.started_at as string | null) ?? null,
+  });
+  if (!claimedAt) return;
 
   try {
     const stored = await readStoredDocumentText(db, {
@@ -528,8 +597,16 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
     if (!stored || stored.status !== "ready" || !stored.text?.trim()) {
       const { error: failureUpdateError } = await db.from("style_extraction_results").update({
         status: "failed", error_code: "source_text_unavailable", completed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-      }).eq("id", resultId);
+      }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
       if (failureUpdateError) throw failureUpdateError;
+      return;
+    }
+    const actualInputHash = createHash("sha256").update(stored.text, "utf8").digest("hex");
+    if (result.input_hash && result.input_hash !== actualInputHash) {
+      const { error: hashFailureError } = await db.from("style_extraction_results").update({
+        status: "failed", error_code: "source_hash_mismatch", completed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
+      if (hashFailureError) throw hashFailureError;
       return;
     }
     let phonetic: PhoneticArtifact | undefined;
@@ -543,7 +620,7 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
         phonetic_artifact_id: phonetic.id,
         phonetic_status: phonetic.status === "ready" ? "ready" : "unavailable",
         updated_at: new Date().toISOString(),
-      }).eq("id", resultId);
+      }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
       if (phoneticStatusError) throw phoneticStatusError;
     }
 
@@ -556,7 +633,7 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
     if (!projectAccess.ok || !can(projectAccess.projectRole, "content.edit")) {
       const { error: failureUpdateError } = await db.from("style_extraction_results").update({
         status: "failed", error_code: "project_access_revoked", completed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-      }).eq("id", resultId);
+      }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
       if (failureUpdateError) throw failureUpdateError;
       return;
     }
@@ -578,9 +655,18 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
       apiKeys,
       abortSignal: AbortSignal.timeout(180_000),
     });
+    const parsed = parseAndVerifyStyleAnalysis(completion.text, stored.text, {
+      resultId,
+      documentId: result.document_id as string,
+      documentVersionId: result.document_version_id as string,
+      axis,
+    });
     const { error: saveError } = await db.from("style_extraction_results").update({
       status: "completed",
       raw_result: completion.text,
+      parsed_result: parsed.status === "valid" ? parsed.parsed : null,
+      parse_status: parsed.status,
+      parse_error_code: parsed.status === "invalid" ? parsed.errorCode : null,
       input_tokens: completion.usage.inputTokens,
       output_tokens: completion.usage.outputTokens,
       cost_usd: null,
@@ -593,7 +679,7 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
       error_code: null,
       completed_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    }).eq("id", resultId);
+    }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
     if (saveError) throw saveError;
     await updateRunTimestamp(db, result.run_id as string);
   } catch (error) {
@@ -601,7 +687,7 @@ export async function handleStyleExtractionAnalyze(db: Db, job: DbJob): Promise<
     // turn a persisted success back into queued work and pay for it twice.
     const { error: resetError } = await db.from("style_extraction_results").update({
       status: "queued", error_code: "analysis_retrying", duration_ms: null, updated_at: new Date().toISOString(),
-    }).eq("id", resultId).eq("status", "running");
+    }).eq("id", resultId).eq("status", "running").eq("started_at", claimedAt);
     if (resetError) throw new AggregateError([error, resetError], "Analysis failed and its retry state could not be recorded.");
     throw error;
   }
@@ -615,14 +701,18 @@ export async function markStyleExtractionAnalyzeFailed(db: Db, job: DbJob): Prom
     .eq("id", resultId)
     .maybeSingle();
   if (readError) throw readError;
-  if (result?.status === "completed") return;
-  const { error: updateError } = await db.from("style_extraction_results").update({
+  if (!result || result.status === "completed" || result.status === "failed") return;
+  let failureUpdate = db.from("style_extraction_results").update({
     status: "failed",
     error_code: "analysis_failed",
     duration_ms: result?.started_at ? Math.max(0, Date.now() - Date.parse(result.started_at as string)) : null,
     completed_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  }).eq("id", resultId);
+  }).eq("id", resultId).eq("status", result.status as string);
+  failureUpdate = result.started_at
+    ? failureUpdate.eq("started_at", result.started_at as string)
+    : failureUpdate.is("started_at", null);
+  const { data: failed, error: updateError } = await failureUpdate.select("id").maybeSingle();
   if (updateError) throw updateError;
-  if (result?.run_id) await updateRunTimestamp(db, result.run_id as string);
+  if (failed && result.run_id) await updateRunTimestamp(db, result.run_id as string);
 }

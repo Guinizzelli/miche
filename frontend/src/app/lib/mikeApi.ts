@@ -1643,6 +1643,31 @@ export type ProjectStyleAxis =
     | "finesse_lexicale"
     | "interactions_stylistiques";
 
+export type VerifiedProjectStyleEvidence = {
+    quote: string;
+    document_id: string;
+    document_version_id: string;
+    offset_unit: "unicode_codepoint";
+    offsets: Array<{ start_char: number; end_char: number }>;
+    offsets_truncated: boolean;
+};
+
+export type VerifiedProjectStyleAnalysis = {
+    summary: string;
+    limitations: string[];
+    observations: Array<{
+        observation_id: string;
+        dimension: string | null;
+        fact: string;
+        exact_excerpts: VerifiedProjectStyleEvidence[];
+        plausible_effect: string;
+        conditions: string[];
+        counterexamples: string[];
+        confidence: "low" | "medium" | "high";
+        limitations: string[];
+    }>;
+};
+
 export type ProjectStyleExtractionResult = {
     id: string;
     document_id: string;
@@ -1653,6 +1678,10 @@ export type ProjectStyleExtractionResult = {
     repetition: number;
     status: "queued" | "running" | "completed" | "failed";
     raw_result: string | null;
+    input_hash: string | null;
+    parsed_result: VerifiedProjectStyleAnalysis | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unverified_excerpt" | null;
     input_tokens: number | null;
     output_tokens: number | null;
     cost_usd: number | string | null;

@@ -1699,6 +1699,10 @@ create table if not exists public.style_extraction_results (
   phonetic_artifact_id uuid references public.style_phonetic_artifacts(id) on delete set null,
   phonetic_status text not null default 'not_required' check (phonetic_status in ('not_required', 'pending', 'ready', 'unavailable')),
   raw_result text,
+  input_hash text,
+  parsed_result jsonb,
+  parse_status text not null default 'not_attempted' check (parse_status in ('not_attempted', 'valid', 'invalid')),
+  parse_error_code text,
   input_tokens integer,
   output_tokens integer,
   cost_usd numeric(14, 8),
@@ -1710,6 +1714,10 @@ create table if not exists public.style_extraction_results (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (run_id, document_id, document_version_id, axis, repetition),
+  check ((parse_status = 'not_attempted' and parsed_result is null and parse_error_code is null)
+    or (parse_status = 'valid' and parsed_result is not null and parse_error_code is null)
+    or (parse_status = 'invalid' and parsed_result is null
+      and parse_error_code in ('invalid_json', 'invalid_schema', 'unverified_excerpt'))),
   check ((status = 'completed' and raw_result is not null and error_code is null)
     or (status <> 'completed'))
 );
@@ -12699,5 +12707,6 @@ insert into public.schema_migrations (filename) values
   ('20261120_01_add_minimax_user_api_key_provider.sql'),
   ('20261120_02_project_notes.sql'),
   ('20261120_03_canvas_pipelex.sql'),
-  ('20261125_01_project_style_extractions.sql')
+  ('20261125_01_project_style_extractions.sql'),
+  ('20261125_02_structured_style_evidence.sql')
 on conflict (filename) do nothing;

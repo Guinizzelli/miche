@@ -38,6 +38,12 @@ function durationLabel(value: number | null) {
     return value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(1)} s`;
 }
 
+function confidenceLabel(value: "low" | "medium" | "high") {
+    if (value === "high") return "Observation bien étayée dans ce texte";
+    if (value === "medium") return "Observation plausible dans ce texte";
+    return "Observation fragile dans ce texte";
+}
+
 export function ProjectStyleExtractionModal({
     open,
     onClose,
@@ -272,11 +278,30 @@ export function ProjectStyleExtractionModal({
                                                     {result.status === "queued" ? "En attente" : result.status === "running" ? "En cours" : result.status === "failed" ? "Échec" : "Terminé"}
                                                 </span>
                                             </div>
-                                            {result.status === "failed" && <p className="mt-1 text-xs text-red-700">{result.error_code === "phonemizer_unavailable" ? "Phonemizer ou eSpeak-NG n’est pas installé/configuré." : result.error_code === "source_text_unavailable" ? "Le texte source n’est plus accessible ou prêt." : "L’appel a échoué après les tentatives automatiques."}</p>}
+                                            {result.status === "failed" && <p className="mt-1 text-xs text-red-700">{result.error_code === "phonemizer_unavailable" ? "Phonemizer ou eSpeak-NG n’est pas installé/configuré." : result.error_code === "source_text_unavailable" ? "Le texte source n’est plus accessible ou prêt." : result.error_code === "source_hash_mismatch" ? "Le texte source ne correspond plus à l’empreinte enregistrée; analyse arrêtée." : "L’appel a échoué après les tentatives automatiques."}</p>}
                                             {result.status === "completed" && <p className="mt-1 text-xs text-gray-500">{[durationLabel(result.duration_ms), result.input_tokens != null || result.output_tokens != null ? `${result.input_tokens ?? "?"} → ${result.output_tokens ?? "?"} tokens` : null, "coût non fourni par le fournisseur"].filter(Boolean).join(" · ")}</p>}
                                             {result.status === "completed" && result.phonetic_status === "unavailable" && <p className="mt-1 text-xs text-amber-700">Analyse réalisée sans données phonétiques locales.</p>}
+                                            {result.parse_status === "invalid" && <p className="mt-2 text-xs text-amber-700">La réponse est conservée, mais son format ou ses citations n’ont pas pu être validés. Elle ne sera pas utilisée pour construire un profil.</p>}
+                                            {result.parsed_result && <div className="mt-3 space-y-3 rounded-lg bg-app-surface-active/40 px-3 py-3">
+                                                <p className="text-sm leading-relaxed text-gray-800">{result.parsed_result.summary}</p>
+                                                {result.parsed_result.observations.map((observation) => (
+                                                    <div key={observation.observation_id} className="border-t border-gray-200/80 pt-2">
+                                                        <p className="text-sm font-medium text-gray-800">{observation.fact}</p>
+                                                        {observation.dimension && <p className="mt-1 text-xs text-gray-500">Dimension {observation.dimension}</p>}
+                                                        {observation.plausible_effect && <p className="mt-1 text-sm leading-relaxed text-gray-700">Effet possible : {observation.plausible_effect}</p>}
+                                                        <ul className="mt-2 space-y-1">
+                                                            {observation.exact_excerpts.map((evidence, index) => <li key={`${observation.observation_id}-${index}`} className="border-l-2 border-gray-300 pl-2 text-sm italic text-gray-700">« {evidence.quote} »</li>)}
+                                                        </ul>
+                                                        {observation.conditions.length > 0 && <p className="mt-2 text-xs text-gray-600">Conditions : {observation.conditions.join(" · ")}</p>}
+                                                        {observation.counterexamples.length > 0 && <p className="mt-1 text-xs text-gray-600">Contre-exemples : {observation.counterexamples.join(" · ")}</p>}
+                                                        <p className="mt-1 text-xs text-gray-500">{confidenceLabel(observation.confidence)}</p>
+                                                        {observation.limitations.length > 0 && <p className="mt-1 text-xs text-gray-500">Limites : {observation.limitations.join(" · ")}</p>}
+                                                    </div>
+                                                ))}
+                                                {result.parsed_result.limitations.length > 0 && <p className="text-xs text-gray-500">Limites générales : {result.parsed_result.limitations.join(" · ")}</p>}
+                                            </div>}
                                             {result.raw_result && <details className="group mt-2">
-                                                <summary className="cursor-pointer text-xs text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2">Lire l’analyse</summary>
+                                                <summary className="cursor-pointer text-xs text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2">{result.parsed_result ? "Réponse brute" : "Lire l’analyse brute"}</summary>
                                                 <div className="mt-2 whitespace-pre-wrap rounded-lg bg-app-surface-active/60 px-3 py-2 text-sm leading-relaxed text-gray-800">{result.raw_result}</div>
                                             </details>}
                                         </article>
