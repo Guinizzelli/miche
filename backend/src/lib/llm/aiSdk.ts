@@ -896,7 +896,12 @@ export async function streamAiSdk(
   }
 }
 
-export async function completeAiSdkText(
+export type CompletionUsage = {
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
+export async function completeAiSdkTextWithUsage(
   params: {
     systemPrompt?: string;
     user: string;
@@ -904,7 +909,7 @@ export async function completeAiSdkText(
     abortSignal?: AbortSignal;
   },
   config: AiSdkAdapterConfig,
-): Promise<string> {
+): Promise<{ text: string; usage: CompletionUsage }> {
   const { generateText, wrapLanguageModel } = await import("ai");
   const reasoning =
     config.supportsReasoning === false
@@ -939,7 +944,31 @@ export async function completeAiSdkText(
     // whose key was sent recorded on it for the reporting level.
     throw withKeySource(error, config.keySource, config.provider);
   }
-  return result.text;
+  return {
+    text: result.text,
+    usage: {
+      inputTokens:
+        typeof result.usage.inputTokens === "number"
+          ? result.usage.inputTokens
+          : null,
+      outputTokens:
+        typeof result.usage.outputTokens === "number"
+          ? result.usage.outputTokens
+          : null,
+    },
+  };
+}
+
+export async function completeAiSdkText(
+  params: {
+    systemPrompt?: string;
+    user: string;
+    maxTokens?: number;
+    abortSignal?: AbortSignal;
+  },
+  config: AiSdkAdapterConfig,
+): Promise<string> {
+  return (await completeAiSdkTextWithUsage(params, config)).text;
 }
 
 /**
