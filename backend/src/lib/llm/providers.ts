@@ -1,6 +1,7 @@
 import {
   aiSdkFetch,
   completeAiSdkText,
+  completeAiSdkTextWithUsage,
   streamAiSdk,
   type AiSdkAdapterConfig,
 } from "./aiSdk";
@@ -939,6 +940,18 @@ export async function completeWithProvider(
   params: CompleteProviderParams,
 ): Promise<string> {
   return completeAiSdkText(
+    params,
+    await createProviderAdapter(params.model, params.apiKeys),
+  );
+}
+
+export async function completeWithProviderUsage(
+  params: CompleteProviderParams,
+): Promise<{
+  text: string;
+  usage: { inputTokens: number | null; outputTokens: number | null };
+}> {
+  return completeAiSdkTextWithUsage(
     params,
     await createProviderAdapter(params.model, params.apiKeys),
   );
