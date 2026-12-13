@@ -1636,6 +1636,330 @@ export async function listProjectNotes(projectId: string): Promise<ProjectNote[]
     return apiRequest<ProjectNote[]>("projects.manage", `/projects/${projectId}/notes`);
 }
 
+export type ProjectStyleAxis =
+    | "vanilla"
+    | "styleprism"
+    | "musicalite"
+    | "finesse_lexicale"
+    | "interactions_stylistiques";
+
+export type VerifiedProjectStyleEvidence = {
+    quote: string;
+    document_id: string;
+    document_version_id: string;
+    offset_unit: "unicode_codepoint";
+    offsets: Array<{ start_char: number; end_char: number }>;
+    offsets_truncated: boolean;
+};
+
+export type VerifiedProjectStyleAnalysis = {
+    summary: string;
+    limitations: string[];
+    observations: Array<{
+        observation_id: string;
+        dimension: string | null;
+        fact: string;
+        exact_excerpts: VerifiedProjectStyleEvidence[];
+        plausible_effect: string;
+        conditions: string[];
+        counterexamples: string[];
+        confidence: "low" | "medium" | "high";
+        limitations: string[];
+    }>;
+};
+
+export type ProjectStyleExtractionResult = {
+    id: string;
+    document_id: string;
+    document_name: string;
+    document_version_id: string;
+    axis: ProjectStyleAxis;
+    axis_label: string;
+    repetition: number;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    input_hash: string | null;
+    parsed_result: VerifiedProjectStyleAnalysis | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unverified_excerpt" | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    cost_usd: number | string | null;
+    cost_status: "unavailable" | "estimated" | "provider_reported";
+    phonetic_status: "not_required" | "pending" | "ready" | "unavailable";
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleExtractionRun = {
+    id: string;
+    status: "queued" | "running" | "partial" | "completed" | "failed";
+    model_id: string;
+    prompt_version: string;
+    vanilla_repetitions: number;
+    counts: { queued: number; running: number; completed: number; failed: number };
+    results: ProjectStyleExtractionResult[];
+    profiles: ProjectStyleProfileSynthesis[];
+};
+
+export type ProjectStyleProfile = {
+    summary: string;
+    rules: Array<{
+        id: string;
+        instruction: string;
+        conditions: string[];
+        intensity: "low" | "medium" | "high";
+        exceptions: string[];
+        confidence: "low" | "medium" | "high";
+        evidence_refs: string[];
+        scope: string;
+    }>;
+    contradictions: Array<{ description: string; evidence_refs: string[] }>;
+    limitations: string[];
+    evidence_refs: string[];
+};
+
+export type ProjectStyleProfileSynthesis = {
+    id: string;
+    axis: ProjectStyleAxis;
+    model_id: string;
+    prompt_version: string;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    parsed_result: ProjectStyleProfile | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unknown_evidence_ref" | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+    completed_at: string | null;
+};
+
+export type ProjectStyleDraft = {
+    id: string;
+    mode: "instruction" | "draft";
+    status: "completed" | "failed";
+    original_input: string;
+    input_hash: string;
+    v0_text: string | null;
+    raw_result: string | null;
+    content_constraints: string[];
+    uncertainties: string[];
+    model_id: string | null;
+    prompt_version: string;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleDraftSummary = Pick<ProjectStyleDraft,
+    "id" | "mode" | "status" | "model_id" | "prompt_version" | "duration_ms" | "error_code" | "created_at">
+    & { preview: string };
+
+export type ProjectStyleDraftProfileSet = {
+    extraction_run_id: string;
+    corpus_hash: string;
+    model_id: string;
+    prompt_version: string;
+    axes: ProjectStyleAxis[];
+    latest_created_at: string;
+};
+
+export type ProjectStyleDraftV1Pass = {
+    id: string;
+    axis: ProjectStyleAxis;
+    axis_label: string;
+    pass_index: number;
+    status: "queued" | "running" | "awaiting_selection" | "completed" | "failed";
+    input_text: string | null;
+    recipe_snapshot: Record<string, unknown>;
+    authentic_examples: Array<{ rule_id: string; observation_id: string; quote: string }>;
+    diagnosis: null | {
+        overall_assessment: string;
+        recommendation: "rewrite" | "keep";
+        issues: Array<{
+            issue_id: string;
+            span_id: string;
+            quote: string;
+            diagnosis: string;
+            suggested_direction: string;
+            related_rule_ids: string[];
+            priority: "low" | "medium" | "high";
+        }>;
+        preserve: string[];
+    };
+    variants: Array<{
+        id: "variant_1" | "variant_2";
+        text: string;
+        changes_issue_ids: string[];
+        rationale: string;
+        content_integrity: "preserved" | "needs_review";
+    }>;
+    selected_variant_id: string | null;
+    selected_text: string | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number | null;
+    error_code: string | null;
+};
+
+export type ProjectStyleDraftV1 = {
+    id: string;
+    source_draft_id: string;
+    status: "queued" | "running" | "awaiting_selection" | "completed" | "failed";
+    model_id: string;
+    profile_model_id: string;
+    profile_prompt_version: string;
+    profile_extraction_run_id: string;
+    profile_corpus_hash: string;
+    selected_axes: ProjectStyleAxis[];
+    current_pass_index: number;
+    current_text: string;
+    emphasize_musicality: boolean;
+    prompt_version: string;
+    error_code: string | null;
+    created_at: string;
+    updated_at: string;
+    passes: ProjectStyleDraftV1Pass[];
+};
+
+export type ProjectStyleDraftV1Summary = Pick<ProjectStyleDraftV1,
+    "id" | "status" | "selected_axes" | "current_pass_index" | "model_id" | "created_at" | "updated_at" | "error_code">;
+
+export type ProjectStyleExtractionSummary = {
+    id: string;
+    created_at: string;
+    model_id: string;
+    status: ProjectStyleExtractionRun["status"];
+    counts: ProjectStyleExtractionRun["counts"];
+};
+
+export async function createProjectStyleExtraction(payload: {
+    projectId: string;
+    documentIds: string[];
+    axes: ProjectStyleAxis[];
+    model?: string;
+}): Promise<{ id: string; queued: number; failed: number; model_id: string }> {
+    const { projectId, documentIds, axes, model } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document_ids: documentIds, axes, model }),
+    });
+}
+
+export async function getProjectStyleExtraction(
+    projectId: string,
+    runId: string,
+): Promise<ProjectStyleExtractionRun> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}`);
+}
+
+export async function listProjectStyleExtractions(
+    projectId: string,
+): Promise<ProjectStyleExtractionSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`);
+}
+
+export async function retryProjectStyleExtraction(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/retry`, {
+        method: "POST",
+    });
+}
+
+export async function createProjectStyleProfiles(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number; reused: number; unavailable_axes: ProjectStyleAxis[] }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/profiles`, {
+        method: "POST",
+    });
+}
+
+export async function createProjectStyleDraft(payload: {
+    projectId: string;
+    mode: ProjectStyleDraft["mode"];
+    input: string;
+}): Promise<ProjectStyleDraft> {
+    const { projectId, ...body } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+export async function listProjectStyleDrafts(projectId: string): Promise<ProjectStyleDraftSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`);
+}
+
+export async function getProjectStyleDraft(projectId: string, draftId: string): Promise<ProjectStyleDraft> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts/${draftId}`);
+}
+
+export async function listProjectStyleDraftProfileSets(projectId: string): Promise<ProjectStyleDraftProfileSet[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-draft-profiles`);
+}
+
+export async function createProjectStyleDraftV1(payload: {
+    projectId: string;
+    draftId: string;
+    profileCorpusHash: string;
+    profileModelId: string;
+    profilePromptVersion: string;
+    profileExtractionRunId: string;
+    axes: ProjectStyleAxis[];
+    emphasizeMusicality: boolean;
+}): Promise<ProjectStyleDraftV1> {
+    const { projectId, draftId, profileCorpusHash, profileModelId, profilePromptVersion, profileExtractionRunId, axes, emphasizeMusicality } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts/${draftId}/v1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            profile_corpus_hash: profileCorpusHash,
+            profile_model_id: profileModelId,
+            profile_prompt_version: profilePromptVersion,
+            profile_extraction_run_id: profileExtractionRunId,
+            axes,
+            emphasize_musicality: emphasizeMusicality,
+        }),
+    });
+}
+
+export async function getProjectStyleDraftV1(projectId: string, runId: string): Promise<ProjectStyleDraftV1> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-draft-v1/${runId}`);
+}
+
+export async function listProjectStyleDraftV1Runs(projectId: string, draftId: string): Promise<ProjectStyleDraftV1Summary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts/${draftId}/v1`);
+}
+
+export async function selectProjectStyleDraftV1Variant(payload: {
+    projectId: string;
+    runId: string;
+    passId: string;
+    variantId: "original" | "variant_1" | "variant_2";
+}): Promise<ProjectStyleDraftV1> {
+    const { projectId, runId, passId, variantId } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-draft-v1/${runId}/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pass_id: passId, variant_id: variantId }),
+    });
+}
+
+export async function retryProjectStyleDraftV1(projectId: string, runId: string): Promise<ProjectStyleDraftV1> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-draft-v1/${runId}/retry`, { method: "POST" });
+}
+
 export async function createProjectNote(payload: {
     projectId: string;
     title: string;
