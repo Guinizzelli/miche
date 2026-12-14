@@ -24,7 +24,7 @@ const AXIS_PROFILE_INSTRUCTIONS: Record<StyleAxis, string> = {
   interactions_stylistiques: "Ne retiens que les cooccurrences et arbitrages où plusieurs choix contribuent ensemble à un effet.",
 };
 
-const styleProfileSchema = z.object({
+export const verifiedStyleProfileSchema = z.object({
   summary: z.string().min(1).max(5_000),
   rules: z.array(z.object({
     id: z.string().min(1).max(80),
@@ -44,7 +44,7 @@ const styleProfileSchema = z.object({
   evidence_refs: z.array(z.string().min(1).max(100)).min(1).max(100),
 }).strict();
 
-export type VerifiedStyleProfile = z.infer<typeof styleProfileSchema>;
+export type VerifiedStyleProfile = z.infer<typeof verifiedStyleProfileSchema>;
 
 type ProfileInput = {
   schema: "meta.axis.input.v1";
@@ -68,7 +68,7 @@ function parseAndVerifyStyleProfile(raw: string, allowedEvidenceRefs: ReadonlySe
   } catch {
     return { ok: false, errorCode: "invalid_json" };
   }
-  const parsed = styleProfileSchema.safeParse(decoded);
+  const parsed = verifiedStyleProfileSchema.safeParse(decoded);
   if (!parsed.success) return { ok: false, errorCode: "invalid_schema" };
   const references = [
     ...parsed.data.evidence_refs,
@@ -284,6 +284,11 @@ export async function createProjectStyleProfiles(
     let existing = await findProfileRow(db, key);
     if ((existing?.status === "completed" && existing.parse_status === "valid")
       || existing?.status === "queued" || existing?.status === "running") {
+      const { error: sourceRunError } = await db.from("style_profile_syntheses").update({
+        extraction_run_id: args.runId,
+        updated_at: new Date().toISOString(),
+      }).eq("id", existing.id as string);
+      if (sourceRunError) return internalFailure(sourceRunError);
       reused += 1;
       continue;
     }
@@ -293,7 +298,8 @@ export async function createProjectStyleProfiles(
       const { data: reset, error } = await db.from("style_profile_syntheses").update({
         status: "queued", raw_result: null, parsed_result: null, input_tokens: null, output_tokens: null,
         parse_status: "not_attempted", parse_error_code: null,
-        duration_ms: null, error_code: null, started_at: null, completed_at: null, updated_at: now,
+        duration_ms: null, error_code: null, started_at: null, completed_at: null,
+        extraction_run_id: args.runId, updated_at: now,
       }).eq("id", existing.id as string).eq("status", existing.status as string).select("id").maybeSingle();
       if (error) return internalFailure(error);
       if (!reset) {
@@ -307,6 +313,7 @@ export async function createProjectStyleProfiles(
       const { error } = await db.from("style_profile_syntheses").insert({
         id: profileId,
         project_id: args.projectId,
+        extraction_run_id: args.runId,
         corpus_hash: key.corpusHash,
         axis,
         user_id: args.userId,

@@ -78,5 +78,16 @@ export {
   listProjectStyleDraftV0,
 } from "./projects.styleDrafts";
 
+export {
+  createProjectStyleDraftV1,
+  getProjectStyleDraftV1,
+  listProjectStyleDraftProfileSets,
+  listProjectStyleDraftV1Runs,
+  markStyleDraftV1PassFailed,
+  retryProjectStyleDraftV1,
+  selectProjectStyleDraftV1Variant,
+  handleStyleDraftV1Pass,
+} from "./projects.styleDraftsV1";
+
 export { deleteProjectsByIds } from "./projects.lifecycle";
 export { buildProjectExportManifest, projectManifestFilename } from "./projects.export";
