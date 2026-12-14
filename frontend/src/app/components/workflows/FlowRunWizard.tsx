@@ -5,8 +5,7 @@ import { X } from "lucide-react";
 import type { FlowConfig, FlowStep, HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
 import { FileDirectory } from "@/app/components/shared/FileDirectory";
 import { useDirectoryData } from "@/app/components/shared/useDirectoryData";
-import { useI18n } from "@/app/i18n/I18nProvider";
-import { useUserProfile } from "@/contexts/UserProfileContext";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { getModelProvider, isModelAvailable, providerLabel } from "@/app/lib/modelAvailability";
 import {
     convertWorkflowHtmlToPdf,
@@ -16,8 +15,10 @@ import {
     uploadProjectDocument,
     updateWorkflowRunInputs,
     streamWorkflowRunExecute,
-    updateWorkflow,
+    updateCanvasWorkflow,
+    getProjectDirectoryLevel,
 } from "@/app/lib/mikeApi";
+import type { Document } from "@/app/components/shared/types";
 
 type StepId = 1 | 2 | 3;
 const FLOW_DEFAULT_PROMPT_MODEL = "gpt-6.1-sol";
@@ -207,7 +208,6 @@ function safeDownloadName(value: string, fallback: string) {
 }
 
 export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: Props) {
-    const { t } = useI18n();
     const { profile } = useUserProfile();
     const [step, setStep] = useState<StepId>(1);
     const { loading, projects } = useDirectoryData(open);
@@ -218,6 +218,8 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
     const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
     const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
+    const [projectDocuments, setProjectDocuments] = useState<Document[]>([]);
+    const [projectDocumentsLoading, setProjectDocumentsLoading] = useState(false);
     const [noDocMode, setNoDocMode] = useState(false);
     const [choice, setChoice] = useState<string>("");
     const [running, setRunning] = useState(false);
@@ -233,6 +235,20 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     const [fullResultSnapshot, setFullResultSnapshot] = useState("");
     const [pipelexStatuses, setPipelexStatuses] = useState<PipelexStatusEvent[]>([]);
     const [currentRunId, setCurrentRunId] = useState("");
+
+    useEffect(() => {
+        let active = true;
+        if (!selectedProjectId) {
+            setProjectDocuments([]);
+            return;
+        }
+        setProjectDocumentsLoading(true);
+        getProjectDirectoryLevel(selectedProjectId, { limit: 200 })
+            .then((result) => { if (active) setProjectDocuments(result.documents); })
+            .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Impossible de charger les documents du projet."); })
+            .finally(() => { if (active) setProjectDocumentsLoading(false); });
+        return () => { active = false; };
+    }, [selectedProjectId]);
     const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
     const [templateProjectId, setTemplateProjectId] = useState("");
     const [htmlTemplates, setHtmlTemplates] = useState<HtmlTemplateDocument[]>([]);
@@ -322,7 +338,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
     if (!open) return null;
 
     const project = projects.find((p) => p.id === selectedProjectId) ?? null;
-    const directoryProjects = project ? [project] : [];
+    const selectedDocuments = projectDocuments.filter((document) => selectedDocIds.has(document.id));
 
     const choices = selection?.config?.choices ?? [];
     const selectionPrompt = selection?.config?.prompt ?? "Select an option.";
@@ -351,7 +367,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
         setHtmlTemplateError("");
         setTemplateSaving(true);
         try {
-            await updateWorkflow(workflowId, { flow_config: effectiveFlow });
+            await updateCanvasWorkflow(workflowId, { flow_config: effectiveFlow });
         } catch (err) {
             setHtmlTemplateError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -386,7 +402,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                 return;
             }
             setSelectedHtmlTemplateId(nextTemplate.id);
-            await updateWorkflow(workflowId, {
+            await updateCanvasWorkflow(workflowId, {
                 flow_config: {
                     ...flow,
                     html_template_document_id: nextTemplate.id,
@@ -433,7 +449,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
 
         try {
             // 0) Persist latest flow config so execution uses current canvas state.
-            await updateWorkflow(workflowId, { flow_config: effectiveFlow });
+            await updateCanvasWorkflow(workflowId, { flow_config: effectiveFlow });
 
             // 1) Create run
             const runRow = await createWorkflowRun({
@@ -697,17 +713,11 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                                 </select>
 
                                 <FileDirectory
-                                    standaloneDocs={[]}
-                                    directoryProjects={directoryProjects}
-                                    loading={loading}
-                                    selectedIds={selectedDocIds}
-                                    onChange={(next) => {
-                                        setSelectedDocIds(next);
-                                    }}
-                                    allowMultiple
-                                    forceExpanded
-                                    emptyMessage="Aucun document pour l’instant"
-                                    heading="Documents"
+                                    documents={projectDocuments}
+                                    loading={loading || projectDocumentsLoading}
+                                    selectedDocuments={selectedDocuments}
+                                    onChange={(next) => setSelectedDocIds(new Set(next.map((document) => document.id)))}
+                                    showTabs={false}
                                 />
                             </div>
                         )}
@@ -1010,7 +1020,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         {(previewPromptFromFlow(flow, choice || "") || promptStep?.config?.prompt_md) && (
                             <div className="mt-4">
                                 <p className="text-xs font-medium text-gray-500 mb-1">
-                                    {t("flow.run.prompt_from_workflow")}
+                                    Prompt défini dans le workflow
                                 </p>
                                 <pre className="whitespace-pre-wrap rounded-md border border-gray-200 bg-white p-3 font-mono text-xs text-gray-600 dark:border-white/10 dark:bg-[#181817] dark:text-neutral-300">
                                     {previewPromptFromFlow(flow, choice || "") || promptStep?.config?.prompt_md}
@@ -1019,7 +1029,7 @@ export function FlowRunWizard({ open, onClose, workflowId, flow, onRunSaved }: P
                         )}
                         {responseVar && (
                             <p className="mt-2 text-xs text-gray-400 dark:text-neutral-500">
-                                {t("flow.run.response_shows_variable")}{" "}
+                                Le résultat affiche la variable{" "}
                                 <code>{responseVar}</code>.
                             </p>
                         )}

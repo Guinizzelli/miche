@@ -1,44 +1,63 @@
-FROM node:22-bookworm-slim AS app
+# ponytail: single stage. LibreOffice dwarfs everything, multi-stage saves little.
+FROM node:22-slim AS app
 
+# libreoffice-convert shells out to soffice for doc conversion (see src/lib/convert.ts).
+# postgresql-client: docker-compose.yml runs db-init from this image so the
+# schema and migrations applied always belong to the same release as the code
+# (scripts/migrate.sh needs psql).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    chromium \
-    libreoffice-writer \
-    postgresql-client \
-    python3 \
-    python3-pip \
-    python3-venv \
-    bash \
+  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates python3 python3-venv chromium espeak-ng \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-
-COPY backend/package.json backend/package-lock.json ./
-RUN npm ci
-
+# .npmrc sets engine-strict: on a stale cached node:22-slim older than the
+# engines floor, `npm ci` fails here with "notsup" instead of building an
+# image that crashes at boot (MIKE-BACKEND-3R). `docker compose build --pull`
+# refreshes the base.
+COPY backend/package*.json backend/.npmrc ./
+RUN npm ci && npm cache clean --force
+COPY backend/requirements.txt ./requirements.txt
+RUN python3 -m venv /opt/docwow-venv \
+  && /opt/docwow-venv/bin/pip install --no-cache-dir -r requirements.txt \
+  && /opt/docwow-venv/bin/pip install --no-cache-dir pipelex==0.29.0
 COPY backend/ ./
-RUN npm run build \
-  && npm prune --omit=dev \
-  && npm cache clean --force
+COPY packages/contracts /packages/contracts
+# The compose db-init step (schema.sql, migrations/, scripts/migrate.sh are
+# already here) also needs the ledger-adoption script for pre-ledger volumes.
+COPY docker/db-init/adopt-ledger.sh ./docker/db-init/adopt-ledger.sh
+# Compile, then drop the build and test tooling (TypeScript, Vitest, Stryker):
+# every entrypoint runs compiled dist/ with production dependencies only.
+RUN npm run build && npm prune --omit=dev && npm cache clean --force
 
-RUN python3 -m venv /opt/mike-python \
-  && /opt/mike-python/bin/pip install --no-cache-dir \
-    pipelex==0.29.0 \
-    docwow==1.0.2
-
-ENV NODE_ENV=production \
-    DOCWOW_PYTHON_PATH=/opt/mike-python/bin/python \
-    PIPELEX_CLI_PATH=/opt/mike-python/bin/pipelex \
+# --enable-source-maps: every entrypoint in this image (API, worker,
+# sync:workflows) reports stack frames as src/*.ts lines, not dist/*.js.
+# Release identity: the product version and the commit this image was built
+# from (docs/observability.md); Sentry tags events mike@<version>+<sha12>
+# unless SENTRY_RELEASE is set. A build without them is mike@0.0.0.
+ARG MIKE_VERSION=
+ARG GIT_SHA=
+# Reporting defaults a fork's published image can bake in (both stay
+# overridable at runtime): SENTRY_DISABLED=true for a fork without its own
+# Sentry, or the fork's own backend DSN. Keep these separate from runtime
+# variables so empty Compose env_file values cannot erase the baked defaults.
+ARG SENTRY_DISABLED=
+ARG SENTRY_DSN=
+ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps \
+    DOCWOW_PYTHON_PATH=/opt/docwow-venv/bin/python \
+    PIPELEX_CLI_PATH=/opt/docwow-venv/bin/pipelex \
     PIPELEX_CANVAS_POC_DIR=/tmp \
     CHROME_PATH=/usr/bin/chromium \
-    PORT=3001
-
+    MIKE_VERSION=$MIKE_VERSION GIT_SHA=$GIT_SHA \
+    MIKE_BUILD_SENTRY_DISABLED=$SENTRY_DISABLED MIKE_BUILD_SENTRY_DSN=$SENTRY_DSN
 EXPOSE 3001
-CMD ["node", "dist/index.js"]
+CMD ["npm", "start"]
 
+# Vercel (docs/vercel.md): vercel.json builds `vercel-api` for the API
+# service, which runs scripts/vercel-start.sh (database bootstrap and
+# Supabase variable mapping) before the server. Vercel does not apply a
+# service's `command` to a container service, so the stage sets it.
 FROM app AS vercel-api
-ENV API_PATH_PREFIX=/api \
-    PORT=80
-EXPOSE 80
-CMD ["bash", "/app/scripts/hosted-start.sh"]
+CMD ["bash", "/app/scripts/vercel-start.sh", "api"]
+
+# The default target stays the plain image every other deployment uses.
+FROM app

@@ -1,730 +1,1547 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { SelectionActionsMenu } from "@/app/components/shared/SelectionActionsMenu";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-    Plus,
-    Library,
-    Table2,
-    MessageSquare,
-    Wand2,
-    User,
-    ChevronDown,
-    Check,
-    Upload,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Plus,
 } from "lucide-react";
-import { HeaderSearchBtn } from "../shared/HeaderSearchBtn";
 import {
-    listWorkflows,
-    deleteWorkflow,
-    listHiddenWorkflows,
-    hideWorkflow,
-    unhideWorkflow,
+  deleteWorkflow,
+  getWorkflowFilterOptions,
+  type WorkflowFilterOptions,
+  getWorkflowAddon,
+  importWorkflowAddon,
+  listWorkflowAddons,
 } from "@/app/lib/mikeApi";
-import type { MikeWorkflow } from "../shared/types";
-import { BUILT_IN_WORKFLOWS, BUILT_IN_IDS } from "./builtinWorkflows";
-import { DisplayWorkflowModal } from "./DisplayWorkflowModal";
+import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
+import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
+import { usePaginatedWorkflows } from "@/app/hooks/usePaginatedWorkflows";
+import { deleteTabularReviewsWithConcurrency } from "@/app/lib/deleteTabularReviewsWithConcurrency";
+import { restoreOptimisticallyDeletedRows } from "@/app/lib/optimisticRows";
+import type { Workflow, WorkflowAddon } from "../shared/types";
+import { UseWorkflowModal } from "./UseWorkflowModal";
 import { NewWorkflowModal } from "./NewWorkflowModal";
-import { ImportCanvasBlueprintModal } from "./ImportCanvasBlueprintModal";
-import { ToolbarTabs } from "../shared/ToolbarTabs";
-import { RowActions } from "../shared/RowActions";
-import { MikeIcon } from "@/components/chat/mike-icon";
-import { useAuth } from "@/contexts/AuthContext";
-import { useI18n } from "@/app/i18n/I18nProvider";
+import { TableToolbar } from "../shared/TableToolbar";
+import { RowActionMenuItems, RowActions } from "../shared/RowActions";
+import { PageHeader } from "@/app/components/shared/PageHeader";
+import { PAGE_HEADER_TITLE_CLASS } from "@/app/components/shared/pageHeaderStyles";
+import { SubfolderSvgIcon } from "@/app/components/shared/FolderSvgIcon";
+import { EmptyState } from "@/app/components/ui/empty-state";
+import { LIQUID_GLASS_HOVER_CLASS } from "@/app/components/ui/liquid-surface";
+import { PillButtonUI, TabPillButtonUI } from "@mike/ui";
+import {
+  ChatSkeuoIcon,
+  TabularReviewSkeuoIcon,
+  WorkflowSkeuoIcon,
+} from "@/app/components/shared/AppSidebarSkeuoIcons";
+import { workflowDetailPath } from "./workflowRoutes";
+import { ConfirmPopup } from "../popups/ConfirmPopup";
+import { WorkflowAddonPreviewModal } from "./WorkflowAddonPreviewModal";
+import { TableLoadMoreRow } from "@/app/components/shared/TableLoadMoreRow";
+import { userFacingApiError } from "@/app/lib/userFacingError";
+import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
+import {
+  SkeletonCheckbox,
+  SkeletonLine,
+  TABLE_CHECKBOX_CLASS,
+  rowActionSelectionIds,
+  selectedIdsAfterRangeClick,
+  selectedIdsAfterShiftClick,
+  tableTreeCellStyle,
+  TableBody,
+  TableCell,
+  TableEmptyState,
+  TableFilters,
+  TableSortFilter,
+  type TableFilterOption,
+  TableHeaderCell,
+  TableHeaderRow,
+  TablePrimaryCell,
+  TableRow,
+  TableScrollArea,
+  type TableSortDirection,
+  TableStickyCell,
+} from "../shared/TablePrimitive";
+import { AccessScopeLabel } from "../shared/AccessScopeLabel";
+import { settleBulkRequests } from "@/app/lib/bulkRequests";
+import { useIdSet } from "@/app/hooks/useIdSet";
 
-type Tab = "all" | "builtin" | "custom" | "canvas" | "hidden";
+type WorkflowListTab = "all" | "assistant" | "tabular" | "addons";
 
-const CHECK_W = "w-8 shrink-0";
-const NAME_COL_W = "w-[300px] shrink-0";
+const WORKFLOW_TABS: { id: WorkflowListTab; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "assistant", label: "Assistant" },
+  { id: "tabular", label: "Tabular" },
+  { id: "addons", label: "Add-ons" },
+];
+const WORKFLOW_TAB_IDS = WORKFLOW_TABS.map((tab) => tab.id);
 
-interface WorkflowListProps {
-    mode?: "workflows" | "canvas";
+// Public: open to the whole organization. Private: everything else, whether
+// it is its creator's alone or shared with individuals.
+type AccessFilter = "public" | "private";
+const ACCESS_FILTER_OPTIONS: TableFilterOption<AccessFilter>[] = [
+  { value: "public", label: "Public" },
+  { value: "private", label: "Private" },
+];
+
+function workflowFilterOptions(
+  values: (string | null | undefined)[],
+  labelForValue: (value: string) => string = (value) => value,
+): TableFilterOption<string>[] {
+  return Array.from(
+    new Set(
+      values
+        .map((value) => value?.trim())
+        .filter((value): value is string => !!value),
+    ),
+  )
+    .sort((a, b) => a.localeCompare(b))
+    .map((value) => ({ value, label: labelForValue(value) }));
 }
 
-export function WorkflowList({ mode = "workflows" }: WorkflowListProps) {
-    const router = useRouter();
-    const searchParams = useSearchParams();
-    const { user } = useAuth();
-    const { t } = useI18n();
-    const isCanvasPage = mode === "canvas";
-    const TABS: { id: Tab; label: string }[] = [
-        { id: "all", label: t("workflows.tabs.all") },
-        { id: "builtin", label: t("workflows.tabs.builtin") },
-        { id: "custom", label: t("workflows.tabs.custom") },
-        { id: "hidden", label: t("workflows.tabs.hidden") },
-    ];
-    const [custom, setCustom] = useState<MikeWorkflow[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [selected, setSelected] = useState<MikeWorkflow | null>(null);
-    const tabFromUrl = searchParams.get("tab");
-    const initialTab: Tab =
-        isCanvasPage
-            ? "canvas"
-            : tabFromUrl === "builtin"
-              ? "builtin"
-              : tabFromUrl === "custom"
-                ? "custom"
-                : tabFromUrl === "hidden"
-                  ? "hidden"
-                  : "all";
-    const [activeTab, setActiveTab] = useState<Tab>(initialTab);
-    const [newModalOpen, setNewModalOpen] = useState(false);
-    const [importModalOpen, setImportModalOpen] = useState(false);
-    const [hiddenBuiltinIds, setHiddenBuiltinIds] = useState<string[]>([]);
-    const [selectedIds, setSelectedIds] = useState<string[]>([]);
-    const [actionsOpen, setActionsOpen] = useState(false);
-    const [practiceFilter, setPracticeFilter] = useState<string | null>(null);
-    const [practiceFilterOpen, setPracticeFilterOpen] = useState(false);
-    const [hoveredId, setHoveredId] = useState<string | null>(null);
-    const [typeFilter, setTypeFilter] = useState<MikeWorkflow["type"] | null>(
-        null,
-    );
-    const [typeFilterOpen, setTypeFilterOpen] = useState(false);
-    const [search, setSearch] = useState("");
-    const actionsRef = useRef<HTMLDivElement>(null);
-    const practiceFilterRef = useRef<HTMLDivElement>(null);
-    const typeFilterRef = useRef<HTMLDivElement>(null);
+export function WorkflowList({
+  initialTab = "all",
+  packKey = null,
+}: {
+  initialTab?: WorkflowListTab;
+  packKey?: string | null;
+}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [addons, setAddons] = useState<WorkflowAddon[]>([]);
+  const [addonsLoading, setAddonsLoading] = useState(true);
+  const [selected, setSelected] = useState<Workflow | null>(null);
+  const [newModalOpen, setNewModalOpen] = useState(false);
+  const workspace = useWorkspaceParam();
+  const [activeTab, setActiveTab] = useQueryParamTab(
+    WORKFLOW_TAB_IDS,
+    packKey ? "addons" : initialTab,
+    !!packKey || initialTab === "addons",
+  );
+  const [search, setSearch] = useState("");
+  const [nameSortDirection, setNameSortDirection] =
+    useState<TableSortDirection | null>(null);
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [practiceFilter, setPracticeFilter] = useState<string | null>(null);
+  const [jurisdictionFilter, setJurisdictionFilter] = useState<string | null>(
+    null,
+  );
+  const [languageFilter, setLanguageFilter] = useState<string | null>(null);
+  const [accessFilter, setAccessFilter] = useState<AccessFilter | null>(null);
+  const [databaseFilterOptions, setDatabaseFilterOptions] =
+    useState<WorkflowFilterOptions>({
+      practices: [],
+      jurisdictions: [],
+      languages: [],
+    });
+  const [selectedAddon, setSelectedAddon] = useState<WorkflowAddon | null>(
+    null,
+  );
+  const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
+  const selectedAddonIdSet = useIdSet(selectedAddonIds);
+  const [workflowActionsOpen, setWorkflowActionsOpen] = useState(false);
+  const [pendingDeleteWorkflows, setPendingDeleteWorkflows] = useState<
+    Workflow[]
+  >([]);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
+  const [deleteStatus, setDeleteStatus] = useState<
+    "idle" | "loading" | "complete"
+  >("idle");
+  const [importingAddonId, setImportingAddonId] = useState<string | null>(null);
+  const [importedAddonIds, setImportedAddonIds] = useState<string[]>([]);
+  const importedAddonIdSet = useIdSet(importedAddonIds);
+  const [bulkImportingAddonIds, setBulkImportingAddonIds] = useState<string[]>([]);
+  const bulkImportingAddons = bulkImportingAddonIds.length > 0;
+  const [addonsError, setAddonsError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const openAddonIdRef = useRef<string | null>(null);
+  const previewEmptyStates = searchParams.get("emptyStates") === "1";
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const selectedType =
+    activeTab === "assistant" || activeTab === "tabular"
+      ? activeTab
+      : typeFilter === "assistant" || typeFilter === "tabular"
+        ? typeFilter
+        : undefined;
+  const {
+    dbWorkflows: workflows,
+    setDbWorkflows: setWorkflows,
+    loading: workflowsLoading,
+    loadingMore,
+    hasMore,
+    error: workflowsError,
+    loadMoreError,
+    loadMore,
+    retry: refreshWorkflows,
+    selectedWorkflowIds,
+    setSelectedWorkflowIds,
+    selectAllMatching,
+    selectingAll,
+  } = usePaginatedWorkflows({
+    dbEnabled: activeTab !== "addons",
+    systemEnabled: false,
+    type: selectedType,
+    search: debouncedSearch,
+    selectionKey: search,
+    practiceFilter,
+    languageFilter,
+    jurisdictionFilter,
+    scope:
+      accessFilter === "private"
+        ? "nonpublic"
+        : accessFilter === "public"
+          ? "public"
+          : "all",
+    sort: nameSortDirection
+      ? { key: "name", direction: nameSortDirection }
+      : null,
+  });
+  const loading = activeTab === "addons" ? addonsLoading : workflowsLoading;
 
-    useEffect(() => {
-        const workflowRequests = isCanvasPage
-            ? [listWorkflows("flow")]
-            : [listWorkflows("assistant"), listWorkflows("tabular")];
+  useEffect(() => {
+    listWorkflowAddons()
+      .then(setAddons)
+      .catch((error) => {
+        setAddonsError(userFacingApiError(error, "Unable to load add-ons."));
+      })
+      .finally(() => setAddonsLoading(false));
+  }, []);
 
-        Promise.all([...workflowRequests, listHiddenWorkflows()])
-            .then((results) => {
-                const hidden = results.at(-1) as string[];
-                const workflows = results.slice(0, -1) as MikeWorkflow[][];
-                setCustom(workflows.flat());
-                setHiddenBuiltinIds(hidden);
-            })
-            .catch(() => setCustom([]))
-            .finally(() => setLoading(false));
-    }, [isCanvasPage]);
-
-    useEffect(() => {
-        setActiveTab(initialTab);
-    }, [initialTab]);
-
-    useEffect(() => {
-        setSelectedIds([]);
-        setActionsOpen(false);
-    }, [activeTab, practiceFilter, typeFilter]);
-
-    useEffect(() => {
-        function handleClick(e: MouseEvent) {
-            if (
-                actionsRef.current &&
-                !actionsRef.current.contains(e.target as Node)
-            ) {
-                setActionsOpen(false);
-            }
+  useEffect(() => {
+    if (activeTab === "addons") return;
+    const controller = new AbortController();
+    void getWorkflowFilterOptions({
+      type: selectedType,
+      workspace,
+      signal: controller.signal,
+    })
+      .then((options) => {
+        if (!controller.signal.aborted) setDatabaseFilterOptions(options);
+      })
+      .catch(() => {
+        // Silent on purpose: these only populate optional filter menus, the
+        // list itself still loads and reports its own failures, and the next
+        // tab or type change refetches them.
+        if (!controller.signal.aborted) {
+          setDatabaseFilterOptions({
+            practices: [],
+            jurisdictions: [],
+            languages: [],
+          });
         }
-        if (actionsOpen) document.addEventListener("mousedown", handleClick);
-        return () => document.removeEventListener("mousedown", handleClick);
-    }, [actionsOpen]);
+      });
+    return () => controller.abort();
+  }, [activeTab, selectedType, workspace]);
 
-    useEffect(() => {
-        function handleClick(e: MouseEvent) {
-            if (
-                practiceFilterRef.current &&
-                !practiceFilterRef.current.contains(e.target as Node)
-            ) {
-                setPracticeFilterOpen(false);
-            }
-            if (
-                typeFilterRef.current &&
-                !typeFilterRef.current.contains(e.target as Node)
-            ) {
-                setTypeFilterOpen(false);
-            }
-        }
-        document.addEventListener("mousedown", handleClick);
-        return () => document.removeEventListener("mousedown", handleClick);
-    }, []);
 
-    const hiddenBuiltins = BUILT_IN_WORKFLOWS.filter((wf) =>
-        hiddenBuiltinIds.includes(wf.id),
+  const query = search.trim().toLowerCase();
+  const visibleWorkflows = useMemo(() => {
+    return previewEmptyStates ? [] : workflows;
+  }, [previewEmptyStates, workflows]);
+
+  const visibleAddons = useMemo(() => {
+    if (previewEmptyStates) return [];
+    return addons.filter(
+      (addon) =>
+        !query ||
+        addon.title.toLowerCase().includes(query) ||
+        addon.description?.toLowerCase().includes(query) ||
+        addon.pack_title?.toLowerCase().includes(query) ||
+        addon.practice?.toLowerCase().includes(query),
     );
-    const visibleBuiltins = BUILT_IN_WORKFLOWS.filter(
-        (wf) => !hiddenBuiltinIds.includes(wf.id),
+  }, [addons, previewEmptyStates, query]);
+  const activePack = useMemo(() => {
+    if (!packKey) return null;
+    const addon = addons.find((item) => item.pack_key === packKey);
+    if (!addon) return null;
+    return {
+      key: packKey,
+      title: addon.pack_title || packKey,
+    };
+  }, [addons, packKey]);
+
+  function openAddonPack(nextPackKey: string) {
+    setSearch("");
+    setSelectedAddonIds([]);
+    setActiveTab(
+      "addons",
+      `/workflows/addons/packs/${encodeURIComponent(nextPackKey)}`,
     );
-    const all = [...visibleBuiltins, ...custom];
-    const byTab =
-        activeTab === "builtin"
-            ? visibleBuiltins
-            : activeTab === "custom"
-              ? custom
-              : activeTab === "canvas"
-                ? all.filter((wf) => wf.type === "flow")
-              : activeTab === "hidden"
-                ? hiddenBuiltins
-                : all;
-    const practices = Array.from(
-        new Set(byTab.map((wf) => wf.practice).filter((p): p is string => !!p)),
-    ).sort();
-    const q = search.toLowerCase();
-    const filtered = byTab
-        .filter((wf) => !practiceFilter || wf.practice === practiceFilter)
-        .filter((wf) => !typeFilter || wf.type === typeFilter)
-        .filter((wf) => !q || wf.title.toLowerCase().includes(q));
+  }
 
-    const allSelected =
-        filtered.length > 0 &&
-        filtered.every((wf) => selectedIds.includes(wf.id));
-    const someSelected =
-        !allSelected && filtered.some((wf) => selectedIds.includes(wf.id));
+  function closeAddonPack() {
+    setSelectedAddonIds([]);
+    setActiveTab("addons", "/workflows/addons");
+  }
 
-    function toggleAll() {
-        if (allSelected) setSelectedIds([]);
-        else setSelectedIds(filtered.map((wf) => wf.id));
+  function changeTab(tab: WorkflowListTab) {
+    if (tab !== "all") setTypeFilter(null);
+    setSelectedWorkflowIds([]);
+    setSelectedAddonIds([]);
+    setWorkflowActionsOpen(false);
+
+    if (tab === "addons") {
+      if (packKey) closeAddonPack();
+      else if (initialTab !== "addons") {
+        setActiveTab("addons", "/workflows/addons");
+      } else {
+        setActiveTab("addons");
+      }
+      return;
     }
 
-    function toggleOne(id: string) {
-        setSelectedIds((prev) =>
-            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-        );
+    if (packKey || initialTab === "addons") {
+      setActiveTab(tab, "/workflows");
+    } else {
+      setActiveTab(tab);
     }
+  }
 
-    async function handleHideWorkflow(id: string) {
-        setHiddenBuiltinIds((prev) => [...prev, id]);
-        await hideWorkflow(id).catch(() => {
-            setHiddenBuiltinIds((prev) => prev.filter((x) => x !== id));
-        });
+  async function openAddon(addon: WorkflowAddon) {
+    openAddonIdRef.current = addon.id;
+    setSelectedAddon(addon);
+    try {
+      const detailed = await getWorkflowAddon(addon.id);
+      if (openAddonIdRef.current === addon.id) setSelectedAddon(detailed);
+    } catch {
+      // Silent on purpose: the panel is already open on the list payload,
+      // which is a complete preview; only the extra detail is missing.
     }
+  }
 
-    async function handleUnhideWorkflow(id: string) {
-        setHiddenBuiltinIds((prev) => prev.filter((x) => x !== id));
-        await unhideWorkflow(id).catch(() => {
-            setHiddenBuiltinIds((prev) => [...prev, id]);
-        });
+  function closeAddon() {
+    openAddonIdRef.current = null;
+    setSelectedAddon(null);
+  }
+
+  async function importAddon(addon: WorkflowAddon) {
+    if (bulkImportingAddons || importingAddonId || importedAddonIdSet.has(addon.id)) return;
+    setImportingAddonId(addon.id);
+    setActionError("");
+    try {
+      const workflow = await importWorkflowAddon(addon.id);
+      setWorkflows((current) => [workflow, ...current]);
+      setImportedAddonIds((current) => [...new Set([...current, addon.id])]);
+      setSelectedAddonIds((current) => current.filter((id) => id !== addon.id));
+      closeAddon();
+    } catch (error) {
+      setActionError(
+        userFacingApiError(error, `Could not import "${addon.title}".`),
+      );
+    } finally {
+      setImportingAddonId(null);
     }
+  }
 
-    async function handleBulkRemove() {
-        const ids = [...selectedIds];
-        setActionsOpen(false);
-        setSelectedIds([]);
-        const builtinIds = ids.filter((id) => BUILT_IN_IDS.has(id));
-        const customIds = ids.filter((id) => !BUILT_IN_IDS.has(id));
-        if (builtinIds.length > 0) {
-            setHiddenBuiltinIds((prev) => [
-                ...prev,
-                ...builtinIds.filter((id) => !prev.includes(id)),
-            ]);
-            await Promise.all(
-                builtinIds.map((id) => hideWorkflow(id).catch(() => {})),
-            );
-        }
-        if (customIds.length > 0) {
-            await Promise.all(
-                customIds.map((id) => deleteWorkflow(id).catch(() => {})),
-            );
-            setCustom((prev) => prev.filter((w) => !customIds.includes(w.id)));
-        }
-    }
-
-    async function handleBulkUnhide() {
-        const ids = [...selectedIds];
-        setActionsOpen(false);
-        setSelectedIds([]);
-        setHiddenBuiltinIds((prev) => prev.filter((id) => !ids.includes(id)));
-        await Promise.all(ids.map((id) => unhideWorkflow(id).catch(() => {})));
-    }
-
-    const getTypeMeta = (type: MikeWorkflow["type"]) =>
-        type === "tabular"
-            ? {
-                  label: t("workflow.type.tableau"),
-                  Icon: Table2,
-                  className: "text-violet-700 dark:text-violet-300",
-              }
-            : type === "flow"
-              ? { label: "Canvas", Icon: Wand2, className: "text-emerald-700 dark:text-emerald-300" }
-              : {
-                    label: "Assistant",
-                    Icon: MessageSquare,
-                    className: "text-blue-700 dark:text-blue-300",
-                };
-
-    const typeFilterButton = (
-        <div className="relative" ref={typeFilterRef}>
-            <button
-                onClick={() => setTypeFilterOpen((o) => !o)}
-                className={`flex items-center gap-1 text-xs font-medium transition-colors ${
-                    typeFilter
-                        ? "text-gray-700 hover:text-gray-900"
-                        : "text-gray-500 hover:text-gray-700"
-                }`}
-            >
-                {typeFilter
-                    ? typeFilter === "tabular"
-                        ? t("workflow.type.tableau")
-                        : typeFilter === "flow"
-                          ? "Canvas"
-                        : "Assistant"
-                    : "Filtrer par type"}
-                <ChevronDown className="h-3 w-3" />
-            </button>
-            {typeFilterOpen && (
-                <div className="absolute right-0 top-full mt-1.5 z-20 w-40 rounded-xl border border-gray-100 bg-white shadow-lg overflow-hidden">
-                    <button
-                        onClick={() => {
-                            setTypeFilter(null);
-                            setTypeFilterOpen(false);
-                        }}
-                        className="flex items-center justify-between w-full px-3 py-2 text-xs text-gray-600 hover:bg-gray-50 transition-colors"
-                    >
-                        Tous les types
-                        {!typeFilter && (
-                            <Check className="h-3.5 w-3.5 text-gray-400" />
-                        )}
-                    </button>
-                    <div className="border-t border-gray-100" />
-                    {(isCanvasPage
-                        ? (["flow"] as const)
-                        : (["assistant", "tabular"] as const)
-                    ).map((t) => {
-                        const { label, Icon, className } = getTypeMeta(t);
-                        return (
-                            <button
-                                key={t}
-                                onClick={() => {
-                                    setTypeFilter(t);
-                                    setTypeFilterOpen(false);
-                                }}
-                                className="flex items-center justify-between w-full px-3 py-2 text-xs hover:bg-gray-50 transition-colors"
-                            >
-                                <span
-                                    className={`inline-flex items-center gap-1.5 font-medium ${className}`}
-                                >
-                                    <Icon className="h-3.5 w-3.5" />
-                                    {label}
-                                </span>
-                                {typeFilter === t && (
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                                )}
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
-        </div>
+  function importSelectedAddons() {
+    return importAddons(
+      addons.filter((addon) => selectedAddonIdSet.has(addon.id)),
     );
+  }
 
-    const practiceFilterButton = (
-        <div className="relative" ref={practiceFilterRef}>
-            <button
-                onClick={() => setPracticeFilterOpen((o) => !o)}
-                className={`flex items-center gap-1 text-xs font-medium transition-colors ${
-                    practiceFilter
-                        ? "text-gray-700 hover:text-gray-900"
-                        : "text-gray-500 hover:text-gray-700"
-                }`}
-            >
-                {practiceFilter ?? "Filtrer par pratique"}
-                <ChevronDown className="h-3 w-3" />
-            </button>
-            {practiceFilterOpen && (
-                <div className="absolute right-0 top-full mt-1.5 z-20 w-52 rounded-xl border border-gray-100 bg-white shadow-lg overflow-hidden">
-                    <button
-                        onClick={() => {
-                            setPracticeFilter(null);
-                            setPracticeFilterOpen(false);
-                        }}
-                        className="flex items-center justify-between w-full px-3 py-2 text-xs text-gray-600 hover:bg-gray-50 transition-colors"
-                    >
-                        Toutes les pratiques
-                        {!practiceFilter && (
-                            <Check className="h-3.5 w-3.5 text-gray-400" />
-                        )}
-                    </button>
-                    {practices.length > 0 && (
-                        <div className="border-t border-gray-100" />
-                    )}
-                    {practices.map((p) => (
-                        <button
-                            key={p}
-                            onClick={() => {
-                                setPracticeFilter(p);
-                                setPracticeFilterOpen(false);
-                            }}
-                            className="flex items-center justify-between w-full px-3 py-2 text-xs text-gray-600 hover:bg-gray-50 transition-colors"
-                        >
-                            <span className="truncate pr-2">{p}</span>
-                            {practiceFilter === p && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                            )}
-                        </button>
-                    ))}
-                </div>
-            )}
-        </div>
+  async function importAddons(selectedAddons: WorkflowAddon[]) {
+    if (bulkImportingAddons || importingAddonId) return;
+    const targets = selectedAddons.filter((addon) => !importedAddonIdSet.has(addon.id));
+    if (targets.length === 0) return;
+    setBulkImportingAddonIds(targets.map((addon) => addon.id));
+    setActionError("");
+    try {
+      const { succeeded, values: imported } = await settleBulkRequests(
+        targets,
+        (addon) => importWorkflowAddon(addon.id),
+      );
+      if (imported.length > 0) {
+        setWorkflows((current) => [...imported, ...current]);
+        setImportedAddonIds((current) => [
+          ...new Set([...current, ...succeeded.map((addon) => addon.id)]),
+        ]);
+      }
+      setSelectedAddonIds([]);
+      if (imported.length !== targets.length) {
+        setActionError("Some selected add-ons could not be imported.");
+      }
+    } finally {
+      setBulkImportingAddonIds([]);
+    }
+  }
+
+  function requestWorkflowDeletion(
+    workflowsToDelete: Workflow[],
+    ids = workflowsToDelete.map((workflow) => workflow.id),
+  ) {
+    setPendingDeleteWorkflows(workflowsToDelete);
+    setPendingDeleteIds(ids);
+    setWorkflowActionsOpen(false);
+    setDeleteStatus("idle");
+  }
+
+  async function confirmWorkflowDeletion() {
+    const ids = pendingDeleteIds;
+    if (ids.length === 0) return;
+    setDeleteStatus("loading");
+    const snapshot = workflows;
+    const deletingIds = new Set(ids);
+    setWorkflows((current) =>
+      current.filter((workflow) => !deletingIds.has(workflow.id)),
     );
-
-    const toolbarActions = (
-        <div className="flex items-center gap-2">
-            {selectedIds.length > 0 && (
-                <div ref={actionsRef} className="relative">
-                    <button
-                        onClick={() => setActionsOpen((v) => !v)}
-                        className="flex items-center gap-1 text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors"
-                    >
-                        Actions
-                        <ChevronDown className="h-3.5 w-3.5" />
-                    </button>
-                    {actionsOpen && (
-                        <div className="absolute top-full right-0 mt-1 w-36 rounded-lg border border-gray-100 bg-white shadow-lg z-50 overflow-hidden">
-                            {activeTab === "hidden" ? (
-                                <button
-                                    onClick={handleBulkUnhide}
-                                    className="w-full px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50 transition-colors"
-                                >
-                                    Afficher
-                                </button>
-                            ) : (
-                                <button
-                                    onClick={handleBulkRemove}
-                                    className="w-full px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 transition-colors"
-                                >
-                                    Supprimer
-                                </button>
-                            )}
-                        </div>
-                    )}
-                </div>
-            )}
-            {typeFilterButton}
-            {practiceFilterButton}
-        </div>
+    const { deletedIds, failedIds } = await deleteTabularReviewsWithConcurrency(
+      ids,
+      deleteWorkflow,
     );
+    const deletedIdSet = new Set(deletedIds);
+    setSelectedWorkflowIds((current) =>
+      current.filter((id) => !deletedIdSet.has(id)),
+    );
+    if (failedIds.length > 0) {
+      setWorkflows((current) =>
+        restoreOptimisticallyDeletedRows(current, snapshot, failedIds),
+      );
+      setActionError("Some selected workflows could not be deleted.");
+    }
+    setDeleteStatus("complete");
+    window.setTimeout(() => {
+      setPendingDeleteWorkflows([]);
+      setPendingDeleteIds([]);
+      setDeleteStatus("idle");
+    }, 500);
+  }
 
-    const pageBg = "bg-white dark:bg-[#1b1b1a]";
-    const headerBorder = "border-gray-200 dark:border-white/10";
-    const rowBorder = "border-gray-50 dark:border-white/10";
-    const stickyBg = "bg-white dark:bg-[#1b1b1a]";
-    const selectedBg = "bg-gray-50 dark:bg-white/[0.06]";
-    const hoveredBg = "bg-gray-50 dark:bg-[#242423]";
-    const rowText = "text-gray-800 dark:text-neutral-100";
-    const mutedText = "text-gray-600 dark:text-neutral-300";
-
+  function renderWorkflowActions(
+    workflow: Workflow | undefined,
+    close?: () => void,
+  ) {
+    const actionIds = workflow
+      ? rowActionSelectionIds(workflow.id, selectedWorkflowIds)
+      : selectedWorkflowIds;
+    const appliesToSelection = actionIds.length > 1;
+    const canManage = workflow?.is_owner !== false;
     return (
-        <div className={`flex flex-col flex-1 overflow-hidden ${pageBg}`}>
-            {/* Page header */}
-            <div className="flex items-center justify-between px-8 py-4 shrink-0">
-                <h1 className="text-2xl font-medium font-serif text-gray-900">
-                    {isCanvasPage ? t("nav.canvas") : t("workflows.title")}
-                </h1>
-                <div className="flex items-center gap-2">
-                    <HeaderSearchBtn
-                        value={search}
-                        onChange={setSearch}
-                        placeholder={t("workflows.search")}
-                    />
-                    {isCanvasPage && (
-                        <button
-                            onClick={() => setImportModalOpen(true)}
-                            title="Importer un canvas JSON"
-                            className="flex items-center justify-center p-1.5 text-gray-500 hover:text-gray-900 transition-colors"
-                        >
-                            <Upload className="h-4 w-4" />
-                        </button>
-                    )}
-                    <button
-                        onClick={() => setNewModalOpen(true)}
-                        className="flex items-center justify-center p-1.5 text-gray-500 hover:text-gray-900 transition-colors"
-                    >
-                        <Plus className="h-4 w-4" />
-                    </button>
-                </div>
-            </div>
-
-            {isCanvasPage ? (
-                <div className="flex h-10 items-center justify-end border-b border-gray-200 px-8">
-                    {toolbarActions}
-                </div>
-            ) : (
-                <ToolbarTabs
-                    tabs={TABS}
-                    active={activeTab}
-                    onChange={(nextTab) => {
-                        setActiveTab(nextTab);
-                        const params = new URLSearchParams(searchParams.toString());
-                        if (nextTab === "all") params.delete("tab");
-                        else params.set("tab", nextTab);
-                        const qs = params.toString();
-                        router.replace(qs ? `/workflows?${qs}` : "/workflows");
-                    }}
-                    actions={toolbarActions}
-                />
-            )}
-
-            {/* Table */}
-            <div className="flex-1 overflow-auto">
-                <div className="min-w-max">
-                    {/* Column headers */}
-                    <div className={`flex items-center h-8 pr-8 border-b ${headerBorder} text-xs text-gray-500 dark:text-neutral-400 font-medium select-none`}>
-                        <div className={`sticky left-0 z-[60] ${CHECK_W} relative ${stickyBg} flex items-center justify-center self-stretch before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-white dark:before:bg-[#1b1b1a]`}>
-                            {!loading && (
-                                <input
-                                    type="checkbox"
-                                    checked={allSelected}
-                                    ref={(el) => {
-                                        if (el) el.indeterminate = someSelected;
-                                    }}
-                                    onChange={toggleAll}
-                                    className="h-2.5 w-2.5 rounded border-gray-300 bg-transparent cursor-pointer accent-black dark:border-white/30 dark:accent-neutral-200"
-                                />
-                            )}
-                        </div>
-                        <div className={`sticky left-8 z-[60] ${NAME_COL_W} ${stickyBg} pl-2 text-left`}>
-                            Nom
-                        </div>
-                        <div className="ml-auto w-28 shrink-0">Type</div>
-                        <div className="w-40 shrink-0">Pratique</div>
-                        <div className="w-28 shrink-0">Source</div>
-                        <div className="w-8 shrink-0" />
-                    </div>
-
-                    {loading && activeTab !== "builtin" ? (
-                        <div>
-                            {[1, 2, 3].map((i) => (
-                                <div
-                                    key={i}
-                                    className="flex items-center h-10 pr-8 border-b border-gray-50"
-                                >
-                                    <div className="w-8 shrink-0" />
-                                    <div className="flex-1 min-w-0 pl-3 pr-4">
-                                        <div className="h-3.5 w-48 rounded bg-gray-100 animate-pulse" />
-                                    </div>
-                                    <div className="w-28 shrink-0">
-                                        <div className="h-3 w-16 rounded bg-gray-100 animate-pulse" />
-                                    </div>
-                                    <div className="w-40 shrink-0">
-                                        <div className="h-3 w-24 rounded bg-gray-100 animate-pulse" />
-                                    </div>
-                                    <div className="w-28 shrink-0">
-                                        <div className="h-3 w-14 rounded bg-gray-100 animate-pulse" />
-                                    </div>
-                                    <div className="w-8 shrink-0" />
-                                </div>
-                            ))}
-                        </div>
-                    ) : filtered.length === 0 ? (
-                        <div className="flex flex-col items-start py-24 w-full max-w-xs mx-auto">
-                            {isCanvasPage ? (
-                                <>
-                                    <Wand2 className="h-8 w-8 text-gray-300 mb-4" />
-                                    <p className="text-2xl font-medium font-serif text-gray-900">
-                                        Aucun canvas
-                                    </p>
-                                    <p className="mt-1 text-xs text-gray-400 text-left">
-                                        Cree une carte de workflow visuelle, ou importe un blueprint JSON.
-                                    </p>
-                                    <button
-                                        onClick={() => setNewModalOpen(true)}
-                                        className="mt-4 inline-flex items-center gap-1 rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 transition-colors shadow-md"
-                                    >
-                                        + Creer un canvas
-                                    </button>
-                                </>
-                            ) : activeTab === "custom" ? (
-                                <>
-                                    <Library className="h-8 w-8 text-gray-300 mb-4" />
-                                    <p className="text-2xl font-medium font-serif text-gray-900">
-                                        Workflows personnalisés
-                                    </p>
-                                    <p className="mt-1 text-xs text-gray-400 text-left">
-                                        Build reusable prompts and tabular
-                                        review templates tailored to your
-                                        practice.
-                                    </p>
-                                    <button
-                                        onClick={() => setNewModalOpen(true)}
-                                        className="mt-4 inline-flex items-center gap-1 rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 transition-colors shadow-md"
-                                    >
-                                        + Créer
-                                    </button>
-                                </>
-                            ) : activeTab === "hidden" ? (
-                                <>
-                                    <Library className="h-8 w-8 text-gray-300 mb-4" />
-                                    <p className="text-2xl font-medium font-serif text-gray-900">
-                                        Workflows masqués
-                                    </p>
-                                    <p className="mt-1 text-xs text-gray-400 text-left">
-                                        Les workflows inclus que tu as masqués
-                                        apparaissent ici. Tu peux les réafficher
-                                        à tout moment.
-                                    </p>
-                                </>
-                            ) : (
-                                <>
-                                    <Library className="h-8 w-8 text-gray-300 mb-4" />
-                                    <p className="text-2xl font-medium font-serif text-gray-900">
-                                        Workflows
-                                    </p>
-                                    <p className="mt-1 text-xs text-gray-400 text-left">
-                                        Automate document analysis with reusable
-                                        prompts and tabular review templates.
-                                    </p>
-                                </>
-                            )}
-                        </div>
-                    ) : (
-                        filtered.map((wf) => {
-                            const isHovered = hoveredId === wf.id;
-                            const rowBg = selectedIds.includes(wf.id)
-                                ? selectedBg
-                                : isHovered
-                                  ? hoveredBg
-                                  : stickyBg;
-                            return (
-                            <div
-                                key={wf.id}
-                                onMouseEnter={() => setHoveredId(wf.id)}
-                                onMouseLeave={() => setHoveredId(null)}
-                                onClick={() => {
-                                    if (isCanvasPage) {
-                                        router.push(`/canvas/${wf.id}?focus=first`);
-                                        return;
-                                    }
-                                    setSelected(wf);
-                                }}
-                                className={`group flex items-center h-10 pr-8 border-b ${rowBorder} ${rowBg} hover:bg-gray-50 dark:hover:bg-[#242423] cursor-pointer`}
-                            >
-                                <div
-                                    className={`sticky left-0 z-[60] ${CHECK_W} p-2 flex items-center justify-center bg-inherit`}
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked={selectedIds.includes(wf.id)}
-                                        onChange={() => toggleOne(wf.id)}
-                                        className="h-2.5 w-2.5 rounded border-gray-300 bg-transparent cursor-pointer accent-black dark:border-white/30 dark:accent-neutral-200"
-                                    />
-                                </div>
-                                <div className={`sticky left-8 z-[60] ${NAME_COL_W} p-2 bg-inherit`}>
-                                    <span className={`text-sm truncate block ${rowText}`}>
-                                        {wf.title}
-                                    </span>
-                                </div>
-                                <div className="ml-auto w-28 shrink-0">
-                                    {(() => {
-                                        const { label, Icon, className } =
-                                            getTypeMeta(wf.type);
-                                        return (
-                                            <span
-                                                className={`inline-flex items-center gap-1.5 text-xs font-medium ${className}`}
-                                            >
-                                                <Icon className="h-3.5 w-3.5" />
-                                                {label}
-                                            </span>
-                                        );
-                                    })()}
-                                </div>
-                                <div className="w-40 shrink-0">
-                                    {wf.practice ? (
-                                        <span className={`text-xs font-medium ${mutedText}`}>
-                                            {wf.practice}
-                                        </span>
-                                    ) : (
-                                        <span className="text-xs text-gray-300">
-                                            —
-                                        </span>
-                                    )}
-                                </div>
-                                <div className="w-28 shrink-0">
-                                    {wf.is_system ? (
-                                        <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${mutedText}`}>
-                                            <MikeIcon size={14} />
-                                            Michelle
-                                        </span>
-                                    ) : wf.user_id === user?.id ? (
-                                        <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${mutedText}`}>
-                                            <User className="h-3.5 w-3.5 text-gray-500" />
-                                            Moi
-                                        </span>
-                                    ) : (
-                                        <span className={`inline-flex items-center gap-1.5 text-xs font-medium truncate max-w-full ${mutedText}`}>
-                                            <User className="h-3.5 w-3.5 text-gray-400 shrink-0" />
-                                            <span className="truncate">
-                                                {wf.shared_by_name ?? "Partagé"}
-                                            </span>
-                                        </span>
-                                    )}
-                                </div>
-                                <div
-                                    className="w-8 shrink-0 flex justify-end"
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    {wf.is_system ? (
-                                        activeTab === "hidden" ? (
-                                            <RowActions
-                                                onUnhide={() =>
-                                                    handleUnhideWorkflow(wf.id)
-                                                }
-                                            />
-                                        ) : (
-                                            <RowActions
-                                                onHide={() =>
-                                                    handleHideWorkflow(wf.id)
-                                                }
-                                            />
-                                        )
-                                    ) : wf.is_owner === false ? null : (
-                                        <RowActions
-                                            onRename={
-                                                isCanvasPage && wf.type === "flow"
-                                                    ? () => router.push(`/canvas/${wf.id}?focus=first`)
-                                                    : undefined
-                                            }
-                                            renameLabel={isCanvasPage ? "Ouvrir" : "Modifier"}
-                                            onDelete={async () => {
-                                                await deleteWorkflow(wf.id);
-                                                setCustom((prev) =>
-                                                    prev.filter(
-                                                        (w) => w.id !== wf.id,
-                                                    ),
-                                                );
-                                            }}
-                                        />
-                                    )}
-                                </div>
-                            </div>
-                            );
-                        })
-                    )}
-                </div>
-            </div>
-
-            {!isCanvasPage && (
-                <DisplayWorkflowModal
-                    workflows={all}
-                    workflow={selected}
-                    onClose={() => setSelected(null)}
-                />
-            )}
-
-            <NewWorkflowModal
-                open={newModalOpen}
-                onClose={() => setNewModalOpen(false)}
-                defaultType={isCanvasPage ? "flow" : "assistant"}
-                fixedType={isCanvasPage}
-                contextLabel={isCanvasPage ? t("nav.canvas") : t("nav.workflows")}
-                onCreated={(wf) => {
-                    setCustom((prev) => [wf, ...prev]);
-                    setNewModalOpen(false);
-                    router.push(isCanvasPage ? `/canvas/${wf.id}?focus=first` : `/workflows/${wf.id}`);
-                }}
-            />
-            <ImportCanvasBlueprintModal
-                open={isCanvasPage && importModalOpen}
-                onClose={() => setImportModalOpen(false)}
-                onCreated={(wf) => {
-                    setCustom((prev) => [wf, ...prev]);
-                    setImportModalOpen(false);
-                    router.push(`/canvas/${wf.id}?focus=first`);
-                }}
-            />
-        </div>
+      <RowActionMenuItems
+        onClose={close}
+        onView={
+          !appliesToSelection && workflow
+            ? () => setSelected(workflow)
+            : undefined
+        }
+        onEditDetails={
+          !appliesToSelection && workflow && canManage
+            ? () => router.push(workflowDetailPath(workflow))
+            : undefined
+        }
+        editDetailsLabel="Edit"
+        onDelete={
+          appliesToSelection || !workflow
+            ? () => {
+                const targetIds = new Set(actionIds);
+                requestWorkflowDeletion(
+                  workflows.filter((item) => targetIds.has(item.id)),
+                  actionIds,
+                );
+              }
+            : canManage
+              ? () => requestWorkflowDeletion([workflow])
+              : undefined
+        }
+        deleteLabel={
+          appliesToSelection ? `Delete ${actionIds.length} workflows` : undefined
+        }
+      />
     );
+  }
+
+  const workflowToolbarActions =
+    activeTab !== "addons" && selectedWorkflowIds.length > 0 ? (
+      <SelectionActionsMenu
+        open={workflowActionsOpen}
+        onOpenChange={setWorkflowActionsOpen}
+        renderItems={(close) => renderWorkflowActions(workflows.find((workflow) => workflow.id === selectedWorkflowIds[0]), close)}
+      />
+    ) : undefined;
+  const addonToolbarActions =
+    activeTab === "addons" && selectedAddonIds.length > 0 ? (
+      <TabPillButtonUI
+        disabled={bulkImportingAddons}
+        onClick={() => void importSelectedAddons()}
+      >
+        <Plus className="h-3.5 w-3.5" />
+        {bulkImportingAddons
+          ? "Importing…"
+          : `Import${selectedAddonIds.length > 1 ? ` (${selectedAddonIds.length})` : ""}`}
+      </TabPillButtonUI>
+    ) : undefined;
+  const pendingDefaultDeleteCount = pendingDeleteWorkflows.filter(
+    (workflow) => workflow.is_default,
+  ).length;
+  const includesUnloadedWorkflows =
+    pendingDeleteIds.length > pendingDeleteWorkflows.length;
+  const deleteWarningMessage = includesUnloadedWorkflows
+    ? "This will permanently delete every selected workflow, including matching workflows that are not currently shown. If any are default workflows, their corresponding Quick Actions will also be deleted and will not be recreated automatically."
+    : pendingDefaultDeleteCount > 0
+      ? pendingDeleteWorkflows.length === 1
+        ? "Deleting this default workflow also permanently deletes its corresponding Quick Action. The default workflow will not be created again automatically."
+        : `The selected workflows will be permanently deleted. ${pendingDefaultDeleteCount} ${pendingDefaultDeleteCount === 1 ? "is a default workflow, so its corresponding Quick Action will" : "are default workflows, so their corresponding Quick Actions will"} also be deleted. Deleted defaults will not be created again automatically.`
+      : pendingDeleteWorkflows.length === 1
+        ? "This workflow will be permanently deleted."
+        : "The selected workflows will be permanently deleted.";
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      <PageHeader
+        shrink
+        loading={loading}
+        breadcrumbs={
+          packKey
+            ? [
+                {
+                  label: "Workflows",
+                  onClick: () => router.push("/workflows"),
+                },
+                { label: "Add-ons", onClick: closeAddonPack },
+                {
+                  label: activePack?.title || packKey,
+                  loading: addonsLoading && !activePack,
+                },
+              ]
+            : undefined
+        }
+        actions={[
+          {
+            type: "search",
+            value: search,
+            onChange: setSearch,
+            placeholder:
+              activeTab === "addons" ? "Search add-ons…" : "Search workflows…",
+          },
+          {
+            type: "new",
+            onClick: () => setNewModalOpen(true),
+            title: "New workflow",
+          },
+        ]}
+      >
+        <h1 className={`${PAGE_HEADER_TITLE_CLASS} text-gray-900`}>
+          Workflows
+        </h1>
+      </PageHeader>
+
+      <TableToolbar
+        items={packKey ? [] : WORKFLOW_TABS}
+        active={activeTab}
+        onChange={changeTab}
+        leading={
+          packKey ? (
+            <TabPillButtonUI onClick={closeAddonPack}>
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Back
+            </TabPillButtonUI>
+          ) : undefined
+        }
+        actions={
+          activeTab === "addons" ? addonToolbarActions : workflowToolbarActions
+        }
+      />
+
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-red-100 bg-red-50 px-6 py-2 text-sm text-red-600"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError("")}
+            className="shrink-0 text-xs font-medium text-red-500 hover:text-red-700"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {activeTab === "addons" ? (
+        <AddonTable
+          addons={visibleAddons}
+          loading={loading}
+          error={addonsError}
+          selectedIds={selectedAddonIds}
+          onSelectedIdsChange={setSelectedAddonIds}
+          importingAddonId={importingAddonId}
+          importedAddonIds={importedAddonIds}
+          bulkImportingIds={bulkImportingAddonIds}
+          activePackKey={packKey}
+          onOpenPack={openAddonPack}
+          onOpen={openAddon}
+          onImport={importAddon}
+          onImportMany={(selected) => void importAddons(selected)}
+        />
+      ) : (
+        <WorkflowTable
+          key={activeTab}
+          workflows={visibleWorkflows}
+          loading={loading}
+          error={workflowsError ? "Unable to load workflows." : ""}
+          onOpen={setSelected}
+          onEdit={(workflow) => router.push(workflowDetailPath(workflow))}
+          onDelete={(workflow) => requestWorkflowDeletion([workflow])}
+          renderActions={renderWorkflowActions}
+          onCreate={() => setNewModalOpen(true)}
+          selectedIds={selectedWorkflowIds}
+          onSelectedIdsChange={setSelectedWorkflowIds}
+          onSelectAll={() => {
+            if (accessFilter) {
+              setSelectedWorkflowIds(
+                visibleWorkflows
+                  .filter((workflow) => workflow.is_owner !== false)
+                  .map((workflow) => workflow.id),
+              );
+              return;
+            }
+            void selectAllMatching([], "owned");
+          }}
+          selectingAll={selectingAll}
+          nameSortDirection={nameSortDirection}
+          onNameSortDirectionChange={setNameSortDirection}
+          typeFilter={typeFilter}
+          onTypeFilterChange={setTypeFilter}
+          practiceFilter={practiceFilter}
+          onPracticeFilterChange={setPracticeFilter}
+          jurisdictionFilter={jurisdictionFilter}
+          onJurisdictionFilterChange={setJurisdictionFilter}
+          languageFilter={languageFilter}
+          onLanguageFilterChange={setLanguageFilter}
+          accessFilter={accessFilter}
+          onAccessFilterChange={setAccessFilter}
+          filterOptions={databaseFilterOptions}
+          loadingMore={loadingMore}
+          hasMore={hasMore}
+          loadMoreError={!!loadMoreError}
+          onLoadMore={() => void loadMore()}
+        />
+      )}
+
+      <UseWorkflowModal workflow={selected} onClose={() => setSelected(null)} />
+
+      <NewWorkflowModal
+        open={newModalOpen}
+        onClose={(createdWithoutHandoff) => {
+          setNewModalOpen(false);
+          // The workflow exists but never reached onCreated (its access
+          // grants failed), so nothing has inserted a row for it. Refetch
+          // rather than leave it invisible until a page reload.
+          if (createdWithoutHandoff) refreshWorkflows();
+        }}
+        onCreated={(workflow) => {
+          setWorkflows((current) => [workflow, ...current]);
+          setNewModalOpen(false);
+          router.push(workflowDetailPath(workflow));
+        }}
+      />
+
+      <WorkflowAddonPreviewModal
+        addon={selectedAddon}
+        importing={selectedAddon?.id === importingAddonId}
+        onClose={closeAddon}
+        onImport={importAddon}
+      />
+
+      <ConfirmPopup
+        open={pendingDeleteIds.length > 0}
+        title={
+          pendingDeleteIds.length === 1
+            ? "Delete workflow?"
+            : "Delete workflows?"
+        }
+        message={deleteWarningMessage}
+        confirmLabel="Delete"
+        confirmVariant="danger"
+        confirmStatus={deleteStatus}
+        onConfirm={() => void confirmWorkflowDeletion()}
+        onCancel={() => {
+          if (deleteStatus === "loading") return;
+          setPendingDeleteWorkflows([]);
+          setPendingDeleteIds([]);
+          setDeleteStatus("idle");
+        }}
+      />
+    </div>
+  );
+}
+
+function WorkflowTable({
+  workflows,
+  loading,
+  error,
+  onOpen,
+  onEdit,
+  onDelete,
+  renderActions,
+  onCreate,
+  selectedIds,
+  onSelectedIdsChange,
+  onSelectAll,
+  selectingAll,
+  nameSortDirection,
+  onNameSortDirectionChange,
+  typeFilter,
+  onTypeFilterChange,
+  practiceFilter,
+  onPracticeFilterChange,
+  jurisdictionFilter,
+  onJurisdictionFilterChange,
+  languageFilter,
+  onLanguageFilterChange,
+  accessFilter,
+  onAccessFilterChange,
+  filterOptions,
+  loadingMore,
+  hasMore,
+  loadMoreError,
+  onLoadMore,
+}: {
+  workflows: Workflow[];
+  loading: boolean;
+  error: string;
+  onOpen: (workflow: Workflow) => void;
+  onEdit: (workflow: Workflow) => void;
+  onDelete: (workflow: Workflow) => void;
+  renderActions: (workflow: Workflow, close?: () => void) => React.ReactNode;
+  onCreate: () => void;
+  selectedIds: string[];
+  onSelectedIdsChange: (ids: string[]) => void;
+  onSelectAll: () => void;
+  selectingAll: boolean;
+  nameSortDirection: TableSortDirection | null;
+  onNameSortDirectionChange: (direction: TableSortDirection | null) => void;
+  typeFilter: string | null;
+  onTypeFilterChange: (value: string | null) => void;
+  practiceFilter: string | null;
+  onPracticeFilterChange: (value: string | null) => void;
+  jurisdictionFilter: string | null;
+  onJurisdictionFilterChange: (value: string | null) => void;
+  languageFilter: string | null;
+  onLanguageFilterChange: (value: string | null) => void;
+  accessFilter: AccessFilter | null;
+  onAccessFilterChange: (value: AccessFilter | null) => void;
+  filterOptions: WorkflowFilterOptions;
+  loadingMore: boolean;
+  hasMore: boolean;
+  loadMoreError: boolean;
+  onLoadMore: () => void;
+}) {
+  const rowSelectionAnchorIdRef = useRef<string | null>(null);
+  const selectedIdSet = useIdSet(selectedIds);
+  const typeOptions = useMemo<TableFilterOption<string>[]>(
+    () => [
+      { value: "assistant", label: "Assistant" },
+      { value: "tabular", label: "Tabular" },
+    ],
+    [],
+  );
+  const practiceOptions = useMemo(
+    () => workflowFilterOptions(filterOptions.practices),
+    [filterOptions.practices],
+  );
+  const jurisdictionOptions = useMemo(
+    () => workflowFilterOptions(filterOptions.jurisdictions),
+    [filterOptions.jurisdictions],
+  );
+  const languageOptions = useMemo(
+    () => workflowFilterOptions(filterOptions.languages),
+    [filterOptions.languages],
+  );
+  const displayedWorkflows = workflows;
+  const selectableIds = displayedWorkflows
+    .filter((workflow) => workflow.is_owner !== false)
+    .map((workflow) => workflow.id);
+  const allSelected =
+    selectableIds.length > 0 &&
+    selectableIds.every((id) => selectedIdSet.has(id));
+  const someSelected =
+    !allSelected && selectableIds.some((id) => selectedIdSet.has(id));
+
+  function toggleAll() {
+    rowSelectionAnchorIdRef.current = null;
+    if (allSelected) {
+      onSelectedIdsChange([]);
+      return;
+    }
+    onSelectAll();
+  }
+
+  function toggleOne(id: string) {
+    rowSelectionAnchorIdRef.current = id;
+    onSelectedIdsChange(
+      selectedIdSet.has(id)
+        ? selectedIds.filter((selectedId) => selectedId !== id)
+        : [...selectedIds, id],
+    );
+  }
+
+  function handleNameSortChange(direction: TableSortDirection | null) {
+    rowSelectionAnchorIdRef.current = null;
+    onNameSortDirectionChange(direction);
+    onSelectedIdsChange([]);
+  }
+
+  function handleFilterChange<T extends string>(
+    setter: (value: T | null) => void,
+    value: T | null,
+  ) {
+    rowSelectionAnchorIdRef.current = null;
+    setter(value);
+    onSelectedIdsChange([]);
+  }
+
+  return (
+    <TableScrollArea
+      onScroll={(event) => {
+        if (loading || loadingMore || !hasMore) return;
+        const element = event.currentTarget;
+        const distanceToBottom =
+          element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (distanceToBottom < 200) onLoadMore();
+      }}
+      header={
+        <TableHeaderRow>
+          <TableStickyCell header>
+            {loading ? (
+              <SkeletonCheckbox />
+            ) : (
+              <input
+                type="checkbox"
+                checked={allSelected}
+                ref={(element) => {
+                  if (element) element.indeterminate = someSelected;
+                }}
+                disabled={selectableIds.length === 0 || selectingAll}
+                onChange={toggleAll}
+                className={TABLE_CHECKBOX_CLASS}
+                title="Select all deletable workflows"
+              />
+            )}
+            <span className="mr-1">Name</span>
+            {!loading && (
+              <TableSortFilter
+                label="Sort by workflow name"
+                value={nameSortDirection}
+                align="right"
+                onChange={handleNameSortChange}
+              />
+            )}
+          </TableStickyCell>
+          <TableHeaderCell className="ml-auto w-32">
+            <span className="mr-1">Access</span>
+            {!loading && (
+              <TableFilters
+                label="Filter by access"
+                value={accessFilter}
+                allLabel="All Access"
+                widthClassName="w-40"
+                options={ACCESS_FILTER_OPTIONS}
+                onChange={(value) =>
+                  handleFilterChange(onAccessFilterChange, value)
+                }
+              />
+            )}
+          </TableHeaderCell>
+          <TableHeaderCell className="flex w-28 items-center gap-1">
+            <span>Type</span>
+            {!loading && (
+              <TableFilters
+                label="Filter by workflow type"
+                value={typeFilter}
+                allLabel="All Types"
+                widthClassName="w-40"
+                options={typeOptions}
+                onChange={(value) =>
+                  handleFilterChange(onTypeFilterChange, value)
+                }
+              />
+            )}
+          </TableHeaderCell>
+          <TableHeaderCell className="flex w-52 items-center gap-1">
+            <span>Practice</span>
+            {!loading && (
+              <TableFilters
+                label="Filter by practice"
+                value={practiceFilter}
+                allLabel="All Practices"
+                widthClassName="w-52"
+                options={practiceOptions}
+                onChange={(value) =>
+                  handleFilterChange(onPracticeFilterChange, value)
+                }
+              />
+            )}
+          </TableHeaderCell>
+          <TableHeaderCell className="flex w-40 items-center gap-1">
+            <span>Jurisdiction</span>
+            {!loading && (
+              <TableFilters
+                label="Filter by jurisdiction"
+                value={jurisdictionFilter}
+                allLabel="All Jurisdictions"
+                widthClassName="w-48"
+                options={jurisdictionOptions}
+                onChange={(value) =>
+                  handleFilterChange(onJurisdictionFilterChange, value)
+                }
+              />
+            )}
+          </TableHeaderCell>
+          <TableHeaderCell className="flex w-28 items-center gap-1">
+            <span>Language</span>
+            {!loading && (
+              <TableFilters
+                label="Filter by language"
+                value={languageFilter}
+                allLabel="All Languages"
+                widthClassName="w-44"
+                options={languageOptions}
+                onChange={(value) =>
+                  handleFilterChange(onLanguageFilterChange, value)
+                }
+              />
+            )}
+          </TableHeaderCell>
+          <TableHeaderCell className="w-8" />
+        </TableHeaderRow>
+      }
+    >
+      {loading ? (
+        <TableBody>
+          {[1, 2, 3].map((index) => (
+            <TableRow key={index} interactive={false}>
+              <TableStickyCell hover={false}>
+                <SkeletonCheckbox />
+                <SkeletonLine className="h-3.5 w-48" />
+              </TableStickyCell>
+              <TableCell className="ml-auto w-32">
+                <SkeletonLine className="w-16" />
+              </TableCell>
+              <TableCell className="w-28">
+                <SkeletonLine className="w-16" />
+              </TableCell>
+              <TableCell className="w-52">
+                <SkeletonLine className="w-24" />
+              </TableCell>
+              <TableCell className="w-40">
+                <SkeletonLine className="w-24" />
+              </TableCell>
+              <TableCell className="w-28">
+                <SkeletonLine className="w-16" />
+              </TableCell>
+              <div className="flex w-8 shrink-0 justify-end">
+                <div className="h-6 w-6 rounded bg-gray-100 animate-pulse" />
+              </div>
+            </TableRow>
+          ))}
+        </TableBody>
+      ) : workflows.length === 0 ? (
+        <TableEmptyState>
+          <EmptyState
+            icon={<WorkflowSkeuoIcon />}
+            title="Workflows"
+            description={
+              error || "Create a reusable workflow or import one from Add-ons."
+            }
+            action={
+              <PillButtonUI tone="black" size="sm" onClick={onCreate}>
+                Create
+              </PillButtonUI>
+            }
+          />
+        </TableEmptyState>
+      ) : displayedWorkflows.length === 0 ? (
+        <TableEmptyState>
+          <EmptyState
+            icon={<WorkflowSkeuoIcon />}
+            title="No matching workflows"
+            description="Adjust the table filters to see more workflows."
+          />
+        </TableEmptyState>
+      ) : (
+        <>
+          <TableBody>
+            {displayedWorkflows.map((workflow) => {
+              const Icon =
+                workflow.metadata.type === "tabular"
+                  ? TabularReviewSkeuoIcon
+                  : ChatSkeuoIcon;
+              const canManage = workflow.is_owner !== false;
+              const canDelete = canManage;
+              const isSelected = selectedIdSet.has(workflow.id);
+              return (
+                <TableRow
+                  key={workflow.id}
+                  selected={isSelected}
+                  onClick={(event) => {
+                    if (event.shiftKey) {
+                      event.preventDefault();
+                      if (canManage) {
+                        const anchorId = rowSelectionAnchorIdRef.current;
+                        onSelectedIdsChange(
+                          selectedIdsAfterRangeClick(
+                            workflow.id,
+                            selectableIds,
+                            selectedIds,
+                            anchorId,
+                          ),
+                        );
+                        rowSelectionAnchorIdRef.current = workflow.id;
+                      }
+                      return;
+                    }
+                    if (event.ctrlKey || event.metaKey) {
+                      event.preventDefault();
+                      if (canManage) {
+                        onSelectedIdsChange(
+                          selectedIdsAfterShiftClick(workflow.id, selectedIds),
+                        );
+                        rowSelectionAnchorIdRef.current = workflow.id;
+                      }
+                      return;
+                    }
+                    onOpen(workflow);
+                  }}
+                  rightClickDropdown={(close) => renderActions(workflow, close)}
+                >
+                  <TablePrimaryCell
+                    label={workflow.metadata.title}
+                    selected={isSelected}
+                    onSelectionChange={() => toggleOne(workflow.id)}
+                    selectionIndicator={
+                      canDelete ? undefined : (
+                        <input
+                          type="checkbox"
+                          disabled
+                          className={TABLE_CHECKBOX_CLASS}
+                          title="Shared workflows cannot be deleted"
+                          aria-label={`Select ${workflow.metadata.title}`}
+                        />
+                      )
+                    }
+                  />
+                  <TableCell className="ml-auto w-32">
+                    <AccessScopeLabel
+                      scope={
+                        workflow.access_scope ??
+                        (workflow.org_id
+                          ? "organization"
+                          : workflow.is_owner === false
+                            ? "shared"
+                            : "private")
+                      }
+                      organizationName={workflow.organization_name}
+                      directGrantCount={workflow.direct_grant_count}
+                    />
+                  </TableCell>
+                  <TableCell className="w-28">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-gray-600">
+                      <Icon className="h-3 w-3 shrink-0" />
+                      {workflow.metadata.type === "tabular"
+                        ? "Tabular"
+                        : "Assistant"}
+                    </span>
+                  </TableCell>
+                  <TableCell className="w-52 text-xs text-gray-600">
+                    {workflow.metadata.practice || "—"}
+                  </TableCell>
+                  <TableCell className="w-40 truncate text-xs text-gray-600">
+                    {workflow.metadata.jurisdictions?.join(", ") || "—"}
+                  </TableCell>
+                  <TableCell className="w-28 text-xs text-gray-600">
+                    {workflow.metadata.language || "—"}
+                  </TableCell>
+                  <div
+                    className="flex w-8 shrink-0 justify-end"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <RowActions
+                      onView={() => onOpen(workflow)}
+                      onEditDetails={
+                        canManage ? () => onEdit(workflow) : undefined
+                      }
+                      editDetailsLabel="Edit"
+                      onDelete={
+                        canManage ? () => onDelete(workflow) : undefined
+                      }
+                    />
+                  </div>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+          <TableLoadMoreRow
+            loading={loading}
+            hasMore={hasMore}
+            itemCount={displayedWorkflows.length}
+            loadingMore={loadingMore}
+            hasError={loadMoreError}
+            onLoadMore={onLoadMore}
+          />
+        </>
+      )}
+    </TableScrollArea>
+  );
+}
+
+function AddonTable({
+  addons,
+  loading,
+  error,
+  selectedIds,
+  onSelectedIdsChange,
+  importingAddonId,
+  importedAddonIds,
+  bulkImportingIds,
+  activePackKey,
+  onOpenPack,
+  onOpen,
+  onImport,
+  onImportMany,
+}: {
+  addons: WorkflowAddon[];
+  loading: boolean;
+  error: string;
+  selectedIds: string[];
+  onSelectedIdsChange: (ids: string[]) => void;
+  importingAddonId: string | null;
+  importedAddonIds: string[];
+  bulkImportingIds: string[];
+  activePackKey: string | null;
+  onOpenPack: (packKey: string) => void;
+  onOpen: (addon: WorkflowAddon) => void;
+  onImport: (addon: WorkflowAddon) => Promise<void>;
+  onImportMany: (addons: WorkflowAddon[]) => void;
+}) {
+  const bulkImporting = bulkImportingIds.length > 0;
+  const [expandedPackKeys, setExpandedPackKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const rowSelectionAnchorIdRef = useRef<string | null>(null);
+  const selectedIdSet = useIdSet(selectedIds);
+  const importedAddonIdSet = useIdSet(importedAddonIds);
+  const packs = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        key: string;
+        title: string;
+        description: string | null;
+        addons: WorkflowAddon[];
+      }
+    >();
+    for (const addon of addons) {
+      if (!addon.pack_key) continue;
+      const existing = grouped.get(addon.pack_key);
+      if (existing) {
+        existing.addons.push(addon);
+      } else {
+        grouped.set(addon.pack_key, {
+          key: addon.pack_key,
+          title: addon.pack_title || addon.pack_key,
+          description: addon.pack_description,
+          addons: [addon],
+        });
+      }
+    }
+    return [...grouped.values()].sort((a, b) => a.title.localeCompare(b.title));
+  }, [addons]);
+  const activePack = activePackKey
+    ? (packs.find((pack) => pack.key === activePackKey) ?? null)
+    : null;
+  const standaloneAddons = addons.filter((addon) => !addon.pack_key);
+  const isEmpty = activePackKey
+    ? !activePack || activePack.addons.length === 0
+    : packs.length === 0 && standaloneAddons.length === 0;
+  const addonIds = (activePack?.addons ?? addons).map((addon) => addon.id);
+  const allSelected =
+    addonIds.length > 0 && addonIds.every((id) => selectedIdSet.has(id));
+  const someSelected =
+    !allSelected && addonIds.some((id) => selectedIdSet.has(id));
+
+  function toggleAll() {
+    rowSelectionAnchorIdRef.current = null;
+    onSelectedIdsChange(allSelected ? [] : addonIds);
+  }
+
+  function toggleOne(addonId: string) {
+    rowSelectionAnchorIdRef.current = addonId;
+    onSelectedIdsChange(
+      selectedIdSet.has(addonId)
+        ? selectedIds.filter((id) => id !== addonId)
+        : [...selectedIds, addonId],
+    );
+  }
+
+  function togglePackSelection(packAddons: WorkflowAddon[]) {
+    const packIds = packAddons.map((addon) => addon.id);
+    const packIdSet = new Set(packIds);
+    rowSelectionAnchorIdRef.current = packIds[0] ?? null;
+    const packSelected = packIds.every((id) => selectedIdSet.has(id));
+    onSelectedIdsChange(
+      packSelected
+        ? selectedIds.filter((id) => !packIdSet.has(id))
+        : [...new Set([...selectedIds, ...packIds])],
+    );
+  }
+
+  function togglePack(packKey: string) {
+    setExpandedPackKeys((current) => {
+      const next = new Set(current);
+      if (next.has(packKey)) next.delete(packKey);
+      else next.add(packKey);
+      return next;
+    });
+  }
+
+  // Right-click menu for a row standing for `rowAddons`: one add-on, or every
+  // add-on in a pack. A selected row acts on the whole selection.
+  function renderRowMenu(
+    rowAddons: WorkflowAddon[],
+    onView: () => void,
+    viewLabel: string,
+    close: () => void,
+  ) {
+    const rowSelected =
+      rowAddons.length > 0 &&
+      rowAddons.every((addon) => selectedIdSet.has(addon.id));
+    const targets = (
+      rowSelected
+        ? addons.filter((addon) => selectedIdSet.has(addon.id))
+        : rowAddons
+    ).filter((addon) => !importedAddonIdSet.has(addon.id));
+    const importDisabled = bulkImporting || importingAddonId !== null;
+    return (
+      <RowActionMenuItems
+        onClose={close}
+        onDeselect={rowSelected ? () => onSelectedIdsChange([]) : undefined}
+        onView={rowSelected && selectedIds.length > 1 ? undefined : onView}
+        viewLabel={viewLabel}
+        onAdd={
+          targets.length === 0 || importDisabled
+            ? undefined
+            : targets.length === 1
+              ? () => void onImport(targets[0])
+              : () => onImportMany(targets)
+        }
+        addLabel={targets.length > 1 ? `Import ${targets.length}` : "Import"}
+      />
+    );
+  }
+
+  function renderImportButton(rowAddons: WorkflowAddon[]) {
+    const targets = rowAddons.filter((addon) => !importedAddonIdSet.has(addon.id));
+    const imported = targets.length === 0;
+    const importing = rowAddons.some((addon) =>
+      importingAddonId === addon.id || bulkImportingIds.includes(addon.id),
+    );
+    const label = imported ? "Imported" : importing ? "Importing…" : "Import";
+    return (
+      <button
+        type="button"
+        disabled={bulkImporting || importingAddonId !== null || imported}
+        aria-label={label}
+        aria-busy={importing || undefined}
+        title={label}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (targets.length === 1) void onImport(targets[0]);
+          else onImportMany(targets);
+        }}
+        className={`flex h-6 w-6 items-center justify-center rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed ${
+          imported
+            ? "text-green-600"
+            : `text-gray-600 hover:text-gray-950 disabled:text-gray-400 ${LIQUID_GLASS_HOVER_CLASS}`
+        }`}
+      >
+        {imported ? (
+          <Check aria-hidden="true" className="h-3.5 w-3.5" />
+        ) : importing ? (
+          <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+        )}
+      </button>
+    );
+  }
+
+  function renderAddonRow(addon: WorkflowAddon, nested = false) {
+    const Icon =
+      addon.type === "tabular" ? TabularReviewSkeuoIcon : ChatSkeuoIcon;
+    return (
+      <TableRow
+        key={addon.id}
+        selected={selectedIdSet.has(addon.id)}
+        onClick={(event) => {
+          if (event.shiftKey) {
+            event.preventDefault();
+            const anchorId = rowSelectionAnchorIdRef.current;
+            onSelectedIdsChange(
+              selectedIdsAfterRangeClick(
+                addon.id,
+                addonIds,
+                selectedIds,
+                anchorId,
+              ),
+            );
+            rowSelectionAnchorIdRef.current = addon.id;
+            return;
+          }
+          if (event.ctrlKey || event.metaKey) {
+            event.preventDefault();
+            onSelectedIdsChange(
+              selectedIdsAfterShiftClick(addon.id, selectedIds),
+            );
+            rowSelectionAnchorIdRef.current = addon.id;
+            return;
+          }
+          onOpen(addon);
+        }}
+        rightClickDropdown={(close) =>
+          renderRowMenu([addon], () => onOpen(addon), "View", close)
+        }
+      >
+        <TablePrimaryCell
+          style={nested ? tableTreeCellStyle(1) : undefined}
+          label={addon.title}
+          selected={selectedIdSet.has(addon.id)}
+          onSelectionChange={() => toggleOne(addon.id)}
+        />
+        <TableCell className="ml-auto w-28">
+          <span className="inline-flex items-center gap-1.5 text-xs text-gray-600">
+            <Icon className="h-3 w-3 shrink-0" />
+            {addon.type === "tabular" ? "Tabular" : "Assistant"}
+          </span>
+        </TableCell>
+        <TableCell className="w-52 text-xs text-gray-600">
+          {addon.practice || "—"}
+        </TableCell>
+        <TableCell className="w-40 truncate text-xs text-gray-600">
+          {addon.jurisdictions?.join(", ") || "—"}
+        </TableCell>
+        <TableCell className="w-28 text-xs text-gray-600">
+          {addon.language || "—"}
+        </TableCell>
+        <TableCell className="flex w-8 justify-end">
+          {renderImportButton([addon])}
+        </TableCell>
+      </TableRow>
+    );
+  }
+
+  return (
+    <TableScrollArea
+      header={
+        <TableHeaderRow>
+          <TableStickyCell header>
+            {loading ? (
+              <SkeletonCheckbox />
+            ) : (
+              <input
+                type="checkbox"
+                checked={allSelected}
+                ref={(element) => {
+                  if (element) element.indeterminate = someSelected;
+                }}
+                disabled={addonIds.length === 0 || bulkImporting}
+                onChange={toggleAll}
+                className={TABLE_CHECKBOX_CLASS}
+                title="Select all add-ons"
+              />
+            )}
+            Name
+          </TableStickyCell>
+          <TableHeaderCell className="ml-auto w-28">Type</TableHeaderCell>
+          <TableHeaderCell className="w-52">Practice</TableHeaderCell>
+          <TableHeaderCell className="w-40">Jurisdiction</TableHeaderCell>
+          <TableHeaderCell className="w-28">Language</TableHeaderCell>
+          <TableHeaderCell className="w-8" />
+        </TableHeaderRow>
+      }
+    >
+      {loading ? (
+        <TableBody>
+          {[1, 2, 3].map((index) => (
+            <TableRow key={index} interactive={false}>
+              <TableStickyCell hover={false}>
+                <SkeletonCheckbox />
+                <SkeletonLine className="h-3.5 w-48" />
+              </TableStickyCell>
+              <TableCell className="ml-auto flex w-28 items-center">
+                <div className="mr-1.5 h-4 w-4 shrink-0 rounded bg-gray-100 animate-pulse" />
+                <SkeletonLine className="w-14" />
+              </TableCell>
+              <TableCell className="w-52">
+                <SkeletonLine className="w-24" />
+              </TableCell>
+              <TableCell className="w-40">
+                <SkeletonLine className="w-24" />
+              </TableCell>
+              <TableCell className="w-28">
+                <SkeletonLine className="w-16" />
+              </TableCell>
+              <TableCell className="flex w-8 justify-end">
+                <SkeletonLine className="w-4" />
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      ) : isEmpty ? (
+        <TableEmptyState>
+          <EmptyState
+            icon={<WorkflowSkeuoIcon />}
+            title="Add-ons"
+            description={
+              error ||
+              (activePackKey ? "This pack is empty." : "No add-ons found.")
+            }
+          />
+        </TableEmptyState>
+      ) : (
+        <TableBody>
+          {activePack ? (
+            activePack.addons.map((addon) => renderAddonRow(addon))
+          ) : (
+            <>
+              {packs.map((pack) => {
+                const expanded = expandedPackKeys.has(pack.key);
+                const packSelected = pack.addons.every((addon) =>
+                  selectedIdSet.has(addon.id),
+                );
+                const packPartiallySelected =
+                  !packSelected &&
+                  pack.addons.some((addon) => selectedIdSet.has(addon.id));
+                return [
+                  <TableRow
+                    key={`${pack.key}:folder`}
+                    selected={packSelected}
+                    aria-expanded={expanded}
+                    onClick={(event) => {
+                      const packIds = pack.addons.map((addon) => addon.id);
+                      const anchorId = packIds[0] ?? null;
+                      if (event.shiftKey) {
+                        event.preventDefault();
+                        onSelectedIdsChange([
+                          ...new Set([
+                            ...selectedIds,
+                            ...(anchorId
+                              ? selectedIdsAfterRangeClick(
+                                  anchorId,
+                                  addonIds,
+                                  [],
+                                  rowSelectionAnchorIdRef.current,
+                                )
+                              : []),
+                            ...packIds,
+                          ]),
+                        ]);
+                        rowSelectionAnchorIdRef.current = anchorId;
+                        return;
+                      }
+                      if (event.ctrlKey || event.metaKey) {
+                        event.preventDefault();
+                        onSelectedIdsChange([
+                          ...new Set([...selectedIds, ...packIds]),
+                        ]);
+                        rowSelectionAnchorIdRef.current = anchorId;
+                        return;
+                      }
+                      onOpenPack(pack.key);
+                    }}
+                    rightClickDropdown={(close) =>
+                      renderRowMenu(
+                        pack.addons,
+                        () => onOpenPack(pack.key),
+                        "Open",
+                        close,
+                      )
+                    }
+                  >
+                    <TablePrimaryCell
+                      selected={packSelected}
+                      onSelectionChange={() => togglePackSelection(pack.addons)}
+                      selectionIndicator={
+                        <input
+                          type="checkbox"
+                          checked={packSelected}
+                          ref={(element) => {
+                            if (element) {
+                              element.indeterminate = packPartiallySelected;
+                            }
+                          }}
+                          disabled={bulkImporting}
+                          onChange={() => togglePackSelection(pack.addons)}
+                          onClick={(event) => event.stopPropagation()}
+                          className={TABLE_CHECKBOX_CLASS}
+                          title={`Select ${pack.title}`}
+                          aria-label={`Select ${pack.title}`}
+                        />
+                      }
+                      label={
+                        <span className="flex min-w-0 items-center">
+                          <button
+                            type="button"
+                            aria-label={
+                              expanded
+                                ? `Collapse ${pack.title}`
+                                : `Expand ${pack.title}`
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              togglePack(pack.key);
+                            }}
+                            className="mr-2 flex h-4 w-4 shrink-0 items-center justify-center"
+                          >
+                            {expanded ? (
+                              <ChevronDown className="h-4 w-4 text-gray-400" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-gray-400" />
+                            )}
+                          </button>
+                          <SubfolderSvgIcon
+                            open={expanded}
+                            className="mr-2 h-4 w-4 shrink-0"
+                          />
+                          <span className="truncate text-xs text-gray-700">
+                            {pack.title}
+                          </span>
+                        </span>
+                      }
+                    />
+                    <TableCell className="ml-auto w-28 text-xs text-gray-600">
+                      Pack
+                    </TableCell>
+                    <TableCell className="w-52 text-xs text-gray-600">
+                      {pack.addons.length} workflow
+                      {pack.addons.length === 1 ? "" : "s"}
+                    </TableCell>
+                    <TableCell className="w-40 text-xs text-gray-600">
+                      —
+                    </TableCell>
+                    <TableCell className="w-28 text-xs text-gray-600">
+                      —
+                    </TableCell>
+                    <TableCell className="flex w-8 justify-end">
+                      {renderImportButton(pack.addons)}
+                    </TableCell>
+                  </TableRow>,
+                  ...(expanded
+                    ? pack.addons.map((addon) => renderAddonRow(addon, true))
+                    : []),
+                ];
+              })}
+              {standaloneAddons.map((addon) => renderAddonRow(addon))}
+            </>
+          )}
+        </TableBody>
+      )}
+    </TableScrollArea>
+  );
 }
