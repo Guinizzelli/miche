@@ -1,0 +1,8 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Analyse en profondeur les caractéristiques littéraires et stylistiques de ce texte.\n\n<texte>\n{{text}}\n</texte>"
+    }
+  ]
+}

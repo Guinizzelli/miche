@@ -2,8 +2,7 @@
 
 import { useState } from "react";
 import { X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { createWorkflow } from "@/app/lib/mikeApi";
+import { createCanvasWorkflow } from "@/app/lib/mikeApi";
 import type { MikeWorkflow } from "@/app/components/shared/types";
 import { compileCanvasBlueprint } from "./flowBlueprint";
 
@@ -75,9 +74,8 @@ export function ImportCanvasBlueprintModal({ open, onClose, onCreated }: Props) 
         try {
             const parsed = JSON.parse(value);
             const compiled = compileCanvasBlueprint(parsed);
-            const workflow = await createWorkflow({
+            const workflow = await createCanvasWorkflow({
                 title: compiled.title,
-                type: "flow",
                 flow_config: compiled.flow,
             });
             onCreated(workflow);
@@ -123,17 +121,17 @@ export function ImportCanvasBlueprintModal({ open, onClose, onCreated }: Props) 
                     </div>
                 )}
                 <div className="flex items-center justify-end gap-2 border-t border-gray-100 px-5 py-4">
-                    <Button type="button" variant="outline" onClick={onClose}>
+                    <button type="button" onClick={onClose} className="rounded-md border px-3 py-2 text-sm">
                         Annuler
-                    </Button>
-                    <Button
+                    </button>
+                    <button
                         type="button"
                         onClick={() => void handleImport()}
                         disabled={loading || !value.trim()}
-                        className="bg-gray-900 text-white hover:bg-gray-800"
+                        className="rounded-md bg-gray-900 px-3 py-2 text-sm text-white hover:bg-gray-800 disabled:opacity-50"
                     >
                         {loading ? "Import..." : "Creer le canvas"}
-                    </Button>
+                    </button>
                 </div>
             </div>
         </div>

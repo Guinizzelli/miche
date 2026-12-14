@@ -12,7 +12,7 @@ import {
     Trash2,
 } from "lucide-react";
 import type {
-    MikeDocument,
+    Document as MikeDocument,
     ProjectNote,
     ProjectNoteTemplate,
 } from "@/app/components/shared/types";
@@ -25,13 +25,13 @@ import {
 } from "@/app/lib/mikeApi";
 import { ModelToggle } from "@/app/components/assistant/ModelToggle";
 import { useSelectedModel } from "@/app/hooks/useSelectedModel";
-import { useUserProfile } from "@/contexts/UserProfileContext";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import {
     getModelProvider,
     isModelAvailable,
     type ModelProvider,
 } from "@/app/lib/modelAvailability";
-import { ApiKeyMissingModal } from "@/app/components/shared/ApiKeyMissingModal";
+import { ApiKeyMissingPopup } from "@/app/components/popups/ApiKeyMissingPopup";
 
 const TEMPLATES: { id: ProjectNoteTemplate; label: string }[] = [
     { id: "legal_memo", label: "Mémo juridique" },
@@ -56,6 +56,7 @@ interface Props {
     projectName: string;
     documents: MikeDocument[];
     search: string;
+    canEdit: boolean;
 }
 
 export function ProjectNotesView({
@@ -63,6 +64,7 @@ export function ProjectNotesView({
     projectName,
     documents,
     search,
+    canEdit,
 }: Props) {
     const [notes, setNotes] = useState<ProjectNote[]>([]);
     const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
@@ -82,9 +84,12 @@ export function ProjectNotesView({
     const [pdfObjectUrl, setPdfObjectUrl] = useState<string | null>(null);
     const [pdfLoading, setPdfLoading] = useState(false);
     const [pdfError, setPdfError] = useState<string | null>(null);
-    const [model, setModel] = useSelectedModel();
     const { profile } = useUserProfile();
     const apiKeys = profile?.apiKeys;
+    const [model, setModel] = useSelectedModel({
+        lastSelectedModel: profile?.lastSelectedChatModel,
+        apiKeys,
+    });
     const [apiKeyModalProvider, setApiKeyModalProvider] =
         useState<ModelProvider | null>(null);
 
@@ -288,11 +293,13 @@ export function ProjectNotesView({
                         <input
                             value={title}
                             onChange={(e) => setTitle(e.target.value)}
+                            disabled={!canEdit}
                             className="h-8 w-full rounded-md border border-gray-200 px-2 text-sm outline-none focus:border-gray-400"
                             placeholder="Titre"
                         />
                         <select
                             value={template}
+                            disabled={!canEdit}
                             onChange={(e) =>
                                 setTemplate(e.target.value as ProjectNoteTemplate)
                             }
@@ -310,6 +317,7 @@ export function ProjectNotesView({
                             </div>
                             <select
                                 value={selectedTemplateDocId ?? ""}
+                                disabled={!canEdit}
                                 onChange={(e) =>
                                     handleTemplateDocChange(e.target.value)
                                 }
@@ -327,6 +335,7 @@ export function ProjectNotesView({
                         <textarea
                             value={prompt}
                             onChange={(e) => setPrompt(e.target.value)}
+                            disabled={!canEdit}
                             rows={4}
                             className="w-full resize-none rounded-md border border-gray-200 px-2 py-2 text-sm outline-none focus:border-gray-400"
                             placeholder="Consigne libre..."
@@ -346,6 +355,7 @@ export function ProjectNotesView({
                                     <input
                                         type="checkbox"
                                         checked={selectedDocIds.includes(doc.id)}
+                                        disabled={!canEdit}
                                         onChange={() => toggleDoc(doc.id)}
                                         className="h-3 w-3 accent-black"
                                     />
@@ -357,7 +367,7 @@ export function ProjectNotesView({
                     </div>
                     <button
                         onClick={handleGenerate}
-                        disabled={generating || !title.trim()}
+                        disabled={!canEdit || generating || !title.trim()}
                         className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-gray-900 px-3 text-sm font-medium text-white transition-colors hover:bg-gray-700 disabled:bg-gray-300"
                     >
                         {generating ? (
@@ -423,6 +433,7 @@ export function ProjectNotesView({
                                 <div className="flex items-center gap-1">
                                     <button
                                         onClick={() => handleRename(activeNote)}
+                                        disabled={!canEdit}
                                         className="flex h-7 w-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900"
                                         title="Renommer"
                                     >
@@ -431,7 +442,7 @@ export function ProjectNotesView({
                                     <button
                                         onClick={handleSave}
                                         disabled={
-                                            saving ||
+                                            !canEdit || saving ||
                                             draftSource === activeNote.typst_source
                                         }
                                         className="flex h-7 w-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:text-gray-300"
@@ -445,7 +456,7 @@ export function ProjectNotesView({
                                     </button>
                                     <button
                                         onClick={handleSave}
-                                        disabled={saving}
+                                        disabled={!canEdit || saving}
                                         className="flex h-7 w-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:text-gray-300"
                                         title="Enregistrer"
                                     >
@@ -453,6 +464,7 @@ export function ProjectNotesView({
                                     </button>
                                     <button
                                         onClick={() => handleDelete(activeNote)}
+                                        disabled={!canEdit}
                                         className="flex h-7 w-7 items-center justify-center rounded-md text-red-500 hover:bg-red-50"
                                         title="Supprimer"
                                     >
@@ -468,6 +480,7 @@ export function ProjectNotesView({
                             <textarea
                                 value={draftSource}
                                 onChange={(e) => setDraftSource(e.target.value)}
+                                readOnly={!canEdit}
                                 spellCheck={false}
                                 className="min-h-0 flex-1 resize-none bg-white p-4 font-mono text-xs leading-5 text-gray-800 outline-none"
                             />
@@ -528,9 +541,8 @@ export function ProjectNotesView({
                 )}
             </main>
 
-            <ApiKeyMissingModal
+            <ApiKeyMissingPopup
                 open={apiKeyModalProvider !== null}
-                provider={apiKeyModalProvider}
                 onClose={() => setApiKeyModalProvider(null)}
             />
         </div>

@@ -12,10 +12,10 @@ import {
     listProjects,
     optimizeAtelierPrompt,
     templateizeAtelierHtml,
-    uploadProjectDocument,
+    saveProjectHtmlTemplate,
     type AtelierMoodboardImage,
 } from "@/app/lib/mikeApi";
-import type { HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
+import type { HtmlTemplateDocument, Project as MikeProject } from "@/app/components/shared/types";
 
 const DEFAULT_STYLE_PROMPT =
     "Decris librement le style visuel du template a generer.";
@@ -992,8 +992,7 @@ export function AtelierPage() {
                   ? importedHtmlFilename.replace(/\.html$/i, "") || "HTML"
                 : "Direct";
             const filename = safeHtmlTemplateFilename(`template-html-${label}`);
-            const file = new File([templateHtml], filename, { type: "text/html;charset=utf-8" });
-            const doc = await uploadProjectDocument(selectedProjectId, file);
+            const doc = await saveProjectHtmlTemplate(selectedProjectId, { filename, html: templateHtml });
             const project = projects.find((item) => item.id === selectedProjectId);
             const suffix = needsNeutralZones
                 ? "Zones Canvas neutres ajoutees automatiquement."
@@ -1815,12 +1814,14 @@ export function AtelierPage() {
                                 <iframe
                                     title="Preview Docwow"
                                     srcDoc={docwowPreviewHtml}
+                                    sandbox=""
                                     className="mx-auto h-[760px] w-full max-w-[760px] rounded-md bg-white shadow-sm"
                                 />
                             ) : generatedHtmlPreview ? (
                                 <iframe
                                     title="Preview HTML reconstruit"
                                     srcDoc={visibleZonePreviewHtml}
+                                    sandbox=""
                                     className="mx-auto h-[760px] w-full max-w-[760px] rounded-md bg-white shadow-sm"
                                 />
                             ) : (
@@ -1994,6 +1995,7 @@ export function AtelierPage() {
                                     <iframe
                                         title="Preview HTML modification"
                                         srcDoc={modifyInspectorPreviewHtml}
+                                        sandbox=""
                                         className="mx-auto h-full min-h-[760px] w-full max-w-[920px] rounded-md bg-white shadow-sm"
                                     />
                                 ) : (
