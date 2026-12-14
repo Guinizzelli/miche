@@ -10,8 +10,10 @@ import { handlePlaybookImport, handlePlaybookReview, markPlaybookImportJobFailed
 import {
   handleStyleExtractionAnalyze,
   handleStyleProfileSynthesize,
+  handleStyleDraftV1Pass,
   markStyleExtractionAnalyzeFailed,
   markStyleProfileSynthesizeFailed,
+  markStyleDraftV1PassFailed,
 } from "../modules/projects/projects.service";
 import { handleStorageCleanup } from "../lib/dbq/storageCleanup";
 import { type DbJobHandlers } from "../lib/dbq/types";
@@ -33,6 +35,7 @@ export const DB_JOB_HANDLERS: DbJobHandlers = {
   "playbook.import": handlePlaybookImport,
   "style_extraction.analyze": handleStyleExtractionAnalyze,
   "style_profile.synthesize": handleStyleProfileSynthesize,
+  "style_draft_v1.pass": handleStyleDraftV1Pass,
 };
 export const DB_JOB_FAILURE_HOOKS: Record<string, DbJobFailureHook> = {
   "conversion.convert": markConversionFailed,
@@ -43,6 +46,7 @@ export const DB_JOB_FAILURE_HOOKS: Record<string, DbJobFailureHook> = {
   "playbook.import": markPlaybookImportJobFailed,
   "style_extraction.analyze": markStyleExtractionAnalyzeFailed,
   "style_profile.synthesize": markStyleProfileSynthesizeFailed,
+  "style_draft_v1.pass": markStyleDraftV1PassFailed,
 };
 export {
   handleChatTurnAudit,

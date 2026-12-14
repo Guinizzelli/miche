@@ -59,6 +59,12 @@ import {
   createProjectStyleDraftV0,
   getProjectStyleDraftV0,
   listProjectStyleDraftV0,
+  createProjectStyleDraftV1,
+  getProjectStyleDraftV1,
+  listProjectStyleDraftProfileSets,
+  listProjectStyleDraftV1Runs,
+  retryProjectStyleDraftV1,
+  selectProjectStyleDraftV1Variant,
   createProjectFolder,
   updateProjectFolder,
   deleteProjectFolder,
@@ -113,6 +119,112 @@ projectsRouter.get("/:projectId/style-drafts/:draftId", requireAuth, asyncRoute(
     return void sendInternalError(res, result.kind === "error" ? result.error : new Error(result.kind));
   }
   res.json(result.data);
+}));
+
+projectsRouter.get("/:projectId/style-draft-profiles", requireAuth, asyncRoute(async (req, res) => {
+  const result = await listProjectStyleDraftProfileSets(createServerSupabase(), {
+    projectId: req.params.projectId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    return void sendInternalError(res, result.kind === "error" ? result.error : new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.post("/:projectId/style-drafts/:draftId/v1", requireAuth, asyncRoute(async (req, res) => {
+  const result = await createProjectStyleDraftV1(createServerSupabase(), {
+    projectId: req.params.projectId,
+    draftId: req.params.draftId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+    profileCorpusHash: req.body?.profile_corpus_hash,
+    profileModelId: req.body?.profile_model_id,
+    profilePromptVersion: req.body?.profile_prompt_version,
+    profileExtractionRunId: req.body?.profile_extraction_run_id,
+    axes: req.body?.axes,
+    emphasizeMusicality: req.body?.emphasize_musicality,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "forbidden") return void res.status(403).json({ detail: result.detail });
+    if (result.kind === "validation") return void res.status(400).json({ detail: result.detail });
+    if (result.kind === "conflict") return void res.status(409).json({ detail: result.detail });
+    if (result.kind === "unavailable") return void res.status(503).json({ detail: result.detail });
+    if (result.kind === "model") return void res.status(result.status).json({ code: result.code, detail: result.detail });
+    if (result.kind === "error") return void sendInternalError(res, result.error);
+    return void sendInternalError(res, new Error(result.kind));
+  }
+  res.status(202).json(result.data);
+}));
+
+projectsRouter.get("/:projectId/style-drafts/:draftId/v1", requireAuth, asyncRoute(async (req, res) => {
+  const result = await listProjectStyleDraftV1Runs(createServerSupabase(), {
+    projectId: req.params.projectId,
+    draftId: req.params.draftId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "error") return void sendInternalError(res, result.error);
+    return void sendInternalError(res, new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.get("/:projectId/style-draft-v1/:runId", requireAuth, asyncRoute(async (req, res) => {
+  const result = await getProjectStyleDraftV1(createServerSupabase(), {
+    projectId: req.params.projectId,
+    runId: req.params.runId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "error") return void sendInternalError(res, result.error);
+    return void sendInternalError(res, new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.post("/:projectId/style-draft-v1/:runId/select", requireAuth, asyncRoute(async (req, res) => {
+  const result = await selectProjectStyleDraftV1Variant(createServerSupabase(), {
+    projectId: req.params.projectId,
+    runId: req.params.runId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+    passId: req.body?.pass_id,
+    variantId: req.body?.variant_id,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "forbidden") return void res.status(403).json({ detail: result.detail });
+    if (result.kind === "validation") return void res.status(400).json({ detail: result.detail });
+    if (result.kind === "conflict") return void res.status(409).json({ detail: result.detail });
+    if (result.kind === "error") return void sendInternalError(res, result.error);
+    return void sendInternalError(res, new Error(result.kind));
+  }
+  res.json(result.data);
+}));
+
+projectsRouter.post("/:projectId/style-draft-v1/:runId/retry", requireAuth, asyncRoute(async (req, res) => {
+  const result = await retryProjectStyleDraftV1(createServerSupabase(), {
+    projectId: req.params.projectId,
+    runId: req.params.runId,
+    userId: res.locals.userId as string,
+    userEmail: res.locals.userEmail as string | undefined,
+  });
+  if (!result.ok) {
+    if (result.kind === "not_found") return void res.status(404).json({ detail: result.detail });
+    if (result.kind === "forbidden") return void res.status(403).json({ detail: result.detail });
+    if (result.kind === "conflict") return void res.status(409).json({ detail: result.detail });
+    if (result.kind === "error") return void sendInternalError(res, result.error);
+    return void sendInternalError(res, new Error(result.kind));
+  }
+  res.status(202).json(result.data);
 }));
 
 projectsRouter.post("/:projectId/style-extractions", requireAuth, asyncRoute(async (req, res) => {

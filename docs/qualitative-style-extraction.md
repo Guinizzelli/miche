@@ -93,6 +93,38 @@ output is saved as raw output and marked failed; it is never displayed as a
 usable draft. A completed V0 is a semantic baseline only: no stylistic pass,
 automatic rewriting, score or fidelity claim is performed yet.
 
+## Axis-by-axis revision V1
+
+From a completed V0, the user can select one saved profile set (same project,
+source extraction run, corpus fingerprint, extraction model and profile-prompt version), then choose
+the axes and their order. Each selected axis must have a valid, completed,
+evidence-checked profile in that exact set. An optional musicality emphasis is
+available only when that axis is selected and is off by default.
+
+V1 processes one axis at a time. The active pass receives the current full text,
+the original brief and V0 content constraints, the current axis recipe, and a
+small set of authentic excerpts referenced by that profile. It does not receive
+the full corpus, other axes' profiles, other diagnostics, chat history, or
+future-axis context. The model first returns a diagnosis whose paragraph IDs
+are assigned by the server and whose quoted text is checked against the exact
+current pass. Profile rule IDs are checked against the active axis. Only after
+that diagnosis is stored does a second call produce two complete text variants,
+tied to diagnosed issue IDs. Vanilla and StylePrism may change the
+macrostructure when justified; the other axes default to localized changes.
+
+The original text remains available as an explicit choice on every pass. A
+person chooses the original or a variant before the next axis is queued, so the
+next pass always starts from that saved selection. Sessions, diagnostics,
+variants and choices persist and can be reopened from their V0 draft. A failed
+pass can be retried without resetting earlier selected axes; a saved diagnosis
+is reused when only its rewrite stage needs retrying. The UI exposes the
+model's content-integrity warning for review, but it is not a verified score.
+
+V1 does not compute MSR, mStyleDistance, or any automatic style-fidelity score.
+The displayed choices are human editorial comparisons, not proof that a
+variant is stylistically closer. The original is never removed from the
+comparison.
+
 The backend Docker image installs `python3`, `python3-venv`, `espeak-ng` and
 `phonemizer==3.3.0`. For a non-Docker backend, install eSpeak-NG and the Python
 requirements in the backend's isolated environment. Set
@@ -136,6 +168,17 @@ Draft-copy rows are constrained to keep `v0_text` equal to `original_input`
 and to have no model or raw provider response. The style data tables have RLS
 enabled and no grants for `anon` or `authenticated`.
 
+Migration `backend/migrations/20261125_05_style_draft_v1.sql` adds durable V1
+run and pass rows. A pass stores its active-axis recipe snapshot, verified
+examples, input text, validated diagnosis, complete-text variants, usage and
+human selection; the parent stores the current selected text and axis index.
+Both tables have RLS enabled and no grants for `anon` or `authenticated`.
+
+Migration `backend/migrations/20261125_06_style_profile_extraction_provenance.sql`
+links each reusable axis profile to the extraction run that supplied its
+observations. V1 profile sets are grouped by that run as well as corpus, model
+and prompt version, so axes from separate analyses are not combined.
+
 The LLM adapter records input/output token counts when the provider returns
 them. Exact cost is currently marked unavailable because the shared completion
 adapter does not expose provider billing amounts and Mike supports providers
@@ -171,15 +214,17 @@ objectively true. A conditional database claim prevents simultaneous workers
 from starting the same analysis; duplicate deliveries are deferred, and a
 `running` result is reclaimable after ten minutes. This reduces duplicate paid
 calls but cannot guarantee exactly-once billing if a worker stops after the
-provider responded and before the result was durably saved.
+provider responded and before the result was durably saved. V1 stores its
+diagnosis before the rewrite call and reuses it on retries.
 
 ## Cahier des charges: écarts connus
 
 Cette fonctionnalité couvre aujourd'hui l'extraction indépendante des cinq
-axes, la phonétique locale, les profils versionnés avec preuves par axe et la
-base sémantique V0. Les cinq passes V1, leur sélection par scoring, le double
-diagnostic final, les annotations Word-like et l'édition V2 atomique restent à
-construire. Les seuils et budgets ne sont toujours pas calibrés.
+axes, la phonétique locale, les profils versionnés avec preuves par axe, le V0
+et les passes V1 séquentielles avec sélection humaine. Le scoring MSR /
+mStyleDistance, le double diagnostic final, les annotations Word-like et
+l'édition V2 atomique restent à construire. Aucun score ne remplace encore le
+choix humain et les budgets ne sont toujours pas calibrés.
 L'extraction traite un document en un seul appel sous une limite de caractères,
 sans segmentation naturelle ni mesure réelle de la longueur par tokenizer.
 La reprise est atomique au niveau de la tâche, mais le cas d'une réponse
@@ -187,8 +232,9 @@ fournisseur perdue avant sauvegarde peut encore entraîner un appel répété. L
 MSR/mStyleDistance ne sont pas
 utilisés par cette extraction et aucun seuil d'arbitrage n'est calibré.
 
-Les prochaines étapes doivent rester incrémentales: synthèse de profil sourcée,
-ensuite la rédaction V0 sans réécriture du brouillon, puis V1/V2 avec validation
-des plages et limites d'appels. Aucun de ces éléments ne doit être
-présenté dans l'interface comme disponible avant son implémentation et ses
-tests.
+Les prochaines étapes doivent rester incrémentales: tester V1 sur un vrai
+corpus avec relecture humaine, évaluer l'intégrité du contenu et les durées,
+puis concevoir le scoring sans l'utiliser comme vérité terrain. V2 ne doit
+commencer qu'après cette évaluation et devra garder des patches atomiques et
+validés par plage. Aucune fidélité stylistique objective n'est actuellement
+présentée comme disponible.
