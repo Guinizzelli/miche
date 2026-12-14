@@ -1,30 +1,115 @@
+import { BACKEND_REPORTING_OWNER } from "@mike/client";
+import type { Operation } from "@mike/client";
+import { settleWithConcurrency } from "@mike/client";
+import type {
+    TabularReviewHistoryStatus,
+    AuditActor,
+    AuditActorPage,
+    OrgMemberHandover,
+    OrgDepartureList,
+    OrgDepartureResolution,
+} from "@mike/contracts";
+export type {
+    AuditActor,
+    AuditActorPage,
+    OrgMemberHandover,
+    OrgDeparture,
+    OrgDepartureItem,
+    OrgDepartureList,
+    OrgDepartureResolution,
+} from "@mike/contracts";
+
 /**
- * Michelle API client — all requests to the Node.js backend.
- * Attaches the Supabase auth token for user authentication.
+ * Mike API client — all browser requests use the same-origin `/api` gateway.
+ * Authentication is carried only by the backend-managed HttpOnly cookie.
  */
 
-import { supabase } from "@/lib/supabase";
-import { API_BASE } from "@/app/lib/apiBase";
+import { isPanelDocument } from "@/app/components/shared/types";
+import { authenticatedFetch } from "@/app/lib/authEvents";
+import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
+import type { RouterProfileLists } from "@mike/client";
+import { reportedUpstreamMessage } from "@mike/client";
+import {
+    reportApiFailure,
+    reportGatewayLimit,
+    reportError,
+    reportNetworkFailure,
+    trackPendingRequest,
+} from "@/app/lib/errorReporting";
+import {
+    UploadBatchError,
+    createControlRequestRetryPolicy,
+    failedUploadMessage,
+    uploadOutcomeNeedsRetry,
+    firstUploadResult,
+    uploadFilesWithSessionCore,
+    type UploadOutcome,
+    type UploadProgress,
+    type UploadProgressStatus,
+    type UploadSessionInput,
+    type UploadSessionPurpose,
+} from "@mike/client";
+// The role vocabulary is defined once, next to the capability matrix that
+// gives it meaning, and re-exported here so API consumers do not need two
+// imports to describe one row.
 import type {
+    InvitableOrgRole,
+    OrgRole,
+    OrganizationAccessOverride,
+    ProjectRole,
+} from "@/app/lib/permissions";
+
+export type { OrgRole, ProjectRole };
+export type AccessAssignmentRole = OrganizationAccessOverride;
+import type {
+    AskInputResponseItem,
     AssistantEvent,
-    MikeChat,
-    MikeChatDetailOut,
-    MikeCitationAnnotation,
-    MikeDocument,
-    MikeFolder,
-    MikeMessage,
+    Chat,
+    ChatDetailOut,
+    ActiveAssistantTurn,
+    Citation,
+    ContentVisibility,
+    Document,
+    DocxAnalysisTemplate,
+    FlowConfig,
+    HtmlTemplateDocument,
+    HtmlTemplateZoneMapping,
+    EditAnnotation,
+    Folder,
+    LibraryFolder,
+    Message,
+    MessageFile,
     MikeProject,
+    MikeWorkflow,
+    PanelDocument,
+    OpenSourceWorkflowContributorMode,
+    OpenSourceWorkflowResponse,
+    Project,
     ProjectNote,
     ProjectNoteTemplate,
-    MikeWorkflow,
-    AutomationGenerateResult,
-    AutomationVariable,
-    DocxAnalysisTemplate,
-    HtmlTemplateDocument,
+    QuickAction,
+    Workflow,
+    WorkflowRun,
+    WorkflowAddon,
+    WorkflowContributor,
     TabularReview,
     TabularReviewDetailOut,
-    WorkflowRun,
 } from "@/app/components/shared/types";
+
+export { UploadBatchError };
+export { failedUploadMessage, uploadOutcomeNeedsRetry };
+export type {
+    UploadOutcome,
+    UploadProgress,
+    UploadProgressStatus,
+    UploadSessionInput,
+};
+
+type AskInputsResponsePayload = {
+    assistant_message_id: string;
+    ask_event_id: string;
+    responses: AskInputResponseItem[];
+};
 
 // Server-side shape before mapping
 interface ServerMessage {
@@ -32,40 +117,109 @@ interface ServerMessage {
     chat_id: string;
     role: "user" | "assistant";
     content: string | AssistantEvent[] | null;
-    files?: { filename: string; document_id?: string }[] | null;
+    files?: MessageFile[] | null;
     workflow?: { id: string; title: string } | null;
-    annotations?: MikeCitationAnnotation[] | null;
+    playbook?: { id: string; title: string } | null;
+    citations?: Citation[] | null;
     created_at: string;
 }
 interface ServerChatDetailOut {
-    chat: MikeChat;
+    chat: Chat;
+    /** The caller's standing on this chat, served alongside the row. */
+    is_owner?: boolean;
+    access_role?: "owner" | "editor" | "viewer";
     messages: ServerMessage[];
+    active_turn?: ActiveAssistantTurn | null;
 }
 
-async function getAuthHeader(): Promise<Record<string, string>> {
-    const {
-        data: { session },
-    } = await supabase.auth.getSession();
-    if (!session?.access_token) return {};
-    return { Authorization: `Bearer ${session.access_token}` };
+export const API_BASE = "/api";
+/**
+ * Every API call goes through here so a transport failure (the request
+ * never got an HTTP response) is reported once, tagged with the endpoint,
+ * before it propagates as the bare TypeError the browser throws.
+ */
+const apiFetch = async (input: RequestInfo | URL, init?: RequestInit, operation?: Operation): Promise<Response> => {
+    const release = trackPendingRequest();
+    try {
+        return await authenticatedFetch(input, init);
+    } catch (error) {
+        // Stopping a stream or leaving a screen is expected. Abort reasons
+        // may be arbitrary values, so the signal also covers custom reasons.
+        if (init?.signal?.aborted) {
+            throw error;
+        }
+        reportNetworkFailure(error, {
+            method: init?.method ?? "GET",
+            url: String(input),
+            operation,
+        });
+        throw error;
+    } finally {
+        release();
+    }
+};
+const isDev = process.env.NODE_ENV !== "production";
+const devLog = (...args: Parameters<typeof console.log>) => {
+    if (isDev) console.log(...args);
+};
+
+export class MikeApiError extends Error {
+    status: number;
+    code: string | null;
+    requestId: string | null;
+    reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+
+    constructor(args: {
+        message: string;
+        status: number;
+        code?: string | null;
+        requestId?: string | null;
+        reportingOwner?: typeof BACKEND_REPORTING_OWNER;
+    }) {
+        super(args.message);
+        this.name = "MikeApiError";
+        this.status = args.status;
+        this.code = args.code ?? null;
+        this.requestId = args.requestId ?? null;
+        this.reportingOwner = args.reportingOwner;
+    }
 }
 
-async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-    const authHeaders = await getAuthHeader();
+export const INTERNAL_ERROR_MESSAGE = "Something went wrong. Please try again.";
+const MALFORMED_ERROR_RESPONSE_MESSAGE =
+    "The request could not be completed. Please try again.";
+// The 5xx codes the server side already reported, and their fixed messages,
+// are shared with the Word add-in (packages/client); they are re-exported
+// here because API consumers know them as mikeApi's answers.
+export {
+    SCHEMA_OUT_OF_DATE_CODE,
+    SCHEMA_OUT_OF_DATE_MESSAGE,
+    UPSTREAM_UNAVAILABLE_CODE,
+    UPSTREAM_UNAVAILABLE_MESSAGE,
+    reportedUpstreamMessage,
+} from "@mike/client";
+
+export function isMfaRequiredError(error: unknown) {
+    return (
+        error instanceof MikeApiError &&
+        error.status === 403 &&
+        error.code === "mfa_verification_required"
+    );
+}
+
+async function apiRequest<T>(operation: Operation, path: string, init?: RequestInit): Promise<T> {
     const { headers: initHeaders, ...restInit } = init ?? {};
-    const response = await fetch(`${API_BASE}${path}`, {
+    const response = await apiFetch(`${API_BASE}${path}`, {
         cache: "no-store",
         ...restInit,
         headers: {
             Accept: "application/json",
-            ...authHeaders,
             ...(initHeaders as Record<string, string> | undefined),
         },
-    });
+    }, operation);
 
     if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(detail || `API error: ${response.status}`);
+        throw await toApiError(response, path, restInit.method ?? "GET", operation);
     }
 
     if (
@@ -78,54 +232,905 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     return (await response.json()) as T;
 }
 
+/**
+ * Every upload entry point takes the same options bag so a caller can watch
+ * progress and cancel the batch (an unmounting screen, a "stop" control)
+ * without reaching past the API layer.
+ */
+export type UploadRequestOptions<T> = {
+    onProgress?: (progress: UploadProgress<T>) => void;
+    signal?: AbortSignal;
+};
+
+export async function uploadFilesWithSession<T>(args: {
+    purpose: UploadSessionPurpose;
+    destination: Record<string, unknown>;
+    files: UploadSessionInput[];
+    signal?: AbortSignal;
+    onProgress?: (progress: UploadProgress<T>) => void;
+}): Promise<UploadOutcome<T>[]> {
+    return uploadFilesWithSessionCore<T>({
+        ...args,
+        transport: {
+            apiRequest: <R>(path: string, init?: RequestInit) => apiRequest<R>("upload_session.control", path, init),
+            fetchStorage: (...fetchArgs) => fetch(...fetchArgs),
+            reportStorageFailure: reportError,
+            shouldRetryControlRequest: createControlRequestRetryPolicy(
+                (error) =>
+                    error instanceof MikeApiError
+                        ? { status: error.status, code: error.code }
+                        : null,
+            ),
+        },
+    });
+}
+
+async function apiBlobRequest(operation: Operation, path: string): Promise<{
+    blob: Blob;
+    filename: string | null;
+}> {
+    const response = await apiFetch(`${API_BASE}${path}`, {
+        cache: "no-store",
+        headers: {
+            Accept: "application/json",
+        },
+    }, operation);
+
+    if (!response.ok) {
+        throw await toApiError(response, path, "GET", operation);
+    }
+
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    return {
+        blob: await response.blob(),
+        filename: filenameMatch?.[1] ?? null,
+    };
+}
+
+async function toApiError(
+    response: Response,
+    path: string,
+    method = "GET",
+    operation?: Operation,
+) {
+    const text = await response.text();
+    try {
+        const parsed = JSON.parse(text) as {
+            reporting_owner?: unknown;
+            detail?: unknown;
+            code?: unknown;
+            request_id?: unknown;
+        };
+        const requestId =
+            typeof parsed.request_id === "string"
+                ? parsed.request_id
+                : response.headers.get("x-request-id");
+        devLog("[mike-api] non-ok response", {
+            path,
+            status: response.status,
+            code: parsed.code,
+            requestId,
+        });
+        const code = typeof parsed.code === "string" ? parsed.code : null;
+        // A code the backend or gateway already reported carries our fixed
+        // sentence for it (never the body's `detail`); reportApiFailure
+        // below only marks it, so no screen files it a second time.
+        const upstreamMessage = code ? reportedUpstreamMessage(code) : null;
+        const apiError = new MikeApiError({
+            status: response.status,
+            code,
+            requestId,
+            ...(parsed.reporting_owner === BACKEND_REPORTING_OWNER ? { reportingOwner: BACKEND_REPORTING_OWNER } : {}),
+            // A 4xx whose body carries no usable `detail` is a malformed
+            // error response, and it is treated as one. `API error: 409` used
+            // to be produced here instead — and because a 4xx message is the
+            // one userFacingApiError shows VERBATIM (on the assumption that a
+            // 4xx says something the user can act on), it reached the screen:
+            // "Account not deleted / API error: 409". The catch arm below
+            // already has the right sentence for "the server did not tell us
+            // what went wrong"; this arm now uses it too.
+            message:
+                upstreamMessage ??
+                (response.status >= 500
+                    ? INTERNAL_ERROR_MESSAGE
+                    : typeof parsed.detail === "string" && parsed.detail
+                      ? parsed.detail
+                      : MALFORMED_ERROR_RESPONSE_MESSAGE),
+        });
+        // 4xx are intentional answers (validation, permissions) and are
+        // shown to the user; 5xx are failures worth an alert, correlated to
+        // the backend's own event by request id.
+        if (response.status >= 500) {
+            reportApiFailure({
+                operation,
+                path,
+                method,
+                status: response.status,
+                code: apiError.code,
+                requestId,
+                error: apiError,
+                reportingOwner: apiError.reportingOwner,
+            });
+        } else if (response.status === 413 && !code) {
+            // The backend names its own size limits with a code. A 413
+            // without one was refused in front of it (see reportGatewayLimit).
+            reportGatewayLimit("payload-too-large", { path, method, status: 413, requestId });
+        }
+        return apiError;
+    } catch {
+        devLog("[mike-api] non-ok non-json response", {
+            path,
+            status: response.status,
+            requestId: response.headers.get("x-request-id"),
+        });
+        const apiError = new MikeApiError({
+            status: response.status,
+            requestId: response.headers.get("x-request-id"),
+            message:
+                response.status >= 500
+                    ? INTERNAL_ERROR_MESSAGE
+                    : MALFORMED_ERROR_RESPONSE_MESSAGE,
+        });
+        if (response.status >= 500) {
+            reportApiFailure({
+                path,
+                method,
+                status: response.status,
+                requestId: apiError.requestId,
+                error: apiError,
+                reportingOwner: apiError.reportingOwner,
+            });
+        } else if (response.status === 413) {
+            // Not JSON, so not the backend's own 413: a proxy's or host's
+            // request-size cap (see reportGatewayLimit).
+            reportGatewayLimit("payload-too-large", { path, method, status: 413, requestId: apiError.requestId });
+        }
+        return apiError;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Projects
 // ---------------------------------------------------------------------------
 
-export async function listProjects(): Promise<MikeProject[]> {
-    return apiRequest<MikeProject[]>("/projects");
+export async function listProjects(options?: {
+    includeDocuments?: boolean;
+    participatingOnly?: boolean;
+    workspace?: string;
+}): Promise<Project[]> {
+    const params = new URLSearchParams();
+    if (options?.includeDocuments) params.set("include", "documents");
+    if (options?.participatingOnly) params.set("participating", "true");
+    if (options?.workspace) params.set("workspace", options.workspace);
+    // Workspace filters select the paginated backend overload. Pickers still
+    // need the full list, including projects beyond its default first page.
+    if (options?.includeDocuments || (options?.workspace && !options.participatingOnly)) {
+        const projects: Project[] = [];
+        const pageSize = 100;
+        params.set("limit", String(pageSize));
+        for (;;) {
+            params.set("offset", String(projects.length));
+            const page = await apiRequest<Project[]>("projects.manage", `/projects?${params.toString()}`);
+            projects.push(...page);
+            if (page.length < pageSize) return projects;
+        }
+    }
+    const query = params.size ? `?${params.toString()}` : "";
+    return apiRequest<Project[]>("projects.manage", `/projects${query}`);
+}
+
+// Paginated overview sibling of listProjects(), used by ProjectsOverview.tsx.
+// Deliberately a separate function, not an overload of listProjects — the
+// backend route decides whether to paginate based on whether any of these
+// query params are present. Participation pickers keep the full unpaginated
+// list when only the workspace filter is supplied.
+export async function listProjectsPage(pagination?: {
+    limit?: number;
+    offset?: number;
+    search?: string;
+    sortKey?: string;
+    sortDirection?: "asc" | "desc";
+    scope?:
+        | "all"
+        | "mine"
+        | "shared"
+        | "collaborative"
+        | "private"
+        | "public"
+        | "nonpublic";
+    practice?: string;
+    ownerUserId?: string;
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<Project[]> {
+    const params = new URLSearchParams();
+    if (pagination?.limit) params.set("limit", String(pagination.limit));
+    if (pagination?.offset) params.set("offset", String(pagination.offset));
+    if (pagination?.search) params.set("search", pagination.search);
+    if (pagination?.sortKey) params.set("sort_key", pagination.sortKey);
+    if (pagination?.sortDirection)
+        params.set("sort_direction", pagination.sortDirection);
+    if (pagination?.scope && pagination.scope !== "all")
+        params.set("scope", pagination.scope);
+    if (pagination?.practice) params.set("practice", pagination.practice);
+    if (pagination?.ownerUserId)
+        params.set("owner_user_id", pagination.ownerUserId);
+    if (pagination?.workspace) params.set("workspace", pagination.workspace);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<Project[]>("projects.manage", `/projects${qs}`, {
+        signal: pagination?.signal,
+    });
+}
+
+export async function listProjectSummaries(pagination?: {
+    limit?: number;
+    offset?: number;
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<Project[]> {
+    const params = new URLSearchParams();
+    if (pagination?.limit != null)
+        params.set("limit", String(pagination.limit));
+    if (pagination?.offset != null)
+        params.set("offset", String(pagination.offset));
+    params.set("view", "summary");
+    if (pagination?.workspace) params.set("workspace", pagination.workspace);
+    return apiRequest<Project[]>("projects.manage", `/projects?${params.toString()}`, {
+        signal: pagination?.signal,
+    });
+}
+
+interface ProjectDirectoryLevel {
+    documents: Document[];
+    folders: Folder[];
+    documentsHasMore: boolean;
+}
+
+export async function getProjectDirectoryLevel(
+    projectId: string,
+    options?: {
+        parentFolderId?: string | null;
+        limit?: number;
+        offset?: number;
+        signal?: AbortSignal;
+    },
+): Promise<ProjectDirectoryLevel> {
+    const params = new URLSearchParams();
+    if (options?.parentFolderId)
+        params.set("parent_folder_id", options.parentFolderId);
+    if (options?.limit != null) params.set("limit", String(options.limit));
+    if (options?.offset != null) params.set("offset", String(options.offset));
+    const query = params.toString();
+    return apiRequest<ProjectDirectoryLevel>(
+        "projects.manage", `/projects/${projectId}/directory${query ? `?${query}` : ""}`,
+        {
+            signal: options?.signal,
+        },
+    );
+}
+
+export async function searchProjectDirectory(options: {
+    search: string;
+    limit?: number;
+    offset?: number;
+    /** Narrow to one workspace: "personal" or an organization's id. */
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<Project[]> {
+    const params = new URLSearchParams({
+        view: "directory-search",
+        search: options.search,
+    });
+    if (options.limit != null) params.set("limit", String(options.limit));
+    if (options.offset != null) params.set("offset", String(options.offset));
+    if (options.workspace) params.set("workspace", options.workspace);
+    return apiRequest<Project[]>("projects.manage", `/projects?${params}`, {
+        signal: options.signal,
+    });
+}
+
+export async function listProjectIds(options?: {
+    search?: string;
+    scope?:
+        | "all"
+        | "mine"
+        | "shared"
+        | "collaborative"
+        | "private"
+        | "public"
+        | "nonpublic";
+    practice?: string;
+    ownerUserId?: string;
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<{ id: string; user_id: string }[]> {
+    const params = new URLSearchParams();
+    if (options?.search) params.set("search", options.search);
+    if (options?.scope && options.scope !== "all")
+        params.set("scope", options.scope);
+    if (options?.practice) params.set("practice", options.practice);
+    if (options?.ownerUserId) params.set("owner_user_id", options.ownerUserId);
+    if (options?.workspace) params.set("workspace", options.workspace);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<{ id: string; user_id: string }[]>("projects.manage", `/projects/ids${qs}`, {
+        signal: options?.signal,
+    });
+}
+
+export interface ProjectFilterOptions {
+    practices: string[];
+    owners: {
+        value: string;
+        label: string;
+        display_name?: string | null;
+        email?: string | null;
+        profile_photo?: string | null;
+    }[];
+}
+
+export async function getProjectFilterOptions(
+    signal?: AbortSignal,
+    workspace?: string,
+): Promise<ProjectFilterOptions> {
+    const qs = workspace
+        ? `?${new URLSearchParams({ workspace }).toString()}`
+        : "";
+    return apiRequest<ProjectFilterOptions>("projects.manage", `/projects/filter-options${qs}`, {
+        signal,
+    });
 }
 
 export async function createProject(
     name: string,
     cm_number?: string,
-    shared_with?: string[],
-): Promise<MikeProject> {
-    return apiRequest<MikeProject>("/projects", {
+    practice?: string,
+    org_id?: string,
+    memory_enabled?: boolean,
+    visibility?: ContentVisibility,
+): Promise<Project> {
+    return apiRequest<Project>("projects.manage", "/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, cm_number, shared_with }),
+        body: JSON.stringify({
+            name,
+            cm_number,
+            practice,
+            org_id,
+            memory_enabled,
+            visibility,
+        }),
     });
 }
 
 export async function deleteAccount(): Promise<void> {
-    return apiRequest<void>("/user/account", { method: "DELETE" });
+    return apiRequest<void>("account.delete", "/user/account", { method: "DELETE" });
 }
 
-export interface UserProfile {
+// Settings' "Delete all" actions clear one workspace: `workspace` is
+// "personal" or an organization id; omitted, the server deletes in Personal.
+
+export async function deleteAllChats(workspace?: string): Promise<void> {
+    return apiRequest<void>("chat.turn", workspacePath("/user/chats", workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function deleteAllProjects(workspace?: string): Promise<void> {
+    return apiRequest<void>("projects.manage", workspacePath("/user/projects", workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function deleteAllTabularReviews(
+    workspace?: string,
+): Promise<void> {
+    return apiRequest<void>("tabular.run", workspacePath("/user/tabular-reviews", workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function deleteAllMemories(workspace?: string): Promise<void> {
+    return apiRequest<void>("memory.update", workspacePath("/user/memories", workspace), {
+        method: "DELETE",
+    });
+}
+
+export type MemoryStatus = "idle" | "scheduled" | "processing" | "failed";
+
+export interface MemoryCurrent {
+    enabled: boolean;
+    content: string;
+    /** Monotonic change token for compare-and-swap; nothing is kept per value. */
+    revision: number;
+    hash: string | null;
+    updated_at: string | null;
+    /** Actor provenance only. The endpoint deliberately does not expose email. */
+    updated_by: string | null;
+    source: "manual" | "curator" | "wipe" | "settings" | null;
+    status: MemoryStatus;
+    /** Changes whenever scheduling, processing, or failure status changes. */
+    status_updated_at?: string;
+}
+
+/**
+ * `path` for one of the caller's workspaces: "personal" or an organization
+ * id. Omitted, the endpoint takes Personal. The caller's own memory is one
+ * per workspace — Personal, and one for each organization they belong to —
+ * each private to them.
+ */
+function workspacePath(path: string, workspace?: string): string {
+    return workspace
+        ? `${path}?${new URLSearchParams({ workspace }).toString()}`
+        : path;
+}
+
+export async function getUserMemory(
+    signal?: AbortSignal,
+    workspace?: string,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>("memory.read", workspacePath("/user/memory", workspace), {
+        signal,
+    });
+}
+
+export async function updateUserMemory(
+    content: string,
+    expectedRevision: number,
+    workspace?: string,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>("memory.update", workspacePath("/user/memory", workspace), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            content,
+            expected_revision: expectedRevision,
+        }),
+    });
+}
+
+export async function setUserMemoryEnabled(
+    enabled: boolean,
+    workspace?: string,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>(
+        "memory.update", workspacePath("/user/memory/settings", workspace),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+export async function getProjectMemory(
+    projectId: string,
+    signal?: AbortSignal,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>(
+        "memory.read", `/projects/${encodeURIComponent(projectId)}/memory`,
+        { signal },
+    );
+}
+
+export async function updateProjectMemory(
+    projectId: string,
+    content: string,
+    expectedRevision: number,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>(
+        "memory.update", `/projects/${encodeURIComponent(projectId)}/memory`,
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                content,
+                expected_revision: expectedRevision,
+            }),
+        },
+    );
+}
+
+export async function setProjectMemoryEnabled(
+    projectId: string,
+    enabled: boolean,
+): Promise<MemoryCurrent> {
+    return apiRequest<MemoryCurrent>(
+        "memory.update", `/projects/${encodeURIComponent(projectId)}/memory/settings`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+// --- Async (durable) exports -----------------------------------------------
+// POST schedules a backend job that builds the export off the request thread;
+// the status endpoint is polled until "done"; the download endpoint streams
+// the artifact. Unlike a synchronous GET export, a large export can
+// neither time out the request nor die with a closed tab, and a re-click
+// while one is building dedupes onto the running job.
+
+export type UserExportType =
+    | "account"
+    | "chats"
+    | "tabular-reviews"
+    | "audit-csv"
+    | "documents-zip"
+    | "memory-zip";
+
+export type UserExportStatus =
+    | { status: "pending" }
+    | { status: "failed" }
+    | { status: "done"; filename: string | null };
+
+/**
+ * `params` carries the inputs of the filtered exports — the History CSV's
+ * filter values (including username and event_ids for selected audit entries)
+ * and documents-zip's `document_ids`. The backend re-validates them and 400s
+ * on anything it would have rejected on the synchronous route.
+ */
+export async function startUserExport(
+    type: UserExportType,
+    params?: Record<string, unknown>,
+): Promise<{ export_id: string }> {
+    return apiRequest<{ export_id: string }>("export.build", "/user/exports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params ? { type, params } : { type }),
+    });
+}
+
+export async function getUserExportStatus(
+    exportId: string,
+): Promise<UserExportStatus> {
+    return apiRequest<UserExportStatus>(
+        "export.build", `/user/exports/${encodeURIComponent(exportId)}`,
+    );
+}
+
+export async function downloadUserExport(exportId: string): Promise<{
+    blob: Blob;
+    filename: string | null;
+}> {
+    return apiBlobRequest(
+        "export.build", `/user/exports/${encodeURIComponent(exportId)}/download`,
+    );
+}
+
+export type PracticeSetting =
+    "private_practice" | "in_house" | "not_practising";
+
+export type ProfessionalTitle =
+    | "Partner"
+    | "Senior Associate"
+    | "Associate"
+    | "Law Clerk"
+    | "Counsel"
+    | "General Counsel"
+    | "Legal Counsel"
+    | "Other";
+
+export interface PersonalisationDetails {
+    jurisdiction?: string | null;
+    practiceSetting?: PracticeSetting | null;
+    professionalTitle?: ProfessionalTitle | null;
+    practiceAreas?: string[];}
+
+export interface UserProfile extends RouterProfileLists {
+    profilePhoto?: string | null;
     displayName: string | null;
     organisation: string | null;
+    jurisdiction: string | null;
+    practiceSetting: PracticeSetting | null;
+    professionalTitle: ProfessionalTitle | null;
+    practiceAreas: string[];
+    onboardingVersion: number | null;
+    onboardingComplete: boolean;
+    passwordSet: boolean;
     messageCreditsUsed: number;
     creditsResetDate: string;
     creditsRemaining: number;
     tier: string;
-    tabularModel: string;
-    apiKeyStatus: ApiKeyStatus;
+    titleModel: string | null;
+    tabularModel: string | null;
+    memoryCuratorModel: string | null;
+    subagentModel: string | null;
+    subagentReasoning: NonNullable<Message["reasoning"]> | null;
+    lastSelectedChatModel: string | null;
+    lastSelectedReasoningLevel: NonNullable<Message["reasoning"]>;
+    mfaOnLogin: boolean;
+    /**
+     * The deployment answers CourtListener lookups from its bulk index, so
+     * the connector is installed for everyone without a token.
+     */
+    courtlistenerBulkData?: boolean;
+    quickActionsVisible: boolean;
+    /** Whether responses and subagents show the model, effort and tokens they used. */
+    responseDetailsVisible?: boolean;
+    darkMode: boolean;
+    projectMemoryDefault: boolean;
+    /** Absent only when a forked server or a proxy/misroute answers; see `hasApiKeyStatus`. */
+    apiKeyStatus?: ApiKeyStatus;
+}
+
+/** Uploads a cropped profile-photo data URL, or removes the current photo when passed null. */
+export async function setUserProfilePhoto(photo: string | null): Promise<{ profilePhoto: string | null }> {
+    return apiRequest("settings.profile", "/user/profile/photo", photo === null
+        ? { method: "DELETE" }
+        : {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ data_url: photo }),
+        });
+}
+
+export interface UserLookupResult {
+    exists: boolean;
+    email: string;
+    display_name: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Audit history
+// ---------------------------------------------------------------------------
+
+export interface AuditEvent {
+    org_id?: string | null;
+    id: string;
+    created_at: string;
+    user_display_name: string | null;
+    /** Current name of the affected member or invitation recipient. */
+    affected_user_display_name?: string | null;
+    /** Current photo of an actor in the authorized organization audit page. */
+    user_profile_photo?: string | null;
+    user_email: string | null;
+    action: string;
+    status: string;
+    title: string | null;
+    surface: string | null;
+    project_id: string | null;
+    chat_id: string | null;
+    document_id: string | null;
+    review_id: string | null;
+    model: string | null;
+    detail: Record<string, unknown> | null;
+}
+
+export async function getAuditHistory(
+    params: {
+        orgId?: string;
+        username?: string;
+        actorUserId?: string;
+        q?: string;
+        action?: string;
+        status?: string;
+        surface?: string;
+        from?: string;
+        to?: string;
+        sortBy?: "created_at" | "user_email" | "title" | "model";
+        sortDirection?: "asc" | "desc";
+        page?: number;
+    },
+    signal?: AbortSignal,
+): Promise<{
+    events: AuditEvent[];
+    total: number;
+    page: number;
+    pageSize: number;
+}> {
+    const qs = new URLSearchParams();
+    if (params.orgId) qs.set("org_id", params.orgId);
+    if (params.username) qs.set("username", params.username);
+    if (params.actorUserId) qs.set("actor_user_id", params.actorUserId);
+    if (params.q) qs.set("q", params.q);
+    if (params.action) qs.set("action", params.action);
+    if (params.status) qs.set("status", params.status);
+    if (params.surface) qs.set("surface", params.surface);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    if (params.sortBy) qs.set("sort_by", params.sortBy);
+    if (params.sortDirection) qs.set("sort_dir", params.sortDirection);
+    if (params.page) qs.set("page", String(params.page));
+    return apiRequest("audit.read", `/audit?${qs.toString()}`, { signal });
+}
+
+/** Search the people represented in an organization's audit log, one page at a time. */
+export async function getAuditActors(
+    params: { orgId: string; search?: string; offset?: number },
+    signal?: AbortSignal,
+): Promise<AuditActorPage> {
+    const qs = new URLSearchParams({ org_id: params.orgId });
+    if (params.search) qs.set("q", params.search);
+    if (params.offset) qs.set("offset", String(params.offset));
+    return apiRequest("audit.read", `/audit/actors?${qs.toString()}`, { signal });
 }
 
 export async function getUserProfile(): Promise<UserProfile> {
-    return apiRequest<UserProfile>("/user/profile");
+    return apiRequest<UserProfile>("settings.profile", "/user/profile");
+}
+
+export async function lookupUserByEmail(
+    email: string,
+): Promise<UserLookupResult> {
+    return apiRequest<UserLookupResult>(
+        "settings.profile", `/user/lookup?email=${encodeURIComponent(email)}`,
+    );
 }
 
 export async function updateUserProfile(payload: {
     displayName?: string | null;
     organisation?: string | null;
-    tabularModel?: string;
-}): Promise<UserProfile> {
-    return apiRequest<UserProfile>("/user/profile", {
+    jurisdiction?: string | null;
+    practiceSetting?: PracticeSetting | null;
+    professionalTitle?: ProfessionalTitle | null;
+    practiceAreas?: string[];
+    titleModel?: string | null;
+    tabularModel?: string | null;
+    memoryCuratorModel?: string | null;
+    subagentModel?: string | null;
+    subagentReasoning?: NonNullable<Message["reasoning"]> | null;
+    lastSelectedChatModel?: string | null;
+    lastSelectedReasoningLevel?: NonNullable<Message["reasoning"]>;
+    quickActionsVisible?: boolean;
+    responseDetailsVisible?: boolean;
+    darkMode?: boolean;
+    projectMemoryDefault?: boolean;
+} & Partial<RouterProfileLists>): Promise<UserProfile> {
+    return apiRequest<UserProfile>("settings.profile", "/user/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+    });
+}
+
+export interface CustomInstructions {
+    content: string;
+}
+
+export async function getCustomInstructions(
+    signal?: AbortSignal,
+): Promise<CustomInstructions> {
+    return apiRequest<CustomInstructions>("settings.profile", "/user/custom-instructions", {
+        signal,
+    });
+}
+
+export async function updateCustomInstructions(
+    content: string,
+): Promise<CustomInstructions> {
+    return apiRequest<CustomInstructions>("settings.profile", "/user/custom-instructions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+    });
+}
+
+/**
+ * Mirrors RESPONSE_STYLE_OPTIONS in the backend user module. The language
+ * codes mirror backend/src/lib/responseLanguages.ts and are listed in the
+ * order the selector shows them.
+ */
+export const RESPONSE_STYLE_OPTIONS = {
+    verbosity: ["concise", "balanced", "detailed"],
+    formatting: ["balanced", "less", "more"],
+    tone: ["formal", "balanced", "plain"],
+    language: [
+        "auto",
+        "en-US",
+        "en-GB",
+        "ar",
+        "zh-Hans",
+        "zh-Hant",
+        "cs",
+        "da",
+        "nl",
+        "fi",
+        "fr",
+        "de",
+        "el",
+        "he",
+        "hi",
+        "id",
+        "it",
+        "ja",
+        "ko",
+        "ms",
+        "nb",
+        "pl",
+        "pt-BR",
+        "pt-PT",
+        "ru",
+        "es",
+        "sv",
+        "th",
+        "tr",
+        "uk",
+        "vi",
+    ],
+} as const;
+
+export type ResponseStyleField = keyof typeof RESPONSE_STYLE_OPTIONS;
+
+export type ResponseStyle = {
+    [Field in ResponseStyleField]: (typeof RESPONSE_STYLE_OPTIONS)[Field][number];
+};
+
+export async function getResponseStyle(
+    signal?: AbortSignal,
+): Promise<ResponseStyle> {
+    return apiRequest<ResponseStyle>("settings.profile", "/user/response-style", { signal });
+}
+
+/** Sends only the changed fields; the response is the full saved style. */
+export async function updateResponseStyle(
+    update: Partial<ResponseStyle>,
+): Promise<ResponseStyle> {
+    return apiRequest<ResponseStyle>("settings.profile", "/user/response-style", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(update),
+    });
+}
+
+/** Mirrors backend/src/lib/webSearch/settings.ts. */
+export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
+
+export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
+
+export type ProviderFamilyChoice = "provider" | WebSearchBackend | "off";
+
+export type OtherFamilyChoice = WebSearchBackend | "off";
+
+export type WebSearchSettings = {
+    enabled: boolean;
+    claude: ProviderFamilyChoice;
+    openai: ProviderFamilyChoice;
+    other: OtherFamilyChoice;
+};
+
+export async function getWebSearchSettings(
+    signal?: AbortSignal,
+): Promise<WebSearchSettings> {
+    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", { signal });
+}
+
+export async function updateWebSearchSettings(
+    update: Partial<WebSearchSettings>,
+): Promise<WebSearchSettings> {
+    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(update),
+    });
+}
+
+export async function completeUserOnboarding(
+    payload: PersonalisationDetails = {},
+): Promise<UserProfile> {
+    return apiRequest<UserProfile>("settings.profile", "/user/onboarding", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function syncUserPasswordSet(): Promise<UserProfile> {
+    return apiRequest<UserProfile>("settings.profile", "/user/security/password-set", {
+        method: "POST",
+    });
+}
+
+export async function updateUserMfaOnLogin(
+    enabled: boolean,
+): Promise<UserProfile> {
+    return apiRequest<UserProfile>("settings.profile", "/user/security/mfa-login", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
     });
 }
 
@@ -133,82 +1138,701 @@ export type ApiKeyProvider =
     | "claude"
     | "gemini"
     | "openai"
+    | "mistral"
     | "minimax"
-    | "deepseek";
-export type ApiKeySource = "user" | "env" | null;
+    | "openrouter"
+    | "vercel"
+    | "opencode-go"
+    | "bedrock"
+    | "azure"
+    | "azure-foundry"
+    | "vertex"
+    | "xai"
+    | "custom"
+    | "courtlistener"
+    | WebSearchBackend;
+/**
+ * Whose key a provider runs on: the person's own, their organization's, or
+ * the deployment's. "org" only ever appears in an organization's status.
+ */
+type ApiKeySource = "user" | "org" | "env" | null;
+
+/**
+ * The non-secret setting saved with a user's own key: the AWS region of a
+ * Bedrock key, the Azure resource of an Azure OpenAI or Azure AI Foundry key,
+ * the Vertex AI location of a service-account key, the base URL of a custom
+ * OpenAI-compatible endpoint.
+ */
+export type ApiKeySettings = {
+    bedrock?: { region: string } | null;
+    azure?: { endpoint: string } | null;
+    "azure-foundry"?: { endpoint: string } | null;
+    vertex?: { location: string } | null;
+    custom?: { baseUrl: string } | null;
+};
 export type ApiKeyState = Record<
     ApiKeyProvider,
     {
         configured: boolean;
         source: ApiKeySource;
+        enabled?: boolean;
     }
 >;
 
 export type ApiKeyStatus = Record<ApiKeyProvider, boolean> & {
     sources?: Partial<Record<ApiKeyProvider, ApiKeySource>>;
+    enabled?: Partial<Record<ApiKeyProvider, boolean>>;
+    settings?: ApiKeySettings;
 };
 
-export async function getApiKeyStatus(): Promise<ApiKeyStatus> {
-    return apiRequest<ApiKeyStatus>("/user/api-keys");
+export interface OllamaModelOption {
+    id: string;
+    label: string;
+    group: "Local";
 }
 
+export interface ConfiguredModelOption {
+    id: string;
+    label: string;
+    group: "Configured";
+    location: "cloud" | "local";
+    source: "Configured";
+}
+
+export interface RouterCatalogModel {
+    id: string;
+    label: string;
+    pricing?: {
+        input?: string;
+        output?: string;
+        variesByProvider?: boolean;
+        tiered?: boolean;
+    };
+}
+
+export async function getOllamaModels(): Promise<OllamaModelOption[]> {
+    const { models } = await apiRequest<{ models: OllamaModelOption[] }>(
+        "settings.keys", "/models/ollama",
+    );
+    return models;
+}
+
+export async function getConfiguredModels(): Promise<ConfiguredModelOption[]> {
+    const { models } = await apiRequest<{ models: ConfiguredModelOption[] }>(
+        "settings.keys", "/models/configured",
+    );
+    return models;
+}
+
+/**
+ * A provider's model catalog. With `workspace` set to an organization id it
+ * is listed with the key that organization's work runs on — how its admins
+ * choose the models its key may run — and otherwise with the caller's own.
+ */
+async function getProviderCatalog(
+    provider: string,
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    const query = workspace
+        ? `?workspace=${encodeURIComponent(workspace)}`
+        : "";
+    const { models } = await apiRequest<{ models: RouterCatalogModel[] }>(
+        "settings.keys", `/models/${provider}${query}`,
+    );
+    return models;
+}
+
+export function getOpenRouterModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("openrouter", workspace);
+}
+
+export function getVercelModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("vercel", workspace);
+}
+
+export function getBedrockModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("bedrock", workspace);
+}
+
+export function getXaiModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("xai", workspace);
+}
+
+/** Models reported by the user's own OpenAI-compatible endpoint. */
+export function getCustomEndpointModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("custom", workspace);
+}
+
+export function getOpenCodeGoModels(
+    workspace?: string,
+): Promise<RouterCatalogModel[]> {
+    return getProviderCatalog("opencode-go", workspace);
+}
+
+/**
+ * Save, replace or remove a key. Keys that are saved with a setting (a region,
+ * endpoint, location or base URL) also send it; a setting with a null key changes the saved key's setting only.
+ */
 export async function saveApiKey(
     provider: ApiKeyProvider,
     apiKey: string | null,
+    settings?: ApiKeySettings[keyof ApiKeySettings],
 ): Promise<ApiKeyStatus> {
-    return apiRequest<ApiKeyStatus>(`/user/api-keys/${provider}`, {
+    return apiRequest<ApiKeyStatus>("settings.keys", `/user/api-keys/${provider}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_key: apiKey }),
+        body: JSON.stringify(
+            settings ? { api_key: apiKey, settings } : { api_key: apiKey },
+        ),
     });
 }
 
-export async function getProject(projectId: string): Promise<MikeProject> {
-    return apiRequest<MikeProject>(`/projects/${projectId}`);
-}
-
-export async function updateProject(
-    projectId: string,
-    payload: {
-        name?: string;
-        cm_number?: string;
-        shared_with?: string[];
-    },
-): Promise<MikeProject> {
-    return apiRequest<MikeProject>(`/projects/${projectId}`, {
+export async function setApiKeyEnabled(
+    provider: ApiKeyProvider,
+    enabled: boolean,
+): Promise<ApiKeyStatus> {
+    return apiRequest<ApiKeyStatus>("settings.keys", `/user/api-keys/${provider}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ enabled }),
     });
 }
 
-export async function deleteProject(projectId: string): Promise<void> {
-    await apiRequest(`/projects/${projectId}`, { method: "DELETE" });
+interface McpToolSummary {
+    id: string;
+    toolName: string;
+    openaiToolName: string;
+    title: string | null;
+    description: string | null;
+    enabled: boolean;
+    readOnly: boolean;
+    destructive: boolean;
+    /** Changes data; held for approval when the connector asks for permission. */
+    write: boolean;
+    lastSeenAt: string;
 }
 
-export interface ProjectPeople {
-    owner: {
-        user_id: string;
-        email: string | null;
-        display_name: string | null;
-    };
-    members: { email: string; display_name: string | null }[];
+export interface McpConnectorSummary {
+    id: string;
+    name: string;
+    transport: "streamable_http";
+    serverUrl: string;
+    authType: "none" | "bearer" | "oauth";
+    enabled: boolean;
+    requireWriteApproval: boolean;
+    /** Disables write tools while preserving individual tool choices. */
+    readOnly?: boolean;
+    hasAuthConfig: boolean;
+    customHeaderKeys: string[];
+    oauthConnected: boolean;
+    toolPolicy: Record<string, unknown>;
+    tools: McpToolSummary[];
+    toolCount: number;
+    createdAt: string;
+    updatedAt: string;
 }
 
-export async function getProjectPeople(
-    projectId: string,
-): Promise<ProjectPeople> {
-    return apiRequest<ProjectPeople>(`/projects/${projectId}/people`);
+export interface McpConnectorCreateResult {
+    connector: McpConnectorSummary;
+    oauthRequired: boolean;
+}
+
+/**
+ * A connector route in one workspace. A person keeps a separate set of
+ * connections for Personal and for each organization they belong to;
+ * `workspace` names which ("personal" or an organization id). Omitted, the
+ * server reads it as Personal. A workspace the caller has left answers 404
+ * `workspace_not_found`.
+ */
+function connectorPath(path: string, workspace?: string): string {
+    return workspace
+        ? `${path}?${new URLSearchParams({ workspace }).toString()}`
+        : path;
+}
+
+export async function listMcpConnectors(
+    workspace?: string,
+): Promise<McpConnectorSummary[]> {
+    return apiRequest<McpConnectorSummary[]>(
+        "settings.connectors", connectorPath("/user/mcp-connectors", workspace),
+    );
+}
+
+export async function getMcpConnector(
+    connectorId: string,
+): Promise<McpConnectorSummary> {
+    return apiRequest<McpConnectorSummary>(
+        "settings.connectors", `/user/mcp-connectors/${connectorId}`,
+    );
+}
+
+export async function createMcpConnector(
+    payload: {
+        name: string;
+        serverUrl: string;
+        bearerToken?: string | null;
+        headers?: Record<string, string>;
+    },
+    workspace?: string,
+): Promise<McpConnectorCreateResult> {
+    return apiRequest<McpConnectorCreateResult>(
+        "settings.connectors", connectorPath("/user/mcp-connectors", workspace),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        },
+    );
+}
+
+export async function updateMcpConnector(
+    connectorId: string,
+    payload: {
+        name?: string;
+        serverUrl?: string;
+        enabled?: boolean;
+        requireWriteApproval?: boolean;
+        readOnly?: boolean;
+        bearerToken?: string | null;
+        headers?: Record<string, string>;
+    },
+): Promise<McpConnectorSummary> {
+    return apiRequest<McpConnectorSummary>(
+        "settings.connectors", `/user/mcp-connectors/${connectorId}`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        },
+    );
+}
+
+export async function deleteMcpConnector(connectorId: string): Promise<void> {
+    return apiRequest<void>("settings.connectors", `/user/mcp-connectors/${connectorId}`, {
+        method: "DELETE",
+    });
+}
+
+export async function refreshMcpConnectorTools(
+    connectorId: string,
+): Promise<McpConnectorSummary> {
+    return apiRequest<McpConnectorSummary>(
+        "settings.connectors", `/user/mcp-connectors/${connectorId}/refresh-tools`,
+        { method: "POST" },
+    );
+}
+
+export async function startMcpConnectorOAuth(connectorId: string): Promise<{
+    authorizationUrl: string | null;
+    alreadyAuthorized: boolean;
+    callbackOrigin: string;
+}> {
+    return apiRequest<{
+        authorizationUrl: string | null;
+        alreadyAuthorized: boolean;
+        callbackOrigin: string;
+    }>("settings.connectors", `/user/mcp-connectors/${connectorId}/oauth/start`, { method: "POST" });
+}
+
+export async function setMcpToolEnabled(
+    connectorId: string,
+    toolId: string,
+    enabled: boolean,
+): Promise<McpConnectorSummary> {
+    return apiRequest<McpConnectorSummary>(
+        "settings.connectors", `/user/mcp-connectors/${connectorId}/tools/${toolId}`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
-// Project Notes
+// Native Google Drive integration (first-party — not an MCP connector)
 // ---------------------------------------------------------------------------
 
-export async function listProjectNotes(
+export type GoogleDriveStatus = import("@mike/contracts").GoogleDriveStatus;
+
+/**
+ * Error code the backend attaches when a connector cannot start because the
+ * deployment is missing operator-side setup (an OAuth client for a provider
+ * with no dynamic registration). Its `detail` is repo-authored setup text
+ * safe to show verbatim — unlike every other connector failure, which the
+ * backend sanitizes to a fixed string.
+ */
+export const CONNECTOR_SETUP_REQUIRED_CODE = "connector_setup_required";
+
+export function isConnectorSetupError(error: unknown): error is MikeApiError {
+    return (
+        error instanceof MikeApiError &&
+        error.code === CONNECTOR_SETUP_REQUIRED_CODE
+    );
+}
+
+export async function getGoogleDriveStatus(
+    workspace?: string,
+): Promise<GoogleDriveStatus> {
+    return apiRequest<GoogleDriveStatus>(
+        "google.drive", connectorPath("/user/integrations/google-drive", workspace),
+    );
+}
+
+export async function startGoogleDriveOAuth(workspace?: string): Promise<{
+    authorizationUrl: string;
+}> {
+    return apiRequest<{ authorizationUrl: string }>(
+        "google.drive", connectorPath("/user/integrations/google-drive/oauth/start", workspace),
+        { method: "POST" },
+    );
+}
+
+export async function cancelGoogleDriveOAuth(
+    state: string,
+    workspace?: string,
+): Promise<void> {
+    await apiRequest(
+        "google.drive", connectorPath("/user/integrations/google-drive/oauth/cancel", workspace),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state }),
+        },
+    );
+}
+
+export async function disconnectGoogleDrive(workspace?: string): Promise<void> {
+    return apiRequest<void>(
+        "google.drive", connectorPath("/user/integrations/google-drive", workspace),
+        { method: "DELETE" },
+    );
+}
+
+export async function updateGoogleDriveSettings(
+    settings: {
+        enabled?: boolean;
+        requireWriteApproval?: boolean;
+        readOnly?: boolean;
+    },
+    workspace?: string,
+): Promise<GoogleDriveStatus> {
+    return apiRequest<GoogleDriveStatus>(
+        "google.drive", connectorPath("/user/integrations/google-drive", workspace),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(settings),
+        },
+    );
+}
+
+export async function setGoogleDriveToolEnabled(
+    toolName: string,
+    enabled: boolean,
+    workspace?: string,
+): Promise<GoogleDriveStatus> {
+    return apiRequest<GoogleDriveStatus>(
+        "google.drive", connectorPath(
+            `/user/integrations/google-drive/tools/${encodeURIComponent(toolName)}`,
+            workspace,
+        ),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+export type GoogleDrivePickerSession =
+    import("@mike/contracts").GoogleDrivePickerSession;
+
+/**
+ * A short-lived Drive token plus the keys the Google Picker needs, for the
+ * Drive connection of `workspace`.
+ */
+export async function createGoogleDrivePickerSession(
+    workspace?: string,
+): Promise<GoogleDrivePickerSession> {
+    return apiRequest<GoogleDrivePickerSession>(
+        "google.drive", connectorPath(
+            "/user/integrations/google-drive/picker-session",
+            workspace,
+        ),
+        { method: "POST" },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CourtListener connector: an on/off switch and an optional own token, both
+// per workspace.
+// ---------------------------------------------------------------------------
+
+export type CourtListenerConnectorStatus =
+    import("@mike/contracts").CourtListenerConnectorStatus;
+
+export async function getCourtListenerConnector(
+    workspace?: string,
+): Promise<CourtListenerConnectorStatus> {
+    return apiRequest<CourtListenerConnectorStatus>(
+        "settings.connectors", connectorPath("/user/integrations/courtlistener", workspace),
+    );
+}
+
+export async function setCourtListenerConnectorEnabled(
+    enabled: boolean,
+    workspace?: string,
+): Promise<CourtListenerConnectorStatus> {
+    return apiRequest<CourtListenerConnectorStatus>(
+        "settings.connectors", connectorPath("/user/integrations/courtlistener", workspace),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+/** Saves the caller's own token; the server also turns the switch on. */
+export async function saveCourtListenerConnectorToken(
+    token: string,
+    workspace?: string,
+): Promise<CourtListenerConnectorStatus> {
+    return apiRequest<CourtListenerConnectorStatus>(
+        "settings.connectors", connectorPath("/user/integrations/courtlistener/token", workspace),
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+        },
+    );
+}
+
+export async function deleteCourtListenerConnectorToken(
+    workspace?: string,
+): Promise<CourtListenerConnectorStatus> {
+    return apiRequest<CourtListenerConnectorStatus>(
+        "settings.connectors", connectorPath("/user/integrations/courtlistener/token", workspace),
+        { method: "DELETE" },
+    );
+}
+
+export async function getProject(projectId: string): Promise<Project> {
+    return apiRequest<Project>("projects.manage", `/projects/${projectId}`);
+}
+
+export async function listProjectNotes(projectId: string): Promise<ProjectNote[]> {
+    return apiRequest<ProjectNote[]>("projects.manage", `/projects/${projectId}/notes`);
+}
+
+export type ProjectStyleAxis =
+    | "vanilla"
+    | "styleprism"
+    | "musicalite"
+    | "finesse_lexicale"
+    | "interactions_stylistiques";
+
+export type VerifiedProjectStyleEvidence = {
+    quote: string;
+    document_id: string;
+    document_version_id: string;
+    offset_unit: "unicode_codepoint";
+    offsets: Array<{ start_char: number; end_char: number }>;
+    offsets_truncated: boolean;
+};
+
+export type VerifiedProjectStyleAnalysis = {
+    summary: string;
+    limitations: string[];
+    observations: Array<{
+        observation_id: string;
+        dimension: string | null;
+        fact: string;
+        exact_excerpts: VerifiedProjectStyleEvidence[];
+        plausible_effect: string;
+        conditions: string[];
+        counterexamples: string[];
+        confidence: "low" | "medium" | "high";
+        limitations: string[];
+    }>;
+};
+
+export type ProjectStyleExtractionResult = {
+    id: string;
+    document_id: string;
+    document_name: string;
+    document_version_id: string;
+    axis: ProjectStyleAxis;
+    axis_label: string;
+    repetition: number;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    input_hash: string | null;
+    parsed_result: VerifiedProjectStyleAnalysis | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unverified_excerpt" | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    cost_usd: number | string | null;
+    cost_status: "unavailable" | "estimated" | "provider_reported";
+    phonetic_status: "not_required" | "pending" | "ready" | "unavailable";
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleExtractionRun = {
+    id: string;
+    status: "queued" | "running" | "partial" | "completed" | "failed";
+    model_id: string;
+    prompt_version: string;
+    vanilla_repetitions: number;
+    counts: { queued: number; running: number; completed: number; failed: number };
+    results: ProjectStyleExtractionResult[];
+    profiles: ProjectStyleProfileSynthesis[];
+};
+
+export type ProjectStyleProfile = {
+    summary: string;
+    rules: Array<{
+        id: string;
+        instruction: string;
+        conditions: string[];
+        intensity: "low" | "medium" | "high";
+        exceptions: string[];
+        confidence: "low" | "medium" | "high";
+        evidence_refs: string[];
+        scope: string;
+    }>;
+    contradictions: Array<{ description: string; evidence_refs: string[] }>;
+    limitations: string[];
+    evidence_refs: string[];
+};
+
+export type ProjectStyleProfileSynthesis = {
+    id: string;
+    axis: ProjectStyleAxis;
+    model_id: string;
+    prompt_version: string;
+    status: "queued" | "running" | "completed" | "failed";
+    raw_result: string | null;
+    parsed_result: ProjectStyleProfile | null;
+    parse_status: "not_attempted" | "valid" | "invalid";
+    parse_error_code: "invalid_json" | "invalid_schema" | "unknown_evidence_ref" | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number | null;
+    error_code: string | null;
+    created_at: string;
+    completed_at: string | null;
+};
+
+export type ProjectStyleDraft = {
+    id: string;
+    mode: "instruction" | "draft";
+    status: "completed" | "failed";
+    original_input: string;
+    input_hash: string;
+    v0_text: string | null;
+    raw_result: string | null;
+    content_constraints: string[];
+    uncertainties: string[];
+    model_id: string | null;
+    prompt_version: string;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    duration_ms: number;
+    error_code: string | null;
+    created_at: string;
+};
+
+export type ProjectStyleDraftSummary = Pick<ProjectStyleDraft,
+    "id" | "mode" | "status" | "model_id" | "prompt_version" | "duration_ms" | "error_code" | "created_at">
+    & { preview: string };
+
+export type ProjectStyleExtractionSummary = {
+    id: string;
+    created_at: string;
+    model_id: string;
+    status: ProjectStyleExtractionRun["status"];
+    counts: ProjectStyleExtractionRun["counts"];
+};
+
+export async function createProjectStyleExtraction(payload: {
+    projectId: string;
+    documentIds: string[];
+    axes: ProjectStyleAxis[];
+    model?: string;
+}): Promise<{ id: string; queued: number; failed: number; model_id: string }> {
+    const { projectId, documentIds, axes, model } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document_ids: documentIds, axes, model }),
+    });
+}
+
+export async function getProjectStyleExtraction(
     projectId: string,
-): Promise<ProjectNote[]> {
-    return apiRequest<ProjectNote[]>(`/projects/${projectId}/notes`);
+    runId: string,
+): Promise<ProjectStyleExtractionRun> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}`);
+}
+
+export async function listProjectStyleExtractions(
+    projectId: string,
+): Promise<ProjectStyleExtractionSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions`);
+}
+
+export async function retryProjectStyleExtraction(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/retry`, {
+        method: "POST",
+    });
+}
+
+export async function createProjectStyleProfiles(
+    projectId: string,
+    runId: string,
+): Promise<{ queued: number; reused: number; unavailable_axes: ProjectStyleAxis[] }> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-extractions/${runId}/profiles`, {
+        method: "POST",
+    });
+}
+
+export async function createProjectStyleDraft(payload: {
+    projectId: string;
+    mode: ProjectStyleDraft["mode"];
+    input: string;
+}): Promise<ProjectStyleDraft> {
+    const { projectId, ...body } = payload;
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+export async function listProjectStyleDrafts(projectId: string): Promise<ProjectStyleDraftSummary[]> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts`);
+}
+
+export async function getProjectStyleDraft(projectId: string, draftId: string): Promise<ProjectStyleDraft> {
+    return apiRequest("projects.manage", `/projects/${projectId}/style-drafts/${draftId}`);
 }
 
 export async function createProjectNote(payload: {
@@ -221,7 +1845,7 @@ export async function createProjectNote(payload: {
     model?: string;
 }): Promise<{ note: ProjectNote; compile_error: string | null }> {
     const { projectId, ...body } = payload;
-    return apiRequest(`/projects/${projectId}/notes`, {
+    return apiRequest("projects.manage", `/projects/${projectId}/notes`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -235,7 +1859,7 @@ export async function updateProjectNote(payload: {
     typst_source?: string;
 }): Promise<{ note: ProjectNote; compile_error: string | null }> {
     const { projectId, noteId, ...body } = payload;
-    return apiRequest(`/projects/${projectId}/notes/${noteId}`, {
+    return apiRequest("projects.manage", `/projects/${projectId}/notes/${noteId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -246,29 +1870,667 @@ export async function fetchProjectNotePdfBlob(payload: {
     projectId: string;
     noteId: string;
 }): Promise<Blob> {
-    const authHeaders = await getAuthHeader();
-    const response = await fetch(
+    const response = await apiFetch(
         `${API_BASE}/projects/${payload.projectId}/notes/${payload.noteId}/pdf`,
-        {
-            cache: "no-store",
-            headers: {
-                ...authHeaders,
-            },
-        },
+        { cache: "no-store" },
+        "projects.manage",
     );
-    if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(detail || `API error: ${response.status}`);
-    }
+    if (!response.ok) throw await toApiError(response, "project note PDF", "GET", "projects.manage");
     return response.blob();
 }
 
-export async function deleteProjectNote(
+export async function deleteProjectNote(projectId: string, noteId: string): Promise<void> {
+    await apiRequest("projects.manage", `/projects/${projectId}/notes/${noteId}`, { method: "DELETE" });
+}
+
+export async function updateProject(
     projectId: string,
-    noteId: string,
+    payload: {
+        name?: string;
+        cm_number?: string;
+        practice?: string | null;
+        visibility?: ContentVisibility;
+    },
+): Promise<Project> {
+    return apiRequest<Project>("projects.manage", `/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+    await apiRequest("projects.manage", `/projects/${projectId}`, { method: "DELETE" });
+}
+
+/**
+ * Someone who can administer a resource, with an address to reach them.
+ * `source` says how they got there: the creator, a direct Owner grant, or
+ * being an Owner or Admin of the owning organization.
+ */
+export interface ProjectContact {
+    user_id: string | null;
+    email: string | null;
+    display_name: string | null;
+    source: "creator" | "grant" | "organization";
+}
+
+export interface ProjectPeople {
+    scope?: "direct" | "organization" | "project";
+    inherited_from_project_id?: string;
+    /**
+     * The creator. Null is legitimate: an organization's project outlives the
+     * account that opened it, and the org's admins administer it from then on.
+     */
+    owner: {
+        user_id: string;
+        email: string | null;
+        display_name: string | null;
+        profile_photo?: string | null;
+        role?: ProjectRole;
+    } | null;
+    /** Direct recipients and their grant roles. */
+    members: {
+        user_id?: string | null;
+        email: string;
+        display_name: string | null;
+        profile_photo?: string | null;
+        role?: AccessAssignmentRole;
+    }[];
+    admin_contacts?: ProjectContact[];
+}
+
+export async function getProjectPeople(
+    projectId: string,
+): Promise<ProjectPeople> {
+    return apiRequest<ProjectPeople>("projects.manage", `/projects/${projectId}/people`);
+}
+
+export type AtelierMoodboardImage = {
+    id: string;
+    label: string;
+    title?: string;
+    direction_id?: string;
+    data_url: string;
+    revised_prompt?: string | null;
+};
+
+export async function listProjectHtmlTemplates(projectId: string): Promise<HtmlTemplateDocument[]> {
+    return apiRequest("projects.manage", `/projects/${encodeURIComponent(projectId)}/html-templates`);
+}
+
+export async function saveProjectHtmlTemplate(
+    projectId: string,
+    payload: { filename: string; html: string },
+): Promise<{ filename: string; html: string; document_id?: string }> {
+    return apiRequest("projects.manage", `/projects/${encodeURIComponent(projectId)}/html-templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function generateAtelierStyleMoodboard(payload: {
+    prompt: string; notes?: string; count?: number; image_model?: string;
+    image_quality?: "low" | "medium" | "high"; output_format?: string;
+    strong_randomization?: boolean;
+}): Promise<{ images: AtelierMoodboardImage[] }> {
+    return apiRequest("workflows.run", "/atelier/style-moodboard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function optimizeAtelierPrompt(payload: {
+    prompt?: string; notes?: string; target?: "prompt" | "notes" | "both"; model?: string;
+}): Promise<{ prompt: string; notes: string; model: string }> {
+    return apiRequest("workflows.run", "/atelier/optimize-prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function generateAtelierDocwowHtmlFromImage(payload: {
+    selected_image_data_url: string; prompt?: string; notes?: string; direction_title?: string;
+    moodboard_prompt?: string; output_format?: string; add_variables?: boolean;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/docwow-html-from-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function templateizeAtelierHtml(payload: {
+    html: string; source?: "image" | "prompt" | "html"; image_data_url?: string;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/templateize-html", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function editAtelierHtml(payload: {
+    html: string; prompt: string; preserve_variables?: boolean; output_format?: string;
+}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
+    return apiRequest("workflows.run", "/atelier/edit-html", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function applyAtelierDocumentFont(payload: {
+    html: string; font: "latex" | "academic" | "editorial" | "premium";
+}): Promise<{ html: string; font: string }> {
+    return apiRequest("workflows.run", "/atelier/apply-font", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function checkAtelierHtmlTemplate(payload: { html: string }): Promise<{
+    variables: { escaped: string[]; raw: string[] }; zones?: unknown[]; has_mike_zones?: boolean;
+    has_mike_variables: boolean; unknown_variables: string[]; is_standard: boolean;
+}> {
+    return apiRequest("workflows.run", "/atelier/check-html-template", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function convertWorkflowHtmlToPdf(payload: {
+    html: string;
+    filename?: string;
+}): Promise<{ filename: string; mime_type: "application/pdf"; base64: string; bytes: number }> {
+    return apiRequest("workflows.run", "/workflows/html-to-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Project access grants
+// ---------------------------------------------------------------------------
+//
+// One row per recipient, each carrying its own project role. This replaces the
+// roleless `shared_with` email array. Direct grants belong only to personal
+// resources; organization resources use organization-member overrides.
+
+export interface ProjectGrant {
+    id?: string;
+    project_id?: string;
+    user_id?: string;
+    email: string;
+    role: AccessAssignmentRole;
+    created_by?: string | null;
+    created_at?: string;
+    updated_at?: string;
+}
+
+export interface ContentAccessGrant {
+    id?: string;
+    user_id?: string;
+    email: string;
+    role: AccessAssignmentRole;
+    created_by?: string | null;
+    created_at?: string;
+    updated_at?: string;
+    chat_id?: string;
+    tabular_review_id?: string;
+}
+
+export interface ContentAccess {
+    scope: "direct" | "project";
+    inherited_from_project_id?: string;
+    org_id: string | null;
+    access_role: ProjectRole;
+    grants: ContentAccessGrant[];
+}
+
+export interface ProjectAccess {
+    scope: "direct" | "organization";
+    org_id: string | null;
+    /** The caller's own role, so the dialog knows whether to offer controls. */
+    access_role: ProjectRole;
+    grants: ProjectGrant[];
+}
+
+export async function getProjectAccess(
+    projectId: string,
+): Promise<ProjectAccess> {
+    return apiRequest<ProjectAccess>("projects.manage", `/projects/${projectId}/access`);
+}
+
+/** Create or re-role one recipient (the endpoint upserts, so both are POST). */
+export async function grantProjectAccess(
+    projectId: string,
+    email: string,
+    role: AccessAssignmentRole,
+): Promise<ProjectGrant> {
+    return apiRequest<ProjectGrant>("projects.manage", `/projects/${projectId}/access`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+    });
+}
+
+export async function revokeProjectAccess(
+    projectId: string,
+    email: string,
 ): Promise<void> {
-    await apiRequest(`/projects/${projectId}/notes/${noteId}`, {
+    await apiRequest(
+        "projects.manage", `/projects/${projectId}/access/${encodeURIComponent(email)}`,
+        { method: "DELETE" },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Organizations
+// ---------------------------------------------------------------------------
+
+export interface Org {
+    id: string;
+    name: string;
+    created_by: string | null;
+    created_at?: string;
+    updated_at?: string;
+    /** The caller's role in this org. */
+    role: OrgRole;
+    can_access_private_content?: boolean;
+    /**
+     * When the organization's logo was last set, or null/absent for none. It
+     * says whether there is a logo to fetch, and changes when the logo does.
+     */
+    logo_updated_at?: string | null;
+    /** Accepted roster size, so a card can say "N members" without a fetch. */
+    member_count?: number;
+    /**
+     * Whether members other than owners may export, and bulk-delete, their
+     * own work in this organization from Settings > Privacy & Data. Absent
+     * from a server that predates them, which reads as not allowed.
+     */
+    allow_member_exports?: boolean;
+    allow_member_deletes?: boolean;
+}
+
+/**
+ * Bare org_members row, as mutation endpoints return it (PATCH /members/:id
+ * responds with the updated row — no profile enrichment).
+ */
+export interface OrgMemberRow {
+    id: string;
+    user_id: string;
+    role: OrgRole;
+    can_access_private_content?: boolean;
+    created_at?: string;
+}
+
+/** Roster row from GET /members: the bare row plus mirrored profile fields. */
+export interface OrgMember extends OrgMemberRow {
+    profile_photo?: string | null;
+    email: string | null;
+    display_name: string | null;
+}
+
+/**
+ * An invitation. Membership is only ever created by accepting one of these —
+ * there is no endpoint that drops somebody into an organization full of
+ * confidential material without their consent.
+ *
+ * `status` is reported lazily: a pending row past `expires_at` comes back as
+ * "expired" without anything having written to it.
+ */
+export type OrgInvitationStatus =
+    | "pending"
+    | "accepted"
+    | "declined"
+    | "cancelled"
+    | "expired";
+
+export interface OrgInvitation {
+    id: string;
+    org_id: string;
+    email: string;
+    role: OrgRole;
+    invited_by: string | null;
+    status: OrgInvitationStatus;
+    expires_at: string;
+    created_at: string;
+    accepted_at: string | null;
+    declined_at: string | null;
+    cancelled_at: string | null;
+    /** Admin roster only. */
+    invited_by_email?: string | null;
+    /** Recipient list only — the recipient is not a member yet, so they
+     *  cannot look the organization's name up any other way. */
+    org_name?: string | null;
+}
+
+export async function listOrgs(): Promise<Org[]> {
+    return apiRequest<Org[]>("organizations.manage", "/orgs");
+}
+
+export type { DeletedOrganization } from "@mike/contracts";
+
+export async function listDeletedOrganizations(): Promise<import("@mike/contracts").DeletedOrganization[]> {
+    return apiRequest("organizations.manage", "/orgs/deleted");
+}
+
+export async function restoreOrganization(orgId: string): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/restore`, { method: "POST" });
+}
+
+export async function createOrg(name: string): Promise<Org> {
+    return apiRequest<Org>("organizations.manage", "/orgs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+    });
+}
+
+export async function getOrg(orgId: string): Promise<Org> {
+    return apiRequest<Org>("organizations.manage", `/orgs/${orgId}`);
+}
+
+export async function updateOrg(orgId: string, name: string): Promise<Org> {
+    return apiRequest<Org>("organizations.manage", `/orgs/${orgId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+    });
+}
+
+/** Soft-delete an organization for 30 days. Owner only. */
+export async function deleteOrg(orgId: string): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}`, { method: "DELETE" });
+}
+
+export type OrgDataKind =
+    | "chats"
+    | "tabular-reviews"
+    | "projects"
+    | "memories"
+    | "playbooks";
+
+/** Permanently deletes one kind of content across an organization. Owner only. */
+export async function deleteOrgData(
+    orgId: string,
+    kind: OrgDataKind,
+): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/data/${kind}`, { method: "DELETE" });
+}
+
+/**
+ * The organization's logo as a data URL, or null when it has none. Shown in
+ * the sidebar in place of the app's logo while its workspace is active.
+ */
+export async function getOrgLogo(orgId: string): Promise<string | null> {
+    try {
+        const logo = await apiRequest<{ data_url: string }>(
+            "organizations.manage", `/orgs/${orgId}/logo`,
+        );
+        return logo.data_url || null;
+    } catch (error) {
+        if (error instanceof MikeApiError && error.status === 404) return null;
+        throw error;
+    }
+}
+
+/** Set or replace the logo, sent as a PNG, JPEG or WebP data URL. */
+export async function saveOrgLogo(
+    orgId: string,
+    dataUrl: string,
+): Promise<{ logo_updated_at: string }> {
+    return apiRequest<{ logo_updated_at: string }>("organizations.manage", `/orgs/${orgId}/logo`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data_url: dataUrl }),
+    });
+}
+
+export async function deleteOrgLogo(orgId: string): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/logo`, { method: "DELETE" });
+}
+
+/**
+ * An organization's model provider keys, as its members see them. Never a
+ * key itself: only which providers are set up.
+ */
+export interface OrgApiKeySettings {
+    /** The organization's own keys. */
+    keys: ApiKeyStatus;
+    /**
+     * What the caller can run in the organization: its keys, with their own
+     * beneath where that is allowed. The model picker reads this.
+     */
+    effective: ApiKeyStatus;
+    /**
+     * The models the organization's key may run, per "model list" provider.
+     * Keyed by router slug; chosen by its owners and admins.
+     */
+    router_models: Record<string, string[]>;
+    /**
+     * The lists that govern the caller's work here: the organization's for
+     * each provider whose key it holds, their own for the rest.
+     */
+    effective_router_models: Record<string, string[]>;
+    /** Whether the caller may change any of this (owners and admins). */
+    can_manage: boolean;
+}
+
+export async function getOrgApiKeys(orgId: string): Promise<OrgApiKeySettings> {
+    return apiRequest<OrgApiKeySettings>("settings.keys", `/orgs/${orgId}/api-keys`);
+}
+
+export async function saveOrgApiKey(
+    orgId: string,
+    provider: ApiKeyProvider,
+    apiKey: string | null,
+    settings?: ApiKeySettings[keyof ApiKeySettings],
+): Promise<OrgApiKeySettings> {
+    return apiRequest<OrgApiKeySettings>(
+        "settings.keys", `/orgs/${orgId}/api-keys/${provider}`,
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+                settings ? { api_key: apiKey, settings } : { api_key: apiKey },
+            ),
+        },
+    );
+}
+
+/** Replace the models the organization's key for one provider may run. */
+export async function saveOrgRouterModels(
+    orgId: string,
+    provider: ApiKeyProvider,
+    modelIds: string[],
+): Promise<OrgApiKeySettings> {
+    return apiRequest<OrgApiKeySettings>(
+        "organizations.manage", `/orgs/${orgId}/api-keys/${provider}/models`,
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model_ids: modelIds }),
+        },
+    );
+}
+
+export async function setOrgApiKeyEnabled(
+    orgId: string,
+    provider: ApiKeyProvider,
+    enabled: boolean,
+): Promise<OrgApiKeySettings> {
+    return apiRequest<OrgApiKeySettings>(
+        "settings.keys", `/orgs/${orgId}/api-keys/${provider}`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+export interface OrgMemberDataPolicy {
+    allow_member_exports: boolean;
+    allow_member_deletes: boolean;
+}
+
+/** Whether members may export and bulk-delete their work here (owners only). */
+export async function setOrgMemberDataPolicy(
+    orgId: string,
+    policy: OrgMemberDataPolicy,
+): Promise<OrgMemberDataPolicy> {
+    return apiRequest<OrgMemberDataPolicy>("organizations.manage", `/orgs/${orgId}/member-data-policy`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(policy),
+    });
+}
+
+export async function listOrgMembers(orgId: string): Promise<OrgMember[]> {
+    return apiRequest<OrgMember[]>("organizations.manage", `/orgs/${orgId}/members`);
+}
+
+export type { OrgPrivateContentItem, OrgPrivateContentKind, OrgPrivateContentPage } from "@mike/contracts";
+
+export async function listOrgPrivateContent(orgId: string, offset = 0, search = "") {
+    const query = new URLSearchParams({ limit: "50", offset: String(offset), search });
+    return apiRequest<import("@mike/contracts").OrgPrivateContentPage>("organizations.manage", `/orgs/${orgId}/private-content?${query}`);
+}
+
+export async function setOrgPrivateContentPermission(orgId: string, userId: string, enabled: boolean): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/members/${userId}/private-content-permission`, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
+    });
+}
+
+export async function openOrgPrivateContent(orgId: string, kind: import("@mike/contracts").OrgPrivateContentKind, itemId: string): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/private-content/${kind}/${itemId}/open`, { method: "POST" });
+}
+
+export async function closeOrgPrivateContent(orgId: string, kind: import("@mike/contracts").OrgPrivateContentKind, itemId: string): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/private-content/${kind}/${itemId}`, { method: "DELETE" });
+}
+
+export async function updateOrgMember(
+    orgId: string,
+    userId: string,
+    role: OrgRole,
+): Promise<OrgMemberRow> {
+    return apiRequest<OrgMemberRow>("organizations.manage", `/orgs/${orgId}/members/${userId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+    });
+}
+
+/** Asked before removing a member, or before leaving (the caller's own id). */
+export async function getOrgMemberHandover(
+    orgId: string,
+    userId: string,
+    departingUserIds?: string[],
+): Promise<OrgMemberHandover> {
+    const query = departingUserIds?.length
+        ? `?${new URLSearchParams({ departing_user_ids: departingUserIds.join(",") })}`
+        : "";
+    return apiRequest<OrgMemberHandover>(
+        "organizations.manage", `/orgs/${orgId}/members/${userId}/handover${query}`,
+    );
+}
+
+/**
+ * Remove a member, or leave (the caller's own id). `assignTo` names the
+ * member who takes over shared work. If omitted, the server selects a
+ * remaining organization owner. Unshared work is archived for 30 days.
+ */
+export async function removeOrgMember(
+    orgId: string,
+    userId: string,
+    assignTo?: string,
+): Promise<void> {
+    const query = assignTo
+        ? `?${new URLSearchParams({ assign_to: assignTo }).toString()}`
+        : "";
+    await apiRequest("organizations.manage", `/orgs/${orgId}/members/${userId}${query}`, {
         method: "DELETE",
+    });
+}
+
+/** Owner-only: private work left by departed members, by departure. */
+export function listOrgDepartures(orgId: string): Promise<OrgDepartureList> {
+    return apiRequest("organizations.manage", `/orgs/${orgId}/departures`);
+}
+
+/** Hands archived items to a member, who becomes their owner. */
+export function reassignOrgDepartureArchives(
+    orgId: string,
+    archiveIds: string[],
+    assignTo: string,
+): Promise<OrgDepartureResolution> {
+    return apiRequest("organizations.manage", `/orgs/${orgId}/archives/recover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archive_ids: archiveIds, assign_to: assignTo }),
+    });
+}
+
+/** Permanently deletes archived items with their contents. */
+export function deleteOrgDepartureArchives(
+    orgId: string,
+    archiveIds: string[],
+): Promise<OrgDepartureResolution> {
+    return apiRequest("organizations.manage", `/orgs/${orgId}/archives/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archive_ids: archiveIds }),
+    });
+}
+
+// --- Invitations: the admin's side ---------------------------------------
+
+export async function listOrgInvitations(
+    orgId: string,
+): Promise<OrgInvitation[]> {
+    return apiRequest<OrgInvitation[]>("organizations.manage", `/orgs/${orgId}/invitations`);
+}
+
+export async function createOrgInvitation(
+    orgId: string,
+    email: string,
+    role: InvitableOrgRole,
+): Promise<OrgInvitation> {
+    return apiRequest<OrgInvitation>("organizations.manage", `/orgs/${orgId}/invitations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+    });
+}
+
+export async function cancelOrgInvitation(
+    orgId: string,
+    invitationId: string,
+): Promise<void> {
+    await apiRequest("organizations.manage", `/orgs/${orgId}/invitations/${invitationId}`, {
+        method: "DELETE",
+    });
+}
+
+export async function resendOrgInvitation(
+    orgId: string,
+    invitationId: string,
+): Promise<OrgInvitation> {
+    return apiRequest<OrgInvitation>(
+        "organizations.manage", `/orgs/${orgId}/invitations/${invitationId}/resend`,
+        { method: "POST" },
+    );
+}
+
+// --- Invitations: the recipient's side ------------------------------------
+//
+// These hang off /user, not /orgs: the caller is not a member yet, so an
+// org-scoped route would have to answer "which org?" before it could answer
+// "are you allowed to know?". Matching is by the account's email, which is
+// what lets an invitation sent before signup be claimed once the account
+// exists.
+
+export async function listMyOrgInvitations(): Promise<OrgInvitation[]> {
+    return apiRequest<OrgInvitation[]>("organizations.manage", "/user/invitations");
+}
+
+export async function acceptOrgInvitation(
+    invitationId: string,
+): Promise<{ org_id: string; role: OrgRole }> {
+    return apiRequest<{ org_id: string; role: OrgRole }>(
+        "organizations.manage", `/user/invitations/${invitationId}/accept`,
+        { method: "POST" },
+    );
+}
+
+export async function declineOrgInvitation(
+    invitationId: string,
+): Promise<void> {
+    await apiRequest("organizations.manage", `/user/invitations/${invitationId}/decline`, {
+        method: "POST",
     });
 }
 
@@ -280,12 +2542,48 @@ export async function deleteProjectNote(
 // Folders
 // ---------------------------------------------------------------------------
 
+export type FolderConflictResolution = "error" | "reuse" | "rename";
+
+export type FolderPathResolution<TFolder> =
+    | {
+          conflict: true;
+          folder_name: string;
+          existing_folder_id: string;
+          suggested_name: string;
+      }
+    | {
+          conflict: false;
+          folder_id: string;
+          resolved_name: string;
+          folders: TFolder[];
+      };
+
+export async function resolveProjectFolderPath(
+    projectId: string,
+    segments: string[],
+    baseFolderId: string | null,
+    conflictResolution: FolderConflictResolution = "error",
+): Promise<FolderPathResolution<Folder>> {
+    return apiRequest<FolderPathResolution<Folder>>(
+        "documents.directory", `/projects/${projectId}/folder-paths/resolve`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                segments,
+                base_folder_id: baseFolderId,
+                conflict_resolution: conflictResolution,
+            }),
+        },
+    );
+}
+
 export async function createProjectFolder(
     projectId: string,
     name: string,
     parentFolderId?: string | null,
-): Promise<MikeFolder> {
-    return apiRequest<MikeFolder>(`/projects/${projectId}/folders`, {
+): Promise<Folder> {
+    return apiRequest<Folder>("documents.directory", `/projects/${projectId}/folders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -299,22 +2597,19 @@ export async function renameProjectFolder(
     projectId: string,
     folderId: string,
     name: string,
-): Promise<MikeFolder> {
-    return apiRequest<MikeFolder>(
-        `/projects/${projectId}/folders/${folderId}`,
-        {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name }),
-        },
-    );
+): Promise<Folder> {
+    return apiRequest<Folder>("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+    });
 }
 
 export async function deleteProjectFolder(
     projectId: string,
     folderId: string,
 ): Promise<void> {
-    await apiRequest(`/projects/${projectId}/folders/${folderId}`, {
+    await apiRequest("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
         method: "DELETE",
     });
 }
@@ -323,24 +2618,21 @@ export async function moveSubfolderToFolder(
     projectId: string,
     folderId: string,
     parentFolderId: string | null,
-): Promise<MikeFolder> {
-    return apiRequest<MikeFolder>(
-        `/projects/${projectId}/folders/${folderId}`,
-        {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ parent_folder_id: parentFolderId }),
-        },
-    );
+): Promise<Folder> {
+    return apiRequest<Folder>("documents.directory", `/projects/${projectId}/folders/${folderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ parent_folder_id: parentFolderId }),
+    });
 }
 
 export async function moveDocumentToFolder(
     projectId: string,
     documentId: string,
     folderId: string | null,
-): Promise<MikeDocument> {
-    return apiRequest<MikeDocument>(
-        `/projects/${projectId}/documents/${documentId}/folder`,
+): Promise<Document> {
+    return apiRequest<Document>(
+        "documents.directory", `/projects/${projectId}/documents/${documentId}/folder`,
         {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -349,113 +2641,569 @@ export async function moveDocumentToFolder(
     );
 }
 
+export async function renameProjectDocument(
+    projectId: string,
+    documentId: string,
+    filename: string,
+): Promise<Document> {
+    return apiRequest<Document>(
+        "documents.directory", `/projects/${projectId}/documents/${documentId}`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filename }),
+        },
+    );
+}
+
+export type LibraryKind = "files" | "templates";
+
+export interface LibraryCollection {
+    documents: Document[];
+    folders: LibraryFolder[];
+    documentsHasMore: boolean;
+}
+
+interface LibraryPagination {
+    limit?: number;
+    offset?: number;
+}
+
+interface LibrarySearchParams extends LibraryPagination {
+    search?: string;
+    fileType?: string;
+    sortKey?: "name" | "type" | "size" | "version" | "created" | "updated";
+    sortDirection?: "asc" | "desc";
+    signal?: AbortSignal;
+}
+
+interface LibrarySearchResults {
+    documents: Document[];
+    documentsHasMore: boolean;
+}
+
+/**
+ * Which library a call is about. The library is per workspace — a person's
+ * own documents and folders in Personal, and their own in each organization
+ * they belong to — so a call that lists, or files into, one of them names it:
+ * `{ kind, workspace }`, with `workspace` "personal" or an organization id.
+ * A bare kind names no workspace, and is not narrowed.
+ */
+export type LibraryScope =
+    | LibraryKind
+    | { kind: LibraryKind; workspace?: string };
+
+function libraryKindOf(scope: LibraryScope): LibraryKind {
+    return typeof scope === "string" ? scope : scope.kind;
+}
+
+function libraryWorkspaceOf(scope: LibraryScope): string | undefined {
+    return typeof scope === "string" ? undefined : scope.workspace;
+}
+
+/** `org_id` for an upload made in `workspace`: none in Personal. */
+function workspaceOrgId(workspace: string | undefined): string | undefined {
+    return workspace && workspace !== "personal" ? workspace : undefined;
+}
+
+/** A library route, with the scope's workspace on the query string. */
+function libraryUrl(
+    scope: LibraryScope,
+    suffix = "",
+    params: URLSearchParams = new URLSearchParams(),
+): string {
+    const workspace = libraryWorkspaceOf(scope);
+    if (workspace) params.set("workspace", workspace);
+    const qs = params.toString();
+    return `/library/${libraryKindOf(scope)}${suffix}${qs ? `?${qs}` : ""}`;
+}
+
+function libraryPaginationParams(
+    pagination?: LibraryPagination,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    if (pagination?.limit != null)
+        params.set("limit", String(pagination.limit));
+    if (pagination?.offset != null)
+        params.set("offset", String(pagination.offset));
+    return params;
+}
+
+export async function getLibrary(
+    kind: LibraryScope,
+    pagination?: LibraryPagination,
+): Promise<LibraryCollection> {
+    return apiRequest<LibraryCollection>(
+        "documents.directory", libraryUrl(kind, "", libraryPaginationParams(pagination)),
+    );
+}
+
+export async function getLibraryFolderChildren(
+    kind: LibraryScope,
+    folderId: string,
+    pagination?: LibraryPagination,
+): Promise<LibraryCollection> {
+    const params = new URLSearchParams({ parent_folder_id: folderId });
+    if (pagination?.limit != null)
+        params.set("limit", String(pagination.limit));
+    if (pagination?.offset != null)
+        params.set("offset", String(pagination.offset));
+    return apiRequest<LibraryCollection>("documents.directory", libraryUrl(kind, "", params));
+}
+
+export async function getLibraryFolderPath(
+    kind: LibraryScope,
+    folderId: string,
+): Promise<{ folders: LibraryFolder[] }> {
+    return apiRequest<{ folders: LibraryFolder[] }>(
+        "documents.directory", libraryUrl(kind, `/folders/${folderId}`),
+    );
+}
+
+export async function getLibraryLevels(
+    kind: LibraryScope,
+    levels: { parentId: string | null; limit: number }[],
+): Promise<{
+    levels: Array<LibraryCollection & { parentId: string | null }>;
+}> {
+    return apiRequest("documents.directory", libraryUrl(kind, "/levels"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ levels }),
+    });
+}
+
+export async function searchLibraryDocuments(
+    kind: LibraryScope,
+    options: LibrarySearchParams,
+): Promise<LibrarySearchResults> {
+    const params = new URLSearchParams({ view: "search" });
+    if (options.limit != null) params.set("limit", String(options.limit));
+    if (options.offset != null) params.set("offset", String(options.offset));
+    if (options.search) params.set("search", options.search);
+    if (options.fileType) params.set("file_type", options.fileType);
+    if (options.sortKey) params.set("sort_key", options.sortKey);
+    if (options.sortDirection)
+        params.set("sort_direction", options.sortDirection);
+    return apiRequest<LibrarySearchResults>("documents.directory", libraryUrl(kind, "", params), {
+        signal: options.signal,
+    });
+}
+
+export async function getLibraryFilterOptions(
+    kind: LibraryScope,
+): Promise<{ fileTypes: string[] }> {
+    return apiRequest<{ fileTypes: string[] }>(
+        "documents.directory", libraryUrl(kind, "/filter-options"),
+    );
+}
+
+export async function listLibraryDocumentIds(
+    kind: LibraryScope,
+    options?: { search?: string; fileType?: string; signal?: AbortSignal },
+): Promise<string[]> {
+    const params = new URLSearchParams();
+    if (options?.search) params.set("search", options.search);
+    if (options?.fileType) params.set("file_type", options.fileType);
+    return apiRequest<string[]>("documents.directory", libraryUrl(kind, "/ids", params), {
+        signal: options?.signal,
+    });
+}
+
+export async function bulkDeleteLibraryDocuments(
+    kind: LibraryScope,
+    ids: string[],
+): Promise<{ deletedIds: string[] }> {
+    return apiRequest<{ deletedIds: string[] }>(
+        "documents.directory", libraryUrl(kind, "/documents/bulk-delete"),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids }),
+        },
+    );
+}
+
+export async function uploadLibraryDocument(
+    kind: LibraryScope,
+    file: File,
+    folderId?: string | null,
+    options?: UploadRequestOptions<Document>,
+): Promise<Document> {
+    return firstUploadResult(
+        await uploadLibraryDocuments(kind, [{ file, folderId }], options),
+    );
+}
+
+export async function uploadLibraryDocuments(
+    kind: LibraryScope,
+    files: UploadSessionInput[],
+    options?: UploadRequestOptions<Document>,
+): Promise<UploadOutcome<Document>[]> {
+    return uploadFilesWithSession<Document>({
+        purpose: "document_create",
+        destination: {
+            scope: "library",
+            library_kind: libraryKindOf(kind) === "files" ? "file" : "template",
+            // Filed under the workspace it is uploaded in; Personal has none.
+            ...(workspaceOrgId(libraryWorkspaceOf(kind))
+                ? { org_id: workspaceOrgId(libraryWorkspaceOf(kind)) }
+                : {}),
+        },
+        files,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+    });
+}
+
+export async function createLibraryFolder(
+    kind: LibraryScope,
+    name: string,
+    parentFolderId?: string | null,
+): Promise<LibraryFolder> {
+    return apiRequest<LibraryFolder>("documents.directory", libraryUrl(kind, "/folders"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            name,
+            parent_folder_id: parentFolderId ?? null,
+        }),
+    });
+}
+
+export async function resolveLibraryFolderPath(
+    kind: LibraryScope,
+    segments: string[],
+    baseFolderId: string | null,
+    conflictResolution: FolderConflictResolution = "error",
+): Promise<FolderPathResolution<LibraryFolder>> {
+    return apiRequest<FolderPathResolution<LibraryFolder>>(
+        "documents.directory", libraryUrl(kind, "/folder-paths/resolve"),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                segments,
+                base_folder_id: baseFolderId,
+                conflict_resolution: conflictResolution,
+            }),
+        },
+    );
+}
+
+export async function renameLibraryFolder(
+    kind: LibraryScope,
+    folderId: string,
+    name: string,
+): Promise<LibraryFolder> {
+    return apiRequest<LibraryFolder>(
+        "documents.directory", libraryUrl(kind, `/folders/${folderId}`),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
+        },
+    );
+}
+
+export async function deleteLibraryFolder(
+    kind: LibraryScope,
+    folderId: string,
+): Promise<void> {
+    await apiRequest("documents.directory", libraryUrl(kind, `/folders/${folderId}`), {
+        method: "DELETE",
+    });
+}
+
+export async function moveLibraryFolder(
+    kind: LibraryScope,
+    folderId: string,
+    parentFolderId: string | null,
+): Promise<LibraryFolder> {
+    return apiRequest<LibraryFolder>(
+        "documents.directory", libraryUrl(kind, `/folders/${folderId}`),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ parent_folder_id: parentFolderId }),
+        },
+    );
+}
+
+export async function moveLibraryDocument(
+    kind: LibraryScope,
+    documentId: string,
+    folderId: string | null,
+): Promise<Document> {
+    return apiRequest<Document>(
+        "documents.directory", libraryUrl(kind, `/documents/${documentId}/folder`),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folder_id: folderId }),
+        },
+    );
+}
+
+export async function renameLibraryDocument(
+    kind: LibraryScope,
+    documentId: string,
+    filename: string,
+): Promise<Document> {
+    return apiRequest<Document>(
+        "documents.directory", libraryUrl(kind, `/documents/${documentId}`),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filename }),
+        },
+    );
+}
+
 export async function addDocumentToProject(
     projectId: string,
     documentId: string,
-): Promise<MikeDocument> {
-    return apiRequest<MikeDocument>(
-        `/projects/${projectId}/documents/${documentId}`,
+): Promise<Document> {
+    return apiRequest<Document>(
+        "documents.directory", `/projects/${projectId}/documents/${documentId}`,
         { method: "POST" },
     );
 }
 
-export interface MikeDocumentVersion {
+export interface DocumentVersion {
     id: string;
     version_number: number | null;
     source: string;
     created_at: string;
-    display_name: string | null;
+    filename: string | null;
+    file_type?: string | null;
+    size_bytes?: number | null;
+    page_count?: number | null;
+    textless_page_count?: number | null;
+    deleted_at?: string | null;
+    deleted_by?: string | null;
 }
 
 export async function listDocumentVersions(documentId: string): Promise<{
     current_version_id: string | null;
-    versions: MikeDocumentVersion[];
+    versions: DocumentVersion[];
 }> {
-    return apiRequest(`/single-documents/${documentId}/versions`);
+    return apiRequest("documents.directory", `/single-documents/${documentId}/versions`);
 }
 
 export async function uploadDocumentVersion(
     documentId: string,
     file: File,
-    displayName?: string,
-): Promise<MikeDocumentVersion> {
-    const authHeaders = await getAuthHeader();
-    const form = new FormData();
-    form.append("file", file);
-    if (displayName) form.append("display_name", displayName);
-    const response = await fetch(
-        `${API_BASE}/single-documents/${documentId}/versions`,
+    filename?: string,
+    options?: UploadRequestOptions<DocumentVersion>,
+): Promise<DocumentVersion> {
+    return firstUploadResult(
+        await uploadFilesWithSession<DocumentVersion>({
+            purpose: "document_version_create",
+            destination: { document_id: documentId, filename },
+            files: [{ file }],
+            onProgress: options?.onProgress,
+            signal: options?.signal,
+        }),
+    );
+}
+
+export async function replaceDocumentVersionFile(
+    documentId: string,
+    versionId: string,
+    file: File,
+    filename?: string,
+    options?: UploadRequestOptions<DocumentVersion> & {
+        expectedContentSha256?: string;
+        /** Skip eager PDF generation for frequent editor saves. */
+        generatePdf?: boolean;
+    },
+): Promise<DocumentVersion> {
+    const uploadedFile = filename
+        ? new File([file], filename, {
+              type: file.type,
+              lastModified: file.lastModified,
+          })
+        : file;
+    return firstUploadResult(
+        await uploadFilesWithSession<DocumentVersion>({
+            purpose: "document_version_replace",
+            destination: {
+                document_id: documentId,
+                version_id: versionId,
+                ...(options?.expectedContentSha256
+                    ? { expected_content_sha256: options.expectedContentSha256 }
+                    : {}),
+                ...(options?.generatePdf !== undefined
+                    ? { generate_pdf: options.generatePdf }
+                    : {}),
+            },
+            files: [{ file: uploadedFile }],
+            onProgress: options?.onProgress,
+            signal: options?.signal,
+        }),
+    );
+}
+
+export async function copyDocumentVersionFromDocument(
+    documentId: string,
+    sourceDocumentId: string,
+    filename?: string,
+): Promise<DocumentVersion> {
+    return apiRequest<DocumentVersion>(
+        "documents.directory", `/single-documents/${documentId}/versions/from-document`,
         {
             method: "POST",
-            headers: { ...authHeaders },
-            body: form,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                source_document_id: sourceDocumentId,
+                filename,
+            }),
         },
     );
-    if (!response.ok) throw new Error(await response.text());
-    return response.json() as Promise<MikeDocumentVersion>;
 }
 
 export async function renameDocumentVersion(
     documentId: string,
     versionId: string,
-    displayName: string | null,
-): Promise<MikeDocumentVersion> {
-    return apiRequest<MikeDocumentVersion>(
-        `/single-documents/${documentId}/versions/${versionId}`,
+    filename: string | null,
+): Promise<DocumentVersion> {
+    return apiRequest<DocumentVersion>(
+        "documents.directory", `/single-documents/${documentId}/versions/${versionId}`,
         {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ display_name: displayName }),
+            body: JSON.stringify({ filename }),
         },
     );
+}
+
+export async function deleteDocumentVersion(
+    documentId: string,
+    versionId: string,
+): Promise<{
+    deleted_version_id: string;
+    current_version_id: string | null;
+}> {
+    return apiRequest("documents.directory", `/single-documents/${documentId}/versions/${versionId}`, {
+        method: "DELETE",
+    });
 }
 
 export async function uploadProjectDocument(
     projectId: string,
     file: File,
-): Promise<MikeDocument> {
-    const authHeaders = await getAuthHeader();
-    const form = new FormData();
-    form.append("file", file);
-    const response = await fetch(
-        `${API_BASE}/projects/${projectId}/documents`,
-        {
-            method: "POST",
-            headers: { ...authHeaders },
-            body: form,
-        },
-    );
-    if (!response.ok) throw new Error(await response.text());
-    return response.json() as Promise<MikeDocument>;
-}
-
-export async function listProjectHtmlTemplates(projectId: string): Promise<HtmlTemplateDocument[]> {
-    return apiRequest<HtmlTemplateDocument[]>(
-        `/projects/${encodeURIComponent(projectId)}/html-templates`,
+    folderId?: string | null,
+    options?: UploadRequestOptions<Document>,
+): Promise<Document> {
+    return firstUploadResult(
+        await uploadProjectDocuments(projectId, [{ file, folderId }], options),
     );
 }
 
+export async function uploadProjectDocuments(
+    projectId: string,
+    files: UploadSessionInput[],
+    options?: UploadRequestOptions<Document>,
+): Promise<UploadOutcome<Document>[]> {
+    return uploadFilesWithSession<Document>({
+        purpose: "document_create",
+        destination: { scope: "project", project_id: projectId },
+        files,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+    });
+}
+
+/**
+ * Upload documents on their own — attached to a chat, outside any project.
+ * `workspace` is the workspace they are uploaded in ("personal" or an
+ * organization id): a document uploaded in an organization's workspace
+ * belongs to that organization.
+ */
 export async function uploadStandaloneDocument(
     file: File,
-): Promise<MikeDocument> {
-    const authHeaders = await getAuthHeader();
-    const form = new FormData();
-    form.append("file", file);
-    const response = await fetch(`${API_BASE}/single-documents`, {
-        method: "POST",
-        headers: { ...authHeaders },
-        body: form,
-    });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json() as Promise<MikeDocument>;
+    options?: UploadRequestOptions<Document>,
+    workspace?: string,
+): Promise<Document> {
+    return firstUploadResult(
+        await uploadStandaloneDocuments([{ file }], options, workspace),
+    );
 }
 
-export async function listStandaloneDocuments(): Promise<MikeDocument[]> {
-    return apiRequest<MikeDocument[]>("/single-documents");
+export async function uploadStandaloneDocuments(
+    files: UploadSessionInput[],
+    options?: UploadRequestOptions<Document>,
+    workspace?: string,
+): Promise<UploadOutcome<Document>[]> {
+    const orgId = workspaceOrgId(workspace);
+    return uploadFilesWithSession<Document>({
+        purpose: "document_create",
+        destination: {
+            scope: "standalone",
+            ...(orgId ? { org_id: orgId } : {}),
+        },
+        files,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+    });
+}
+
+export async function getDocumentStatuses(documentIds: string[], signal?: AbortSignal): Promise<Document[]> {
+    try {
+        return await apiRequest<Document[]>("documents.directory", "/single-documents/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ document_ids: documentIds }),
+            signal,
+        });
+    } catch (error) {
+        // Self-hosted frontends and backends may be upgraded independently.
+        // Only an unsupported endpoint selects the legacy reads: auth/server
+        // failures must retain their normal handling and retry behavior.
+        if (!(error instanceof MikeApiError) || ![404, 405].includes(error.status)) throw error;
+        signal?.throwIfAborted();
+        const results = await settleWithConcurrency([...new Set(documentIds)], 2, async id => {
+            signal?.throwIfAborted();
+            return apiRequest<Document>("documents.directory", `/single-documents/${encodeURIComponent(id)}`, { signal });
+        });
+        signal?.throwIfAborted();
+        return results.flatMap(result => {
+            if (result.status === "fulfilled") return [result.value];
+            // The batch endpoint also omits deleted or no-longer-readable
+            // documents. Other failures must not look like an empty result.
+            if (result.reason instanceof MikeApiError && result.reason.status === 404) return [];
+            throw result.reason;
+        });
+    }
+}
+
+export async function getDocument(documentId: string): Promise<Document> {
+    return apiRequest<Document>("documents.directory", `/single-documents/${documentId}`);
 }
 
 export async function deleteDocument(documentId: string): Promise<void> {
-    await apiRequest(`/single-documents/${documentId}`, { method: "DELETE" });
+    await apiRequest("documents.directory", `/single-documents/${documentId}`, { method: "DELETE" });
+}
+
+interface DocumentEditResolution {
+    ok: boolean;
+    already_resolved?: boolean;
+    status?: "accepted" | "rejected";
+    version_id: string | null;
+    download_url: string | null;
+    remaining_pending?: number;
+}
+
+export async function resolveDocumentEdit(
+    documentId: string,
+    editId: string,
+    verb: "accept" | "reject",
+): Promise<DocumentEditResolution> {
+    return apiRequest<DocumentEditResolution>(
+        "documents.directory", `/single-documents/${encodeURIComponent(documentId)}/edits/${encodeURIComponent(editId)}/${verb}`,
+        { method: "POST" },
+    );
 }
 
 export async function getDocumentUrl(
@@ -463,39 +3211,51 @@ export async function getDocumentUrl(
     versionId?: string | null,
 ): Promise<{ url: string; filename: string; version_id: string | null }> {
     const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
-    return apiRequest(`/single-documents/${documentId}/url${qs}`);
+    return apiRequest("documents.directory", `/single-documents/${documentId}/url${qs}`);
+}
+
+function documentFilePath(
+    documentId: string,
+    versionId?: string | null,
+): string {
+    const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+    return `/single-documents/${encodeURIComponent(documentId)}/file${qs}`;
+}
+
+export function getDocumentFileUrl(
+    documentId: string,
+    versionId?: string | null,
+): string {
+    return `${API_BASE}${documentFilePath(documentId, versionId)}`;
+}
+
+export async function getDocumentFile(
+    documentId: string,
+    versionId?: string | null,
+): Promise<{ blob: Blob; filename: string | null }> {
+    return apiBlobRequest("documents.directory", documentFilePath(documentId, versionId));
 }
 
 export async function downloadDocumentsZip(
     documentIds: string[],
+    folderIds: string[] = [],
 ): Promise<Blob> {
-    const authHeaders = await getAuthHeader();
-    const response = await fetch(`${API_BASE}/single-documents/download-zip`, {
-        method: "POST",
-        cache: "no-store",
-        headers: {
-            "Content-Type": "application/json",
-            ...authHeaders,
-        },
-        body: JSON.stringify({ document_ids: documentIds }),
-    });
+    const response = await apiFetch(
+        `${API_BASE}/single-documents/download-zip`,
+        {
+            method: "POST",
+            cache: "no-store",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                document_ids: documentIds,
+                folder_ids: folderIds,
+            }),
+        }, "documents.directory",
+    );
     if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(detail || `API error: ${response.status}`);
-    }
-    return response.blob();
-}
-
-export async function downloadGeneratedFile(downloadUrl: string): Promise<Blob> {
-    const authHeaders = await getAuthHeader();
-    const response = await fetch(`${API_BASE}${downloadUrl}`, {
-        headers: {
-            ...authHeaders,
-        },
-    });
-    if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(detail || `API error: ${response.status}`);
+        throw await toApiError(response, "/single-documents/download-zip", "POST", "documents.directory");
     }
     return response.blob();
 }
@@ -506,117 +3266,285 @@ export async function downloadGeneratedFile(downloadUrl: string): Promise<Blob> 
 
 export async function createChat(payload?: {
     project_id?: string;
+    /**
+     * The organization whose workspace a standalone chat is started in.
+     * Omitted in Personal; not consulted when the chat is in a project.
+     */
+    org_id?: string;
 }): Promise<{ id: string }> {
-    return apiRequest<{ id: string }>("/chat/create", {
+    return apiRequest<{ id: string }>("chat.turn", "/chat/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload ?? {}),
     });
 }
 
-export async function listChats(): Promise<MikeChat[]> {
-    return apiRequest<MikeChat[]>("/chat");
+export async function listChats(options?: {
+    limit?: number;
+    offset?: number;
+    beforeUpdatedAt?: string;
+    beforeId?: string;
+    workspace?: string;
+}): Promise<Chat[]> {
+    const params = new URLSearchParams();
+    if (options?.limit) params.set("limit", String(options.limit));
+    if (options?.offset) params.set("offset", String(options.offset));
+    if (options?.beforeUpdatedAt)
+        params.set("before_updated_at", options.beforeUpdatedAt);
+    if (options?.beforeId) params.set("before_id", options.beforeId);
+    if (options?.workspace) params.set("workspace", options.workspace);
+    const query = params.toString();
+    return apiRequest<Chat[]>("chat.turn", `/chat${query ? `?${query}` : ""}`);
 }
 
-export async function listProjectChats(projectId: string): Promise<MikeChat[]> {
-    return apiRequest<MikeChat[]>(`/projects/${projectId}/chats`);
+export async function listProjectChats(projectId: string): Promise<Chat[]> {
+    return apiRequest<Chat[]>("projects.manage", `/projects/${projectId}/chats`);
 }
 
-export async function getChat(chatId: string): Promise<MikeChatDetailOut> {
-    const raw = await apiRequest<ServerChatDetailOut>(`/chat/${chatId}`);
-    const messages: MikeMessage[] = raw.messages.map((m) => {
+export async function getChat(chatId: string): Promise<ChatDetailOut> {
+    const raw = await apiRequest<ServerChatDetailOut>("chat.turn", `/chat/${chatId}`);
+    const messages: Message[] = raw.messages.map((m) => {
         if (m.role === "user") {
             return {
+                id: m.id,
                 role: "user",
                 content: typeof m.content === "string" ? m.content : "",
                 files: m.files ?? undefined,
                 workflow: m.workflow ?? undefined,
+                playbook: m.playbook ?? undefined,
             };
         }
         const events = Array.isArray(m.content)
             ? (m.content as AssistantEvent[])
             : undefined;
         return {
+            id: m.id,
             role: "assistant",
             content:
                 events
                     ?.filter((e) => e.type === "content")
                     .map((e) => (e as { type: "content"; text: string }).text)
                     .join("") ?? "",
-            annotations: m.annotations ?? undefined,
+            citations: m.citations ?? undefined,
             events,
         };
     });
-    return { chat: raw.chat, messages };
+    return {
+        // Fold the caller's served standing into the row so consumers gate
+        // with roleFrom(chat) exactly as list surfaces do. Dropping these
+        // fields is how the global chat page ended up handing a project
+        // viewer a fully writable composer whose sends 403.
+        chat: {
+            ...raw.chat,
+            is_owner: raw.is_owner,
+            access_role: raw.access_role,
+        },
+        messages,
+        active_turn: raw.active_turn ?? null,
+    };
+}
+
+/**
+ * Attach to a turn the server is generating (or has just finished) for this
+ * chat. Frames with a sequence number >= `from` are replayed, then the live
+ * ones follow until the turn ends. `from` is the id of the last frame the
+ * caller saw plus one; 1 means everything.
+ */
+export async function streamChatTurn(payload: {
+    chatId: string;
+    turnId: string;
+    from?: number;
+    signal?: AbortSignal;
+}): Promise<Response> {
+    const { chatId, turnId, from = 1, signal } = payload;
+    return apiFetch(
+        `${API_BASE}/chat/${chatId}/turn/${turnId}/stream?from=${from}`,
+        { headers: { Accept: "text/event-stream" }, signal }, "chat.turn",
+    );
+}
+
+/**
+ * The one way to cut a generation short. Closing the stream only detaches
+ * this client; the server keeps generating for everyone else.
+ */
+export async function stopChatTurn(
+    chatId: string,
+    turnId: string,
+): Promise<{ stopped: boolean; finished: boolean }> {
+    return apiRequest<{ stopped: boolean; finished: boolean }>(
+        "chat.turn", `/chat/${chatId}/turn/${turnId}/stop`,
+        { method: "POST" },
+    );
 }
 
 export async function renameChat(chatId: string, title: string): Promise<void> {
-    await apiRequest(`/chat/${chatId}`, {
+    await apiRequest("chat.turn", `/chat/${chatId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title }),
     });
 }
 
-export async function deleteChat(chatId: string): Promise<void> {
-    await apiRequest(`/chat/${chatId}`, { method: "DELETE" });
+export async function updateChatModel(
+    chatId: string,
+    model: string,
+): Promise<{ id: string; title: string | null; model: string }> {
+    return apiRequest("chat.turn", `/chat/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+        keepalive: true,
+    });
 }
 
-export async function clearChatHistory(): Promise<{ deleted: number }> {
-    return apiRequest<{ deleted: number }>("/chat/history", {
+export async function updateChatReasoningLevel(
+    chatId: string,
+    reasoningLevel: NonNullable<Message["reasoning"]>,
+): Promise<{
+    id: string;
+    title: string | null;
+    model: string;
+    reasoning_level: NonNullable<Message["reasoning"]>;
+}> {
+    return apiRequest("chat.turn", `/chat/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reasoningLevel }),
+        keepalive: true,
+    });
+}
+
+export async function getChatPeople(chatId: string): Promise<ProjectPeople> {
+    return apiRequest<ProjectPeople>("chat.turn", `/chat/${chatId}/people`);
+}
+
+export async function getChatAccess(chatId: string): Promise<ContentAccess> {
+    return apiRequest<ContentAccess>("chat.turn", `/chat/${chatId}/access`);
+}
+
+export async function grantChatAccess(
+    chatId: string,
+    email: string,
+    role: AccessAssignmentRole,
+): Promise<ContentAccessGrant> {
+    return apiRequest<ContentAccessGrant>("chat.turn", `/chat/${chatId}/access`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+    });
+}
+
+export async function revokeChatAccess(
+    chatId: string,
+    email: string,
+): Promise<void> {
+    await apiRequest("chat.turn", `/chat/${chatId}/access/${encodeURIComponent(email)}`, {
         method: "DELETE",
     });
 }
 
-export async function generateChatTitle(
-    chatId: string,
-    message: string,
-): Promise<{ title: string }> {
-    return apiRequest<{ title: string }>(`/chat/${chatId}/generate-title`, {
-        method: "POST",
+export async function updateLastSelectedChatSettings(payload: {
+    lastSelectedChatModel?: string;
+    lastSelectedReasoningLevel?: NonNullable<Message["reasoning"]>;
+}): Promise<UserProfile> {
+    return apiRequest<UserProfile>("chat.turn", "/user/profile", {
+        method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify(payload),
+        keepalive: true,
     });
+}
+
+export async function leaveChat(chatId: string): Promise<void> {
+    await apiRequest("chat.turn", `/chat/${chatId}/leave`, { method: "POST" });
+}
+
+export async function deleteChat(chatId: string): Promise<void> {
+    await apiRequest("chat.turn", `/chat/${chatId}`, { method: "DELETE" });
+}
+
+const panelDocumentRequests = new Map<string, Promise<PanelDocument>>();
+
+/**
+ * A source document for the side panel, such as a cited case. `workspace`
+ * ("personal" or an organization id) is the workspace of the chat or project
+ * the citation came from: a case is read with that workspace's CourtListener
+ * connection. Omitted, the server reads it as Personal.
+ */
+export async function getPanelDocument(
+    documentId: string,
+    workspace?: string,
+): Promise<PanelDocument> {
+    // The same document in two workspaces is two requests: each may use a
+    // different token, and one may be refused where the other is not.
+    const key = JSON.stringify([workspace ?? null, documentId]);
+    let request = panelDocumentRequests.get(key);
+    if (!request) {
+        request = apiRequest<unknown>(
+            "documents.directory", connectorPath(
+                `/documents/${encodeURIComponent(documentId)}`,
+                workspace,
+            ),
+        )
+            .then((value) => {
+                if (!isPanelDocument(value)) {
+                    throw new Error("Invalid source document response");
+                }
+                return value;
+            })
+            .finally(() => panelDocumentRequests.delete(key));
+        panelDocumentRequests.set(key, request);
+    }
+    return request;
+}
+
+/**
+ * The browser's IANA time zone (e.g. "Europe/London"), sent with chat requests
+ * so the assistant knows the user's local date and time.
+ */
+function browserTimeZone(): string | undefined {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 export async function streamChat(payload: {
     messages: {
         role: string;
         content: string;
-        files?: { filename: string; document_id?: string }[];
+        files?: MessageFile[];
         workflow?: { id: string; title: string };
     }[];
     chat_id?: string;
     project_id?: string;
+    /**
+     * The organization whose workspace the chat is in. It decides where a
+     * NEW chat is filed; an existing chat keeps the organization it has.
+     */
+    org_id?: string;
     model?: string;
-    system_prompt_language?: "en" | "fr";
-    structured_docx?: boolean;
-    docx_edit_mode?: "standard" | "two_pass";
-    docx_technical_prompt?: string;
-    docx_router_enabled?: boolean;
-    docx_router_char_limit?: number;
-    docx_router_model_mode?: "same" | "custom";
-    docx_router_model?: string | null;
+    reasoning?: Message["reasoning"];
+    ask_inputs_response?: AskInputsResponsePayload;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { signal, ...body } = payload;
-    const authHeaders = await getAuthHeader();
-    return fetch(`${API_BASE}/chat`, {
+    return apiFetch(`${API_BASE}/chat`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
             Accept: "text/event-stream",
-            ...authHeaders,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, time_zone: browserTimeZone() }),
         signal,
-    });
+    }, "chat.turn");
 }
 
 type StreamChatMessage = {
     role: string;
     content: string;
-    files?: { filename: string; document_id?: string }[];
+    files?: MessageFile[];
     workflow?: { id: string; title: string };
 };
 
@@ -625,30 +3553,22 @@ export async function streamProjectChat(payload: {
     messages: StreamChatMessage[];
     chat_id?: string;
     model?: string;
+    reasoning?: Message["reasoning"];
     displayed_doc?: { filename: string; document_id: string };
     attached_documents?: { filename: string; document_id: string }[];
-    system_prompt_language?: "en" | "fr";
-    structured_docx?: boolean;
-    docx_edit_mode?: "standard" | "two_pass";
-    docx_technical_prompt?: string;
-    docx_router_enabled?: boolean;
-    docx_router_char_limit?: number;
-    docx_router_model_mode?: "same" | "custom";
-    docx_router_model?: string | null;
+    ask_inputs_response?: AskInputsResponsePayload;
     signal?: AbortSignal;
 }): Promise<Response> {
     const { projectId, signal, ...body } = payload;
-    const authHeaders = await getAuthHeader();
-    return fetch(`${API_BASE}/projects/${projectId}/chat`, {
+    return apiFetch(`${API_BASE}/projects/${projectId}/chat`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
             Accept: "text/event-stream",
-            ...authHeaders,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, time_zone: browserTimeZone() }),
         signal,
-    });
+    }, "project_chat.turn");
 }
 
 // ---------------------------------------------------------------------------
@@ -657,9 +3577,80 @@ export async function streamProjectChat(payload: {
 
 export async function listTabularReviews(
     projectId?: string,
+    pagination?: {
+        limit?: number;
+        offset?: number;
+        search?: string;
+        sortKey?: string;
+        sortDirection?: "asc" | "desc";
+        scope?: "all" | "in-project" | "standalone";
+        workspace?: string;
+        includeStatus?: boolean;
+        ownerUserId?: string;
+        signal?: AbortSignal;
+    },
 ): Promise<TabularReview[]> {
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
-    return apiRequest<TabularReview[]>(`/tabular-review${qs}`);
+    const params = new URLSearchParams();
+    if (projectId) params.set("project_id", projectId);
+    if (pagination?.limit) params.set("limit", String(pagination.limit));
+    if (pagination?.offset) params.set("offset", String(pagination.offset));
+    if (pagination?.search) params.set("search", pagination.search);
+    if (pagination?.sortKey) params.set("sort_key", pagination.sortKey);
+    if (pagination?.sortDirection)
+        params.set("sort_direction", pagination.sortDirection);
+    if (pagination?.scope && pagination.scope !== "all")
+        params.set("scope", pagination.scope);
+    if (pagination?.workspace) params.set("workspace", pagination.workspace);
+    if (pagination?.includeStatus) params.set("include", "status");
+    if (pagination?.ownerUserId)
+        params.set("owner_user_id", pagination.ownerUserId);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<TabularReview[]>("tabular.run", `/tabular-review${qs}`, {
+        signal: pagination?.signal,
+    });
+}
+
+export async function getTabularReviewHistoryStatuses(
+    ids: string[],
+    signal?: AbortSignal,
+): Promise<TabularReviewHistoryStatus[]> {
+    const params = new URLSearchParams({ ids: ids.join(",") });
+    return apiRequest("tabular.run", `/tabular-review/history-status?${params}`, { signal });
+}
+
+export async function listTabularReviewIds(
+    projectId?: string,
+    options?: {
+        search?: string;
+        scope?: "all" | "in-project" | "standalone";
+        workspace?: string;
+        ownerUserId?: string;
+        signal?: AbortSignal;
+    },
+): Promise<{ id: string; user_id: string }[]> {
+    const params = new URLSearchParams();
+    if (projectId) params.set("project_id", projectId);
+    if (options?.search) params.set("search", options.search);
+    if (options?.scope && options.scope !== "all")
+        params.set("scope", options.scope);
+    if (options?.workspace) params.set("workspace", options.workspace);
+    if (options?.ownerUserId) params.set("owner_user_id", options.ownerUserId);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<{ id: string; user_id: string }[]>(
+        "tabular.run", `/tabular-review/ids${qs}`,
+        { signal: options?.signal },
+    );
+}
+
+/** Everyone who created a review in a project, for its Creator filter. */
+export async function listProjectReviewCreators(
+    projectId: string,
+    signal?: AbortSignal,
+): Promise<AuditActor[]> {
+    const params = new URLSearchParams({ project_id: projectId });
+    return apiRequest("projects.manage", `/tabular-review/creators?${params}`, { signal });
 }
 
 export async function createTabularReview(payload: {
@@ -668,18 +3659,36 @@ export async function createTabularReview(payload: {
     columns_config: { index: number; name: string; prompt: string }[];
     workflow_id?: string;
     project_id?: string;
+    /**
+     * The organization whose workspace a standalone review is started in.
+     * Omitted in Personal; not consulted when the review is in a project.
+     */
+    org_id?: string;
+    document_grouping?: "document" | "folder";
+    model: string;
 }): Promise<TabularReview> {
-    return apiRequest<TabularReview>("/tabular-review", {
+    const review = await apiRequest<TabularReview>("tabular.run", "/tabular-review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
+    notifyTabularReviewsChanged();
+    return review;
 }
 
 export async function getTabularReview(
     reviewId: string,
+    previous?: TabularReviewDetailOut,
 ): Promise<TabularReviewDetailOut> {
-    return apiRequest<TabularReviewDetailOut>(`/tabular-review/${reviewId}`);
+    const base = previous?.review.id === reviewId && previous.cell_revision ? previous : undefined;
+    const query = base ? `?cell_revision=${encodeURIComponent(base.cell_revision!)}` : "";
+    const { removed_cell_ids, ...detail } = await apiRequest<TabularReviewDetailOut & { removed_cell_ids?: string[] }>(
+        "tabular.run", `/tabular-review/${reviewId}${query}`);
+    if (!base || !removed_cell_ids) return detail;
+    const cells = new Map(base.cells.map(cell => [cell.id, cell]));
+    for (const id of removed_cell_ids) cells.delete(id);
+    for (const cell of detail.cells) cells.set(cell.id, cell);
+    return { ...detail, cells: [...cells.values()] };
 }
 
 export async function updateTabularReview(
@@ -689,20 +3698,54 @@ export async function updateTabularReview(
         columns_config?: { index: number; name: string; prompt: string }[];
         document_ids?: string[];
         project_id?: string | null;
-        shared_with?: string[];
+        document_grouping?: "document" | "folder";
+        model?: string;
     },
 ): Promise<TabularReview> {
-    return apiRequest<TabularReview>(`/tabular-review/${reviewId}`, {
+    const review = await apiRequest<TabularReview>("tabular.run", `/tabular-review/${reviewId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
+    notifyTabularReviewsChanged();
+    return review;
 }
 
 export async function getTabularReviewPeople(
     reviewId: string,
 ): Promise<ProjectPeople> {
-    return apiRequest<ProjectPeople>(`/tabular-review/${reviewId}/people`);
+    return apiRequest<ProjectPeople>("tabular.run", `/tabular-review/${reviewId}/people`);
+}
+
+export async function getTabularReviewAccess(
+    reviewId: string,
+): Promise<ContentAccess> {
+    return apiRequest<ContentAccess>("tabular.run", `/tabular-review/${reviewId}/access`);
+}
+
+export async function grantTabularReviewAccess(
+    reviewId: string,
+    email: string,
+    role: AccessAssignmentRole,
+): Promise<ContentAccessGrant> {
+    return apiRequest<ContentAccessGrant>(
+        "tabular.run", `/tabular-review/${reviewId}/access`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, role }),
+        },
+    );
+}
+
+export async function revokeTabularReviewAccess(
+    reviewId: string,
+    email: string,
+): Promise<void> {
+    await apiRequest(
+        "tabular.run", `/tabular-review/${reviewId}/access/${encodeURIComponent(email)}`,
+        { method: "DELETE" },
+    );
 }
 
 export async function generateTabularColumnPrompt(
@@ -712,7 +3755,7 @@ export async function generateTabularColumnPrompt(
     return apiRequest<{
         prompt: string;
         source: "preset" | "llm" | "fallback";
-    }>("/tabular-review/prompt", {
+    }>("tabular.run", "/tabular-review/prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -729,13 +3772,19 @@ export async function uploadReviewDocument(
     file: File,
     options?: {
         projectId?: string;
+        /**
+         * The review's workspace, for a review outside any project: the file
+         * is filed there, because a review takes documents from its own
+         * workspace only.
+         */
+        workspace?: string;
         documentIds?: string[];
         columnsConfig?: { index: number; name: string; prompt: string }[];
     },
-): Promise<MikeDocument> {
+): Promise<Document> {
     const uploaded = options?.projectId
         ? await uploadProjectDocument(options.projectId, file)
-        : await uploadStandaloneDocument(file);
+        : await uploadStandaloneDocument(file, undefined, options?.workspace);
 
     await updateTabularReview(reviewId, {
         columns_config: options?.columnsConfig,
@@ -746,16 +3795,56 @@ export async function uploadReviewDocument(
 }
 
 export async function deleteTabularReview(reviewId: string): Promise<void> {
-    await apiRequest(`/tabular-review/${reviewId}`, { method: "DELETE" });
+    await apiRequest("tabular.run", `/tabular-review/${reviewId}`, { method: "DELETE" });
+    notifyTabularReviewsChanged();
 }
 
 export async function streamTabularGeneration(
     reviewId: string,
+    expectedUpdatedAt: string,
+    signal?: AbortSignal,
 ): Promise<Response> {
-    const authHeaders = await getAuthHeader();
-    return fetch(`${API_BASE}/tabular-review/${reviewId}/generate`, {
+    return apiFetch(`${API_BASE}/tabular-review/${reviewId}/generate`, {
         method: "POST",
-        headers: { ...authHeaders },
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_updated_at: expectedUpdatedAt }),
+        signal,
+    }, "tabular.run");
+}
+
+/**
+ * Reconnect to a generation that is already running (GET, not POST): a pure
+ * observer that takes no generation lease and enqueues nothing, so resuming a
+ * run can never 409 or restart it. Used when a stream drops mid-run and when
+ * the view mounts on a review that is already `is_running`.
+ *
+ * `from` is the sequence number to replay from — the last `id:` seen plus one
+ * — so a reconnect picks up where it left off instead of replaying the whole
+ * run. A server with no in-process run ignores it and tails the database.
+ */
+export async function streamTabularGenerationResume(
+    reviewId: string,
+    signal?: AbortSignal,
+    from?: number,
+): Promise<Response> {
+    const query = from ? `?from=${from}` : "";
+    return apiFetch(
+        `${API_BASE}/tabular-review/${reviewId}/generate/stream${query}`,
+        { signal: signal ?? undefined }, "tabular.run",
+    );
+}
+
+/**
+ * Stop a generation the server is running. Closing the SSE socket no longer
+ * cancels anything, so this is the Stop control's only lever. A deployment
+ * whose extraction runs on the queue — or a run owned by another replica —
+ * has nothing in-process to stop and answers 404 `generation_not_found`.
+ */
+export async function stopTabularGeneration(
+    reviewId: string,
+): Promise<{ stopped: boolean; finished: boolean }> {
+    return apiRequest("tabular.run", `/tabular-review/${reviewId}/generate/stop`, {
+        method: "POST",
     });
 }
 
@@ -765,19 +3854,58 @@ export async function streamTabularChat(
     chat_id?: string | null,
     signal?: AbortSignal,
     context?: { reviewTitle?: string | null; projectName?: string | null },
+    model?: Message["model"],
+    reasoning?: Message["reasoning"],
 ): Promise<Response> {
-    const authHeaders = await getAuthHeader();
-    return fetch(`${API_BASE}/tabular-review/${reviewId}/chat`, {
+    return apiFetch(`${API_BASE}/tabular-review/${reviewId}/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             messages,
             chat_id: chat_id ?? undefined,
             review_title: context?.reviewTitle ?? undefined,
             project_name: context?.projectName ?? undefined,
+            model,
+            reasoning,
+            time_zone: browserTimeZone(),
         }),
         signal: signal ?? undefined,
-    });
+    }, "tabular.chat");
+}
+
+/**
+ * Attach to a review-chat turn the server is generating (or has just
+ * finished). Frames with a sequence number >= `from` are replayed, then the
+ * live ones follow until the turn ends; `from` is the last frame the caller
+ * saw plus one, and 1 means everything.
+ */
+export async function streamTabularChatTurn(payload: {
+    reviewId: string;
+    chatId: string;
+    turnId: string;
+    from?: number;
+    signal?: AbortSignal;
+}): Promise<Response> {
+    const { reviewId, chatId, turnId, from = 1, signal } = payload;
+    return apiFetch(
+        `${API_BASE}/tabular-review/${reviewId}/chats/${chatId}/turn/${turnId}/stream?from=${from}`,
+        { headers: { Accept: "text/event-stream" }, signal }, "tabular.chat",
+    );
+}
+
+/**
+ * The one way to cut a review-chat answer short. Closing the stream only
+ * detaches this client; the server keeps generating for everyone else.
+ */
+export async function stopTabularChatTurn(
+    reviewId: string,
+    chatId: string,
+    turnId: string,
+): Promise<{ stopped: boolean; finished: boolean }> {
+    return apiRequest<{ stopped: boolean; finished: boolean }>(
+        "tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}/turn/${turnId}/stop`,
+        { method: "POST" },
+    );
 }
 
 export interface TRCitationAnnotation {
@@ -799,7 +3927,7 @@ interface RawTRMessage {
     created_at: string;
 }
 
-export interface TRDisplayMessage {
+interface TRDisplayMessage {
     role: "user" | "assistant";
     content: string;
     events?: AssistantEvent[];
@@ -809,8 +3937,39 @@ export interface TRDisplayMessage {
 export interface TRChat {
     id: string;
     title: string | null;
+    model: string | null;
+    reasoning_level: NonNullable<Message["reasoning"]> | null;
     created_at: string;
     updated_at: string;
+    /**
+     * Set while the server is still generating an answer into this thread. A
+     * panel that has just loaded (a refresh, a second tab, a thread opened
+     * from the list while its answer runs elsewhere) attaches to it instead
+     * of showing a transcript whose last answer is simply missing.
+     */
+    active_turn?: ActiveAssistantTurn | null;
+}
+
+const TABULAR_CHAT_SELECTION_PREFIX = "tabular-review-chat:";
+
+export function tabularChatSelectionKey(
+    reviewId: string,
+    chatId: string,
+): string {
+    return `${TABULAR_CHAT_SELECTION_PREFIX}${reviewId}:${chatId}`;
+}
+
+export function parseTabularChatSelectionKey(
+    selectionKey: string,
+): { reviewId: string; chatId: string } | null {
+    if (!selectionKey.startsWith(TABULAR_CHAT_SELECTION_PREFIX)) return null;
+    const value = selectionKey.slice(TABULAR_CHAT_SELECTION_PREFIX.length);
+    const separatorIndex = value.indexOf(":");
+    if (separatorIndex <= 0 || separatorIndex === value.length - 1) return null;
+    return {
+        reviewId: value.slice(0, separatorIndex),
+        chatId: value.slice(separatorIndex + 1),
+    };
 }
 
 export function mapTRMessages(raw: RawTRMessage[]): TRDisplayMessage[] {
@@ -839,7 +3998,7 @@ export function mapTRMessages(raw: RawTRMessage[]): TRDisplayMessage[] {
 }
 
 export async function getTabularChats(reviewId: string): Promise<TRChat[]> {
-    return apiRequest<TRChat[]>(`/tabular-review/${reviewId}/chats`);
+    return apiRequest<TRChat[]>("tabular.chat", `/tabular-review/${reviewId}/chats`);
 }
 
 export async function getTabularChatMessages(
@@ -847,7 +4006,7 @@ export async function getTabularChatMessages(
     chatId: string,
 ): Promise<RawTRMessage[]> {
     return apiRequest<RawTRMessage[]>(
-        `/tabular-review/${reviewId}/chats/${chatId}/messages`,
+        "tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}/messages`,
     );
 }
 
@@ -855,66 +4014,374 @@ export async function deleteTabularChat(
     reviewId: string,
     chatId: string,
 ): Promise<void> {
-    await apiRequest(`/tabular-review/${reviewId}/chats/${chatId}`, {
+    await apiRequest("tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}`, {
         method: "DELETE",
+    });
+}
+
+export async function renameTabularChat(
+    reviewId: string,
+    chatId: string,
+    title: string,
+): Promise<void> {
+    await apiRequest("tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+    });
+}
+
+export async function updateTabularChatModel(
+    reviewId: string,
+    chatId: string,
+    model: string,
+): Promise<TRChat> {
+    return apiRequest("tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+        keepalive: true,
+    });
+}
+
+export async function updateTabularChatReasoningLevel(
+    reviewId: string,
+    chatId: string,
+    reasoningLevel: NonNullable<Message["reasoning"]>,
+): Promise<TRChat> {
+    return apiRequest("tabular.chat", `/tabular-review/${reviewId}/chats/${chatId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reasoningLevel }),
+        keepalive: true,
     });
 }
 
 export async function regenerateTabularCell(
     reviewId: string,
-    documentId: string,
+    rowId: string,
     columnIndex: number,
-): Promise<{
-    summary: string;
-    flag: "green" | "grey" | "yellow" | "red";
-    reasoning: string;
-}> {
-    return apiRequest(`/tabular-review/${reviewId}/regenerate-cell`, {
+): Promise<
+    | {
+          summary: string;
+          flag: "green" | "grey" | "yellow" | "red";
+          reasoning: string;
+      }
+    // HTTP 202 — regeneration continues in the background
+    | { status: "generating" }
+> {
+    const result = await apiRequest<Awaited<ReturnType<typeof regenerateTabularCell>>>("tabular.run", `/tabular-review/${reviewId}/regenerate-cell`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-            document_id: documentId,
+            row_id: rowId,
             column_index: columnIndex,
         }),
     });
+    notifyTabularReviewsChanged();
+    return result;
 }
 
 export async function clearTabularCells(
     reviewId: string,
-    documentIds: string[],
+    rowIds: string[],
 ): Promise<void> {
-    await apiRequest(`/tabular-review/${reviewId}/clear-cells`, {
+    await apiRequest("tabular.run", `/tabular-review/${reviewId}/clear-cells`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ document_ids: documentIds }),
+        body: JSON.stringify({ row_ids: rowIds }),
     });
+    notifyTabularReviewsChanged();
 }
 
 // ---------------------------------------------------------------------------
 // Workflows
 // ---------------------------------------------------------------------------
 
-type WorkflowType = MikeWorkflow["type"];
+type WorkflowType = Workflow["metadata"]["type"];
 
-export async function listWorkflows(
-    type: WorkflowType,
-): Promise<MikeWorkflow[]> {
-    return apiRequest<MikeWorkflow[]>(`/workflows?type=${type}`);
+export async function listWorkflows(type?: WorkflowType, workspace?: string): Promise<Workflow[]> {
+    const params = new URLSearchParams();
+    if (type) params.set("type", type);
+    if (workspace) params.set("workspace", workspace);
+    const query = params.toString();
+    return apiRequest<Workflow[]>("workflows.run", `/workflows${query ? `?${query}` : ""}`);
 }
 
-export async function getWorkflow(workflowId: string): Promise<MikeWorkflow> {
-    return apiRequest<MikeWorkflow>(`/workflows/${workflowId}`);
+// The table uses reduced, paginated records. Pickers use listWorkflows(), whose
+// workspace-only filter keeps instructions and tabular columns in the response.
+export async function listWorkflowsPage(pagination?: {
+    limit?: number;
+    offset?: number;
+    search?: string;
+    sortKey?: string;
+    sortDirection?: "asc" | "desc";
+    scope?:
+        | "all"
+        | "owned"
+        | "shared"
+        | "private"
+        | "collaborative"
+        | "public"
+        | "nonpublic";
+    type?: WorkflowType;
+    practice?: string;
+    language?: string;
+    jurisdiction?: string;
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<Workflow[]> {
+    const params = new URLSearchParams();
+    if (pagination?.type) params.set("type", pagination.type);
+    if (pagination?.limit) params.set("limit", String(pagination.limit));
+    if (pagination?.offset) params.set("offset", String(pagination.offset));
+    if (pagination?.search) params.set("search", pagination.search);
+    if (pagination?.sortKey) params.set("sort_key", pagination.sortKey);
+    if (pagination?.sortDirection)
+        params.set("sort_direction", pagination.sortDirection);
+    if (pagination?.scope && pagination.scope !== "all")
+        params.set("scope", pagination.scope);
+    if (pagination?.practice) params.set("practice", pagination.practice);
+    if (pagination?.language) params.set("language", pagination.language);
+    if (pagination?.jurisdiction)
+        params.set("jurisdiction", pagination.jurisdiction);
+    if (pagination?.workspace) params.set("workspace", pagination.workspace);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<Workflow[]>("workflows.run", `/workflows${qs}`, {
+        signal: pagination?.signal,
+    });
+}
+
+export async function listWorkflowIds(options?: {
+    search?: string;
+    scope?:
+        | "all"
+        | "owned"
+        | "shared"
+        | "private"
+        | "collaborative"
+        | "public"
+        | "nonpublic";
+    type?: WorkflowType;
+    practice?: string;
+    language?: string;
+    jurisdiction?: string;
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<{ id: string; user_id: string }[]> {
+    const params = new URLSearchParams();
+    if (options?.type) params.set("type", options.type);
+    if (options?.search) params.set("search", options.search);
+    if (options?.scope && options.scope !== "all")
+        params.set("scope", options.scope);
+    if (options?.practice) params.set("practice", options.practice);
+    if (options?.language) params.set("language", options.language);
+    if (options?.jurisdiction) params.set("jurisdiction", options.jurisdiction);
+    if (options?.workspace) params.set("workspace", options.workspace);
+
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<{ id: string; user_id: string }[]>(
+        "workflows.run", `/workflows/ids${qs}`,
+        {
+            signal: options?.signal,
+        },
+    );
+}
+
+// Always-unpaginated: the static, code-generated system-workflow list (37
+// entries, zero user-data growth). Fetched once by usePaginatedWorkflows and
+// kept fully in memory rather than folded into the paginated RPC above.
+export async function listSystemWorkflows(
+    type?: WorkflowType,
+): Promise<Workflow[]> {
+    const qs = type ? `?type=${type}` : "";
+    return apiRequest<Workflow[]>("workflows.run", `/workflows/system${qs}`);
+}
+
+export interface WorkflowFilterOptions {
+    practices: string[];
+    languages: string[];
+    jurisdictions: string[];
+}
+
+export async function getWorkflowFilterOptions(options?: {
+    type?: WorkflowType;
+    scope?: "all" | "owned" | "shared";
+    workspace?: string;
+    signal?: AbortSignal;
+}): Promise<WorkflowFilterOptions> {
+    const params = new URLSearchParams();
+    if (options?.type) params.set("type", options.type);
+    if (options?.scope && options.scope !== "all")
+        params.set("scope", options.scope);
+    if (options?.workspace) params.set("workspace", options.workspace);
+    const query = params.toString();
+    return apiRequest<WorkflowFilterOptions>(
+        "workflows.run", `/workflows/filter-options${query ? `?${query}` : ""}`,
+        {
+            signal: options?.signal,
+        },
+    );
+}
+
+export async function getWorkflow(workflowId: string): Promise<Workflow> {
+    return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`);
+}
+
+// Canvas/Pipelex is intentionally routed separately from standard Mike
+// workflows so legacy flow rows can never be serialized as assistants.
+export async function listCanvasWorkflows(): Promise<MikeWorkflow[]> {
+    return apiRequest<MikeWorkflow[]>("workflows.run", "/canvas/workflows");
+}
+
+export async function getCanvasWorkflow(workflowId: string): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`);
+}
+
+export async function createCanvasWorkflow(payload: {
+    title: string;
+    flow_config: FlowConfig;
+    org_id?: string;
+    visibility?: ContentVisibility;
+}): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", "/canvas/workflows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function updateCanvasWorkflow(workflowId: string, payload: {
+    title?: string;
+    flow_config?: FlowConfig;
+}): Promise<MikeWorkflow> {
+    return apiRequest<MikeWorkflow>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function deleteCanvasWorkflow(workflowId: string): Promise<void> {
+    await apiRequest<void>("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}`, { method: "DELETE" });
+}
+
+type CanvasPipelexResult = { ok: boolean; method: string; methodPath: string; stdout: string; stderr: string; error?: string };
+export type PipelexModelAuditItem = { pipe_id: string; description: string; current_model: string; suggested_model: string; risk_level: "low" | "medium" | "high"; reason: string; apply: boolean };
+
+export async function mapWorkflowToPipelex(payload: { workflowId: string; flow_config: unknown }): Promise<CanvasPipelexResult> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-map`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow_config: payload.flow_config }),
+    });
+}
+
+export async function generateWorkflowWithPipelex(payload: {
+    workflowId: string; prompt: string; model?: string; allowed_tools?: string[];
+    docx_template_id?: string; html_template_document_id?: string; html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}): Promise<{ flow_config: FlowConfig; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-generate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function editWorkflowWithPipelex(payload: {
+    workflowId: string; instruction?: string; method?: string; flow_config?: unknown; model?: string;
+    preview_only?: boolean; allowed_tools?: string[]; docx_template_id?: string;
+    html_template_document_id?: string; html_template_project_id?: string;
+    html_template_zone_mapping?: Record<string, HtmlTemplateZoneMapping>;
+}): Promise<{ flow_config: FlowConfig; current_method?: string; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-edit`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function autoMapWorkflowHtmlZones(payload: {
+    workflowId: string; flow_config?: unknown; html_template_document_id?: string; html_template_project_id?: string;
+    current_mapping?: Record<string, HtmlTemplateZoneMapping>; canvas_prompt?: string;
+}): Promise<{ model: string; mapping: Record<string, HtmlTemplateZoneMapping>; notes?: string; screenshot_data_url?: string }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/html-zone-mapping-auto`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function auditWorkflowPipelexModels(payload: { workflowId: string; flow_config?: unknown; model?: string }): Promise<{
+    source: "api" | "heuristic"; audit_model: string; method: string; items: PipelexModelAuditItem[];
+    summary: { total_pipes: number; proposed_changes: number; auto_apply_changes: number; current_models: string[]; suggested_models: string[] };
+}> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-model-audit`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function applyWorkflowPipelexModels(payload: { workflowId: string; flow_config?: unknown; changes: { pipe_id: string; model: string }[] }): Promise<{ flow_config: FlowConfig; pipelex: CanvasPipelexResult }> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/pipelex-model-apply`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+}
+
+export async function listDocxAnalysisTemplates(): Promise<DocxAnalysisTemplate[]> {
+    return apiRequest("workflows.run", "/docx-analysis-templates");
+}
+
+export async function generateDocxAnalysisTemplate(payload: { prompt: string; model?: string }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", "/docx-analysis-templates/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function iterateDocxAnalysisTemplate(payload: { templateId: string; template?: DocxAnalysisTemplate; instruction: string; model?: string }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/iterate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function previewDocxAnalysisTemplate(payload: { templateId: string; template?: DocxAnalysisTemplate; sample_data?: Record<string, unknown> }): Promise<{ sections: unknown[] }> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function saveDocxAnalysisTemplate(payload: { templateId: string; template: DocxAnalysisTemplate }): Promise<DocxAnalysisTemplate> {
+    return apiRequest("workflows.run", `/docx-analysis-templates/${encodeURIComponent(payload.templateId)}/save`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export async function listWorkflowRuns(workflowId: string): Promise<WorkflowRun[]> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(workflowId)}/runs`);
+}
+
+export async function createWorkflowRun(payload: { workflowId: string; project_id: string | null; document_ids: string[] }): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/workflows/${encodeURIComponent(payload.workflowId)}/runs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_id: payload.project_id, document_ids: payload.document_ids }) });
+}
+
+export async function getWorkflowRun(runId: string): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function updateWorkflowRunInputs(runId: string, inputs: Record<string, unknown>): Promise<WorkflowRun> {
+    return apiRequest("workflows.run", `/canvas/runs/${encodeURIComponent(runId)}/inputs`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(inputs) });
+}
+
+export async function streamWorkflowRunExecute(payload: { runId: string; model?: string; engine?: "mike" | "pipelex"; pipelex_dry_run?: boolean; generate_docx?: boolean; signal?: AbortSignal }): Promise<Response> {
+    const { runId, signal, ...body } = payload;
+    return apiFetch(`${API_BASE}/canvas/runs/${encodeURIComponent(runId)}/execute`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body), signal }, "workflows.run");
+}
+
+export async function downloadGeneratedFile(downloadUrl: string): Promise<Blob> {
+    const response = await apiFetch(`${API_BASE}${downloadUrl}`, undefined, "workflows.run");
+    if (!response.ok) throw new Error(`Could not download generated file (${response.status}).`);
+    return response.blob();
 }
 
 export async function createWorkflow(payload: {
-    title: string;
-    type: "assistant" | "tabular" | "flow" | "automation";
-    prompt_md?: string;
+    metadata: {
+        title: string;
+        type: "assistant" | "tabular";
+        language?: string | null;
+        practice?: string | null;
+        jurisdictions?: string[] | null;
+    };
+    skill_md?: string;
     columns_config?: { index: number; name: string; prompt: string }[];
-    flow_config?: unknown;
-    practice?: string | null;
-}): Promise<MikeWorkflow> {
-    return apiRequest<MikeWorkflow>("/workflows", {
+    org_id?: string;
+    visibility?: ContentVisibility;
+}): Promise<Workflow> {
+    return apiRequest<Workflow>("workflows.run", "/workflows", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -924,498 +4391,37 @@ export async function createWorkflow(payload: {
 export async function updateWorkflow(
     workflowId: string,
     payload: {
-        title?: string;
-        prompt_md?: string;
+        metadata?: {
+            title?: string;
+            language?: string | null;
+            practice?: string | null;
+            jurisdictions?: string[] | null;
+        };
+        skill_md?: string;
         columns_config?: { index: number; name: string; prompt: string }[];
-        flow_config?: unknown;
-        practice?: string | null;
+        visibility?: ContentVisibility;
     },
-): Promise<MikeWorkflow> {
-    return apiRequest<MikeWorkflow>(`/workflows/${workflowId}`, {
+): Promise<Workflow> {
+    return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
-}
-
-export async function mapWorkflowToPipelex(payload: {
-    workflowId: string;
-    flow_config: unknown;
-}): Promise<{
-    ok: boolean;
-    method: string;
-    methodPath: string;
-    stdout: string;
-    stderr: string;
-    error?: string;
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/pipelex-map`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ flow_config: payload.flow_config }),
-    });
-}
-
-export async function generateWorkflowWithPipelex(payload: {
-    workflowId: string;
-    prompt: string;
-    model?: string;
-    allowed_tools?: string[];
-    docx_template_id?: string;
-    html_template_document_id?: string;
-    html_template_project_id?: string;
-    html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
-}): Promise<{
-    flow_config: unknown;
-    pipelex: {
-        ok: boolean;
-        method: string;
-        methodPath: string;
-        stdout: string;
-        stderr: string;
-        error?: string;
-    };
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/pipelex-generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            prompt: payload.prompt,
-            model: payload.model,
-            allowed_tools: payload.allowed_tools,
-            docx_template_id: payload.docx_template_id,
-            html_template_document_id: payload.html_template_document_id,
-            html_template_project_id: payload.html_template_project_id,
-            html_template_zone_mapping: payload.html_template_zone_mapping,
-        }),
-    });
-}
-
-export async function editWorkflowWithPipelex(payload: {
-    workflowId: string;
-    instruction?: string;
-    method?: string;
-    flow_config?: unknown;
-    model?: string;
-    preview_only?: boolean;
-    allowed_tools?: string[];
-    docx_template_id?: string;
-    html_template_document_id?: string;
-    html_template_project_id?: string;
-    html_template_zone_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
-}): Promise<{
-    flow_config: unknown;
-    current_method?: string;
-    pipelex: {
-        ok: boolean;
-        method: string;
-        methodPath: string;
-        stdout: string;
-        stderr: string;
-        error?: string;
-    };
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/pipelex-edit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            instruction: payload.instruction,
-            method: payload.method,
-            flow_config: payload.flow_config,
-            model: payload.model,
-            preview_only: payload.preview_only,
-            allowed_tools: payload.allowed_tools,
-            docx_template_id: payload.docx_template_id,
-            html_template_document_id: payload.html_template_document_id,
-            html_template_project_id: payload.html_template_project_id,
-            html_template_zone_mapping: payload.html_template_zone_mapping,
-        }),
-    });
-}
-
-export type PipelexModelAuditItem = {
-    pipe_id: string;
-    description: string;
-    current_model: string;
-    suggested_model: string;
-    risk_level: "low" | "medium" | "high";
-    reason: string;
-    apply: boolean;
-};
-
-export async function auditWorkflowPipelexModels(payload: {
-    workflowId: string;
-    flow_config?: unknown;
-    model?: string;
-}): Promise<{
-    source: "api" | "heuristic";
-    audit_model: string;
-    method: string;
-    items: PipelexModelAuditItem[];
-    summary: {
-        total_pipes: number;
-        proposed_changes: number;
-        auto_apply_changes: number;
-        current_models: string[];
-        suggested_models: string[];
-    };
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/pipelex-model-audit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            flow_config: payload.flow_config,
-            model: payload.model,
-        }),
-    });
-}
-
-export async function autoMapWorkflowHtmlZones(payload: {
-    workflowId: string;
-    flow_config?: unknown;
-    html_template_document_id?: string;
-    html_template_project_id?: string;
-    current_mapping?: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
-    canvas_prompt?: string;
-}): Promise<{
-    model: string;
-    mapping: Record<string, { role: string; format: string; instruction?: string; disabled?: boolean }>;
-    notes?: string;
-    screenshot_data_url?: string;
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/html-zone-mapping-auto`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            flow_config: payload.flow_config,
-            html_template_document_id: payload.html_template_document_id,
-            html_template_project_id: payload.html_template_project_id,
-            current_mapping: payload.current_mapping,
-            canvas_prompt: payload.canvas_prompt,
-        }),
-    });
-}
-
-export async function applyWorkflowPipelexModels(payload: {
-    workflowId: string;
-    flow_config?: unknown;
-    changes: { pipe_id: string; model: string }[];
-}): Promise<{
-    flow_config: unknown;
-    pipelex: {
-        ok: boolean;
-        method: string;
-        methodPath: string;
-        stdout: string;
-        stderr: string;
-        error?: string;
-    };
-}> {
-    return apiRequest(`/workflows/${payload.workflowId}/pipelex-model-apply`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            flow_config: payload.flow_config,
-            changes: payload.changes,
-        }),
-    });
-}
-
-export async function renderWorkflowHtmlTemplate(payload: {
-    project_id: string;
-    template_document_id: string;
-    data_json: Record<string, unknown> | string;
-    output_title?: string;
-    save_to_project?: boolean;
-}): Promise<{
-    filename: string;
-    html: string;
-    document_id?: string;
-    version_id?: string;
-    version_number?: number | null;
-    download_url?: string;
-}> {
-    return apiRequest("/workflows/render-html-template", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function convertWorkflowHtmlToPdf(payload: {
-    html: string;
-    filename?: string;
-}): Promise<{ filename: string; mime_type: string; base64: string; bytes: number }> {
-    return apiRequest("/workflows/html-to-pdf", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function listDocxAnalysisTemplates(): Promise<DocxAnalysisTemplate[]> {
-    return apiRequest<DocxAnalysisTemplate[]>("/docx-analysis-templates");
-}
-
-export async function generateDocxAnalysisTemplate(payload: {
-    prompt: string;
-    model?: string;
-}): Promise<DocxAnalysisTemplate> {
-    return apiRequest<DocxAnalysisTemplate>("/docx-analysis-templates/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function iterateDocxAnalysisTemplate(payload: {
-    templateId: string;
-    template?: DocxAnalysisTemplate;
-    instruction: string;
-    model?: string;
-}): Promise<DocxAnalysisTemplate> {
-    return apiRequest<DocxAnalysisTemplate>(
-        `/docx-analysis-templates/${payload.templateId}/iterate`,
-        {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                template: payload.template,
-                instruction: payload.instruction,
-                model: payload.model,
-            }),
-        },
-    );
-}
-
-export async function previewDocxAnalysisTemplate(payload: {
-    templateId: string;
-    template?: DocxAnalysisTemplate;
-    sample_data?: Record<string, unknown>;
-}): Promise<{ sections: unknown[] }> {
-    return apiRequest<{ sections: unknown[] }>(
-        `/docx-analysis-templates/${payload.templateId}/preview`,
-        {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                template: payload.template,
-                sample_data: payload.sample_data,
-            }),
-        },
-    );
-}
-
-export async function saveDocxAnalysisTemplate(payload: {
-    templateId: string;
-    template: DocxAnalysisTemplate;
-}): Promise<DocxAnalysisTemplate> {
-    return apiRequest<DocxAnalysisTemplate>(
-        `/docx-analysis-templates/${payload.templateId}/save`,
-        {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ template: payload.template }),
-        },
-    );
-}
-
-export type AtelierMoodboardImage = {
-    id: string;
-    label: string;
-    title?: string;
-    direction_id?: string;
-    data_url: string;
-    revised_prompt?: string | null;
-};
-
-export async function generateAtelierStyleMoodboard(payload: {
-    prompt: string;
-    notes?: string;
-    count?: number;
-    image_model?: string;
-    image_quality?: "low" | "medium" | "high";
-    output_format?: string;
-    strong_randomization?: boolean;
-}): Promise<{ images: AtelierMoodboardImage[] }> {
-    return apiRequest<{ images: AtelierMoodboardImage[] }>("/atelier/style-moodboard", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function optimizeAtelierPrompt(payload: {
-    prompt?: string;
-    notes?: string;
-    target?: "prompt" | "notes" | "both";
-    model?: string;
-}): Promise<{ prompt: string; notes: string; model: string }> {
-    return apiRequest<{ prompt: string; notes: string; model: string }>("/atelier/optimize-prompt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function generateAtelierTestDocx(payload: {
-    style_title: string;
-    profile?: Record<string, unknown>;
-    selected_image_data_url?: string;
-    selected_direction_id?: string;
-    prompt?: string;
-    notes?: string;
-}): Promise<{ filename: string; mime_type: string; base64: string; style_profile?: Record<string, unknown> }> {
-    return apiRequest<{ filename: string; mime_type: string; base64: string; style_profile?: Record<string, unknown> }>("/atelier/test-docx", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function generateAtelierDocwowDocx(payload: {
-    style_title: string;
-    html: string;
-}): Promise<{ filename: string; mime_type: string; base64: string; bytes?: number; canonical_html?: string }> {
-    return apiRequest<{ filename: string; mime_type: string; base64: string; bytes?: number; canonical_html?: string }>("/atelier/test-docx-docwow", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function generateAtelierDocwowHtmlFromImage(payload: {
-    selected_image_data_url: string;
-    prompt?: string;
-    notes?: string;
-    direction_title?: string;
-    moodboard_prompt?: string;
-    output_format?: string;
-    add_variables?: boolean;
-}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
-    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/docwow-html-from-image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function templateizeAtelierHtml(payload: {
-    html: string;
-    source?: "image" | "prompt" | "html";
-    image_data_url?: string;
-}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
-    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/templateize-html", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function editAtelierHtml(payload: {
-    html: string;
-    prompt: string;
-    preserve_variables?: boolean;
-    output_format?: string;
-}): Promise<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }> {
-    return apiRequest<{ html: string; variables?: { escaped: string[]; raw: string[] }; zones?: unknown[] }>("/atelier/edit-html", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function applyAtelierDocumentFont(payload: {
-    html: string;
-    font: "latex" | "academic" | "editorial" | "premium";
-}): Promise<{ html: string; font: string }> {
-    return apiRequest<{ html: string; font: string }>("/atelier/apply-font", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function checkAtelierHtmlTemplate(payload: {
-    html: string;
-}): Promise<{
-    variables: { escaped: string[]; raw: string[] };
-    zones?: unknown[];
-    has_mike_zones?: boolean;
-    has_mike_variables: boolean;
-    unknown_variables: string[];
-    is_standard: boolean;
-}> {
-    return apiRequest("/atelier/check-html-template", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export type CanvasToolRegistryItem = {
-    id: string;
-    label: string;
-    executable: boolean;
-    instruction: string;
-};
-
-export async function listCanvasTools(): Promise<CanvasToolRegistryItem[]> {
-    return apiRequest<CanvasToolRegistryItem[]>("/workflows/canvas-tools");
 }
 
 export async function deleteWorkflow(workflowId: string): Promise<void> {
-    await apiRequest(`/workflows/${workflowId}`, { method: "DELETE" });
+    await apiRequest("workflows.run", `/workflows/${workflowId}`, { method: "DELETE" });
 }
 
-// ---------------------------------------------------------------------------
-// Automations
-// ---------------------------------------------------------------------------
-
-export async function listAutomations(): Promise<MikeWorkflow[]> {
-    return apiRequest<MikeWorkflow[]>("/automations");
-}
-
-export async function createAutomation(payload: {
-    title: string;
-    file: File;
-}): Promise<MikeWorkflow> {
-    const formData = new FormData();
-    formData.append("title", payload.title);
-    formData.append("file", payload.file);
-    return apiRequest<MikeWorkflow>("/automations", {
-        method: "POST",
-        body: formData,
-    });
-}
-
-export async function updateAutomation(
-    automationId: string,
-    payload: { title?: string; variables?: AutomationVariable[] },
-): Promise<MikeWorkflow> {
-    return apiRequest<MikeWorkflow>(`/automations/${automationId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-    });
-}
-
-export async function reanalyzeAutomation(automationId: string): Promise<MikeWorkflow> {
-    return apiRequest<MikeWorkflow>(`/automations/${automationId}/reanalyze`, {
-        method: "POST",
-    });
-}
-
-export async function deleteAutomation(automationId: string): Promise<void> {
-    await apiRequest(`/automations/${automationId}`, { method: "DELETE" });
-}
-
-export async function generateAutomationContract(
-    automationId: string,
-    payload: { filename: string; values: Record<string, unknown> },
-): Promise<AutomationGenerateResult> {
-    return apiRequest<AutomationGenerateResult>(
-        `/automations/${automationId}/generate`,
+export async function openSourceWorkflow(
+    workflowId: string,
+    payload: {
+        contributor_mode: OpenSourceWorkflowContributorMode;
+        contributor?: WorkflowContributor | null;
+    },
+): Promise<OpenSourceWorkflowResponse> {
+    return apiRequest<OpenSourceWorkflowResponse>(
+        "workflows.run", `/workflows/${workflowId}/open-source`,
         {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1424,84 +4430,11 @@ export async function generateAutomationContract(
     );
 }
 
-// ---------------------------------------------------------------------------
-// Workflow Runs (Flow execution history)
-// ---------------------------------------------------------------------------
-
-export async function listWorkflowRuns(workflowId: string): Promise<WorkflowRun[]> {
-    return apiRequest<WorkflowRun[]>(`/workflows/${workflowId}/runs`);
-}
-
-export async function createWorkflowRun(payload: {
-    workflowId: string;
-    project_id: string | null;
-    document_ids: string[];
-}): Promise<WorkflowRun> {
-    return apiRequest<WorkflowRun>(`/workflows/${payload.workflowId}/runs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            project_id: payload.project_id,
-            document_ids: payload.document_ids,
-        }),
-    });
-}
-
-export async function getWorkflowRun(runId: string): Promise<WorkflowRun> {
-    return apiRequest<WorkflowRun>(`/workflow-runs/${runId}`);
-}
-
-export async function updateWorkflowRunInputs(runId: string, inputs: Record<string, unknown>): Promise<WorkflowRun> {
-    return apiRequest<WorkflowRun>(`/workflow-runs/${runId}/inputs`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(inputs),
-    });
-}
-
-export async function streamWorkflowRunExecute(payload: {
-    runId: string;
-    model?: string;
-    engine?: "mike" | "pipelex";
-    pipelex_dry_run?: boolean;
-    generate_docx?: boolean;
-    signal?: AbortSignal;
-}): Promise<Response> {
-    const { runId, signal, ...body } = payload;
-    const authHeaders = await getAuthHeader();
-    return fetch(`${API_BASE}/workflow-runs/${runId}/execute`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            Accept: "text/event-stream",
-            ...authHeaders,
-        },
-        body: JSON.stringify(body),
-        signal,
-    });
-}
-
-export async function listHiddenWorkflows(): Promise<string[]> {
-    return apiRequest<string[]>("/workflows/hidden");
-}
-
-export async function hideWorkflow(workflowId: string): Promise<void> {
-    await apiRequest("/workflows/hidden", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow_id: workflowId }),
-    });
-}
-
-export async function unhideWorkflow(workflowId: string): Promise<void> {
-    await apiRequest(`/workflows/hidden/${workflowId}`, { method: "DELETE" });
-}
-
 export async function shareWorkflow(
     workflowId: string,
-    payload: { emails: string[]; allow_edit: boolean },
+    payload: { emails: string[]; role: AccessAssignmentRole },
 ): Promise<void> {
-    await apiRequest<void>(`/workflows/${workflowId}/share`, {
+    await apiRequest<void>("workflows.run", `/workflows/${workflowId}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1511,19 +4444,716 @@ export async function shareWorkflow(
 export async function listWorkflowShares(workflowId: string): Promise<
     {
         id: string;
+        user_id?: string;
         shared_with_email: string;
-        allow_edit: boolean;
-        created_at: string;
+        display_name?: string | null;
+        role: AccessAssignmentRole;
+        created_at?: string;
     }[]
 > {
-    return apiRequest(`/workflows/${workflowId}/shares`);
+    return apiRequest("workflows.run", `/workflows/${workflowId}/shares`);
+}
+
+export async function getWorkflowPeople(
+    workflowId: string,
+): Promise<ProjectPeople> {
+    return apiRequest<ProjectPeople>("workflows.run", `/workflows/${workflowId}/people`);
 }
 
 export async function deleteWorkflowShare(
     workflowId: string,
     shareId: string,
 ): Promise<void> {
-    await apiRequest(`/workflows/${workflowId}/shares/${shareId}`, {
+    await apiRequest("workflows.run", `/workflows/${workflowId}/shares/${shareId}`, {
+        method: "DELETE",
+    });
+}
+
+export async function listQuickActions(
+    surface: QuickAction["surface"] = "app",
+    workspace?: string,
+): Promise<QuickAction[]> {
+    const params = new URLSearchParams({ surface });
+    if (workspace) params.set("workspace", workspace);
+    return apiRequest<QuickAction[]>("quick_actions.run", `/quick-actions?${params}`);
+}
+
+export async function createQuickAction(payload: {
+    workflow_id: string;
+    name: string;
+    prompt: string;
+    document_upload: boolean;
+    surface: QuickAction["surface"];
+    enabled?: boolean;
+    sort_order?: number;
+}): Promise<QuickAction> {
+    return apiRequest<QuickAction>("quick_actions.run", "/quick-actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function updateQuickAction(
+    quickActionId: string,
+    payload: Partial<
+        Pick<
+            QuickAction,
+            | "workflow_id"
+            | "name"
+            | "prompt"
+            | "document_upload"
+            | "surface"
+            | "enabled"
+            | "sort_order"
+        >
+    >,
+): Promise<QuickAction> {
+    return apiRequest<QuickAction>("quick_actions.run", `/quick-actions/${quickActionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function listWorkflowAddons(): Promise<WorkflowAddon[]> {
+    return apiRequest<WorkflowAddon[]>("workflows.import_addon", "/workflow-addons");
+}
+
+export async function getWorkflowAddon(
+    addonId: string,
+): Promise<WorkflowAddon> {
+    return apiRequest<WorkflowAddon>("workflows.import_addon", `/workflow-addons/${addonId}`);
+}
+
+export async function importWorkflowAddon(addonId: string): Promise<Workflow> {
+    return apiRequest<Workflow>("workflows.import_addon", `/workflow-addons/${addonId}/import`, {
+        method: "POST",
+    });
+}
+
+export async function listWorkflowAssets(
+    workflowId: string,
+): Promise<Document[]> {
+    return apiRequest<Document[]>("workflows.run", `/workflows/${workflowId}/assets`);
+}
+
+export async function copyDocumentsToWorkflowAssets(
+    workflowId: string,
+    documentIds: string[],
+): Promise<Document[]> {
+    return apiRequest<Document[]>(
+        "workflows.run", `/workflows/${workflowId}/assets/from-documents`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ document_ids: documentIds }),
+        },
+    );
+}
+
+export async function uploadWorkflowAssets(
+    workflowId: string,
+    files: UploadSessionInput[],
+    options?: UploadRequestOptions<Document>,
+): Promise<UploadOutcome<Document>[]> {
+    return uploadFilesWithSession<Document>({
+        purpose: "document_create",
+        destination: { scope: "workflow", workflow_id: workflowId },
+        files,
+        onProgress: options?.onProgress,
+        signal: options?.signal,
+    });
+}
+
+export function workflowAddonAssetDisplayUrl(
+    addonId: string,
+    assetId: string,
+): string {
+    return `${API_BASE}/workflow-addons/${encodeURIComponent(addonId)}/assets/${encodeURIComponent(assetId)}/display`;
+}
+
+export async function deleteWorkflowAsset(
+    workflowId: string,
+    assetId: string,
+): Promise<void> {
+    await apiRequest("workflows.run", `/workflows/${workflowId}/assets/${assetId}`, {
+        method: "DELETE",
+    });
+}
+
+export async function getGoogleWorkspaceStatus(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    workspace?: string,
+) {
+    return apiRequest<import("@mike/contracts").GoogleWorkspaceStatus>(
+        "google.workspace", connectorPath(`/user/integrations/${provider}`, workspace),
+    );
+}
+export async function startGoogleWorkspaceOAuth(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    workspace?: string,
+) {
+    return apiRequest<{ authorizationUrl: string }>(
+        "google.workspace", connectorPath(`/user/integrations/${provider}/oauth/start`, workspace),
+        { method: "POST" },
+    );
+}
+export async function cancelGoogleWorkspaceOAuth(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    state: string,
+    workspace?: string,
+) {
+    return apiRequest<void>(
+        "google.workspace", connectorPath(`/user/integrations/${provider}/oauth/cancel`, workspace),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state }),
+        },
+    );
+}
+export async function disconnectGoogleWorkspace(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    workspace?: string,
+) {
+    return apiRequest<void>(
+        "google.workspace", connectorPath(`/user/integrations/${provider}`, workspace),
+        { method: "DELETE" },
+    );
+}
+export async function updateGoogleWorkspaceSettings(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    settings: { enabled?: boolean; requireWriteApproval?: boolean; readOnly?: boolean },
+    workspace?: string,
+) {
+    return apiRequest<import("@mike/contracts").GoogleWorkspaceStatus>(
+        "google.workspace", connectorPath(`/user/integrations/${provider}`, workspace),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(settings),
+        },
+    );
+}
+export async function setGoogleWorkspaceToolEnabled(
+    provider: import("@mike/contracts").GoogleWorkspaceProvider,
+    toolName: string,
+    enabled: boolean,
+    workspace?: string,
+) {
+    return apiRequest<import("@mike/contracts").GoogleWorkspaceStatus>(
+        "google.workspace", connectorPath(
+            `/user/integrations/${provider}/tools/${encodeURIComponent(toolName)}`,
+            workspace,
+        ),
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Playbooks
+// ---------------------------------------------------------------------------
+
+export type PlaybookClauseUsage =
+    | "illustrative"
+    | "preferred"
+    | "verbatim"
+    | "accepted"
+    | "unacceptable";
+export interface PlaybookClause {
+    text: string;
+    usage: PlaybookClauseUsage;
+    sourceRefs: string[];
+}
+export interface PlaybookPosition {
+    name: string;
+    criteria: string;
+    sampleClauses: PlaybookClause[];
+}
+export interface PlaybookRule {
+    id: string;
+    name: string;
+    concept: string;
+    scope: "clause" | "agreement";
+    required: boolean;
+    guidance: string;
+    standard: PlaybookPosition | null;
+    fallbacks: PlaybookPosition[];
+    unacceptable: PlaybookPosition[];
+    conditions: string[];
+    actions: Array<{ scenario: string; instruction: string }>;
+    sourceRefs: string[];
+}
+export interface PlaybookTopic {
+    id: string;
+    name: string;
+    rules: PlaybookRule[];
+}
+export interface PlaybookContent {
+    name: string;
+    description: string;
+    representedParty: string;
+    documentTypes: string[];
+    jurisdictions: string[];
+    /** Rules outside a topic; absent on older saved playbooks. */
+    rules?: PlaybookRule[];
+    topics: PlaybookTopic[];
+}
+export interface Playbook {
+    id: string;
+    userId: string;
+    name: string;
+    description: string;
+    orgId: string | null;
+    visibility: "private" | "organization";
+    /** The caller's role: viewer (view and run), editor, or owner. */
+    role: "owner" | "editor" | "viewer";
+    isCreator: boolean;
+    /** Edit rules, details and sources: editor or owner. */
+    canEdit: boolean;
+    /** Share, change visibility and delete: owner. */
+    canManageAccess: boolean;
+    /** Who it is shared with; filled for its owners only. */
+    sharedWith: string[];
+    /** The creator's profile name and photo; null when they have not set one. */
+    creatorName: string | null;
+    creatorPhoto: string | null;
+    content: PlaybookContent;
+    sourceFilename: string | null;
+    importModel: string | null;
+    createdAt: string;
+    updatedAt: string;
+}
+export type PlaybookFindingStatus =
+    | "not_applicable"
+    | "acceptable"
+    | "needs_review"
+    | "unacceptable"
+    | "missing_required"
+    | "outside_scope";
+export interface PlaybookFinding {
+    id: string;
+    topicId: string | null;
+    ruleId: string | null;
+    ruleName: string;
+    status: PlaybookFindingStatus;
+    quote: string;
+    location: string;
+    analysis: string;
+    suggestedText: string;
+    /** For a missing clause: the end of the clause it was inserted after. */
+    insertAfter?: string;
+    /** The tracked change made in the reviewed Word document, if any. */
+    edit?: EditAnnotation | null;
+}
+export type PlaybookReviewScope = "full" | "issues";
+
+export interface PlaybookRun {
+    id: string;
+    playbookId: string;
+    model: string;
+    documentName: string | null;
+    /** The stored document reviewed, when it was one. */
+    documentId?: string | null;
+    /** The version holding the review's tracked changes, if it made any. */
+    editedVersionId?: string | null;
+    reviewMode: "strict" | "permissive";
+    /** "issues" reported only what needs attention. Absent on older runs. */
+    reviewScope?: PlaybookReviewScope;
+    status: string;
+    summary: string | null;
+    findings: PlaybookFinding[];
+    error: string | null;
+    startedAt: string;
+    completedAt: string | null;
+}
+export interface PlaybookConfiguration {
+    availableModelIds: string[];
+    defaultModel: string | null;
+}
+
+export async function getPlaybookConfiguration(
+    workspace?: string | null,
+): Promise<PlaybookConfiguration> {
+    return apiRequest(
+        "playbooks.save", `/playbooks/configuration${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
+    );
+}
+
+export async function listPlaybooks(
+    workspace?: string | null,
+): Promise<Playbook[]> {
+    return apiRequest(
+        "playbooks.save", `/playbooks${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
+    );
+}
+
+export async function getPlaybook(playbookId: string): Promise<Playbook> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}`);
+}
+
+/** The Word or PDF file a playbook was imported from, streamed for the viewer. */
+export function getPlaybookSourceUrl(playbookId: string): string {
+    return `${API_BASE}/playbooks/${encodeURIComponent(playbookId)}/source`;
+}
+
+/** A supplementary document: a copy the playbook keeps for its rules to cite. */
+export interface PlaybookSupplementarySource {
+    id: string;
+    filename: string;
+    fileType: "docx" | "pdf";
+    sizeBytes: number;
+    createdAt: string;
+}
+
+function playbookSourcesPath(playbookId: string): string {
+    return `/playbooks/${encodeURIComponent(playbookId)}/sources`;
+}
+
+export async function listPlaybookSources(
+    playbookId: string,
+): Promise<PlaybookSupplementarySource[]> {
+    return apiRequest("playbooks.import", playbookSourcesPath(playbookId));
+}
+
+export function getPlaybookSupplementaryFileUrl(
+    playbookId: string,
+    sourceId: string,
+): string {
+    return `${API_BASE}${playbookSourcesPath(playbookId)}/${encodeURIComponent(sourceId)}/file`;
+}
+
+/** Upload a .docx or .pdf straight to storage, then add it to the playbook. */
+export async function uploadPlaybookSource(
+    playbookId: string,
+    file: File,
+): Promise<PlaybookSupplementarySource> {
+    const staged = await apiRequest<{
+        uploadUrl: string;
+        storageKey: string;
+        contentType: string;
+    }>("playbooks.import", `${playbookSourcesPath(playbookId)}/upload-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, sizeBytes: file.size }),
+    });
+    const upload = await fetch(staged.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": staged.contentType },
+        body: file,
+    });
+    if (!upload.ok) {
+        throw new Error("The document could not be uploaded. Please try again.");
+    }
+    return apiRequest("playbooks.import", playbookSourcesPath(playbookId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storageKey: staged.storageKey, filename: file.name }),
+    });
+}
+
+/** Copy a document from the library or a project into the playbook. */
+export async function addPlaybookSourceFromDocument(
+    playbookId: string,
+    documentId: string,
+): Promise<PlaybookSupplementarySource> {
+    return apiRequest("playbooks.import", playbookSourcesPath(playbookId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ documentId }),
+    });
+}
+
+export async function deletePlaybookSource(
+    playbookId: string,
+    sourceId: string,
+): Promise<void> {
+    return apiRequest(
+        "playbooks.import", `${playbookSourcesPath(playbookId)}/${encodeURIComponent(sourceId)}`,
+        { method: "DELETE" },
+    );
+}
+
+/**
+ * Start a playbook with no Word source. The editor can author one by hand, so
+ * an import is not the only way to get a first playbook.
+ */
+export type NewPlaybookDetails = Partial<
+    Pick<
+        PlaybookContent,
+        | "name"
+        | "description"
+        | "representedParty"
+        | "documentTypes"
+        | "jurisdictions"
+    > &
+        Pick<Playbook, "visibility">
+>;
+
+export async function createPlaybook(
+    details: NewPlaybookDetails = {},
+    workspace?: string | null,
+): Promise<Playbook> {
+    const name = details.name?.trim();
+    return apiRequest("playbooks.save", "/playbooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            ...details,
+            name: name || undefined,
+            ...(workspace ? { workspace } : {}),
+        }),
+    });
+}
+
+/** An import compiling on the server, which the page follows by polling. */
+export interface PlaybookImport {
+    id: string;
+    status: "running" | "completed" | "failed";
+    stage: string;
+    error: string | null;
+    filename: string;
+    name: string | null;
+    /** The playbook being replaced, or the one created once completed. */
+    playbookId: string | null;
+    startedAt: string;
+    completedAt: string | null;
+}
+
+/**
+ * Starts compiling a playbook and returns the running import at once; the
+ * compile continues on the server whether or not the page stays open. An
+ * upload goes straight to object storage under a signed URL, then the API
+ * compiles it from that key, so the API never receives the file body.
+ */
+export async function startPlaybookImport(
+    /** An upload, or a document already in the caller's files. */
+    source: File | { documentId: string },
+    model: string,
+    name?: string,
+    /** Replace this playbook's content rather than create a new playbook. */
+    playbookId?: string,
+    workspace?: string | null,
+): Promise<PlaybookImport> {
+    const options = {
+        model,
+        ...(name?.trim() ? { name: name.trim() } : {}),
+        ...(playbookId ? { playbookId } : {}),
+        ...(workspace ? { workspace } : {}),
+    };
+    if (!(source instanceof File)) {
+        return apiRequest<PlaybookImport>("playbooks.import", "/playbooks/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ documentId: source.documentId, ...options }),
+        });
+    }
+    const file = source;
+    const staged = await apiRequest<{
+        uploadUrl: string;
+        storageKey: string;
+        contentType: string;
+    }>("playbooks.import", "/playbooks/import/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, sizeBytes: file.size }),
+    });
+
+    const upload = await fetch(staged.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": staged.contentType },
+        body: file,
+    });
+    if (!upload.ok) {
+        throw new Error("The playbook could not be uploaded. Please try again.");
+    }
+
+    return apiRequest<PlaybookImport>("playbooks.import", "/playbooks/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            storageKey: staged.storageKey,
+            filename: file.name,
+            ...options,
+        }),
+    });
+}
+
+export async function getPlaybookImport(
+    importId: string,
+): Promise<PlaybookImport> {
+    return apiRequest("playbooks.import", `/playbooks/imports/${encodeURIComponent(importId)}`);
+}
+
+/** The caller's imports still compiling in the workspace. */
+export async function listRunningPlaybookImports(
+    workspace?: string | null,
+): Promise<PlaybookImport[]> {
+    return apiRequest(
+        "playbooks.import", `/playbooks/imports${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`,
+    );
+}
+
+export async function updatePlaybook(
+    playbookId: string,
+    content: PlaybookContent,
+    /** Sharing has its own calls (sharePlaybook); only visibility rides along. */
+    access?: Pick<Playbook, "visibility">,
+): Promise<Playbook> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, ...access }),
+    });
+}
+
+/** Who can open a playbook, in the roster shape the people dialog reads. */
+export async function getPlaybookPeople(
+    playbookId: string,
+): Promise<ProjectPeople> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}/people`);
+}
+
+export interface PlaybookShare {
+    /** The grant's id; a member's user id for an organization's playbook. */
+    id: string;
+    user_id?: string;
+    shared_with_email: string;
+    display_name?: string | null;
+    role: AccessAssignmentRole;
+}
+
+/** The grants themselves, for the playbook's owners. */
+export async function listPlaybookShares(
+    playbookId: string,
+): Promise<PlaybookShare[]> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}/shares`);
+}
+
+export async function sharePlaybook(
+    playbookId: string,
+    payload: { emails: string[]; role: AccessAssignmentRole },
+): Promise<void> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function revokePlaybookShare(
+    playbookId: string,
+    shareId: string,
+): Promise<void> {
+    return apiRequest(
+        "playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}/shares/${encodeURIComponent(shareId)}`,
+        { method: "DELETE" },
+    );
+}
+
+/**
+ * Starts a review. It runs on the server apart from this request, so the run
+ * comes back still running; its status says when it has finished.
+ */
+export async function reviewDocumentWithPlaybook(
+    playbookId: string,
+    payload: {
+        /** Text to review; a stored Word document is read by the server. */
+        documentText?: string;
+        documentName?: string;
+        /** A stored document: a Word document also gets tracked changes. */
+        documentId?: string;
+        instructions?: string;
+        model: string;
+        reviewMode: "strict" | "permissive";
+        reviewScope?: PlaybookReviewScope;
+    },
+): Promise<PlaybookRun> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function listPlaybookRuns(
+    playbookId: string,
+): Promise<PlaybookRun[]> {
+    return apiRequest("playbooks.review", `/playbooks/${encodeURIComponent(playbookId)}/runs`);
+}
+
+/** A run listed across playbooks, named after the playbook it reviewed. */
+export type PlaybookRunListItem = PlaybookRun & { playbookName: string };
+
+/** The caller's runs across the playbooks they can open in a workspace. */
+export async function listAllPlaybookRuns(
+    workspace?: string | null,
+): Promise<PlaybookRunListItem[]> {
+    const query = workspace
+        ? `?workspace=${encodeURIComponent(workspace)}`
+        : "";
+    return apiRequest("playbooks.review", `/playbooks/runs${query}`);
+}
+
+/** Deletes one of the caller's runs; one still running is refused. */
+export async function deletePlaybookRun(runId: string): Promise<void> {
+    return apiRequest("playbooks.review", `/playbooks/runs/${encodeURIComponent(runId)}`, {
+        method: "DELETE",
+    });
+}
+
+/** A run as the sidebar's History lists it. */
+export interface PlaybookRunHistoryItem {
+    id: string;
+    playbookId: string;
+    playbookName: string;
+    documentName: string | null;
+    status: string;
+    error: string | null;
+    startedAt: string;
+    completedAt: string | null;
+}
+
+/** A page of the caller's runs, newest first, for the sidebar's History. */
+export async function listPlaybookRunHistory(options: {
+    workspace?: string | null;
+    /** The `startedAt` of the last run already read. */
+    before?: string;
+    limit?: number;
+    signal?: AbortSignal;
+}): Promise<PlaybookRunHistoryItem[]> {
+    const params = new URLSearchParams();
+    if (options.workspace) params.set("workspace", options.workspace);
+    if (options.before) params.set("before", options.before);
+    if (options.limit) params.set("limit", String(options.limit));
+    const query = params.toString();
+    return apiRequest("playbooks.review", `/playbooks/runs/history${query ? `?${query}` : ""}`, {
+        signal: options.signal,
+    });
+}
+
+export interface PlaybookRunStatus {
+    id: string;
+    status: string;
+    completedAt: string | null;
+}
+
+/** Small status snapshots of the caller's runs, for polling running ones. */
+export async function getPlaybookRunStatuses(
+    ids: string[],
+    signal?: AbortSignal,
+): Promise<PlaybookRunStatus[]> {
+    const params = new URLSearchParams({ ids: ids.join(",") });
+    return apiRequest("playbooks.review", `/playbooks/runs/status?${params}`, { signal });
+}
+
+export async function deletePlaybook(playbookId: string): Promise<void> {
+    return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}`, {
         method: "DELETE",
     });
 }

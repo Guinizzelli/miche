@@ -18,7 +18,6 @@ import {
     X,
 } from "lucide-react";
 import type { DocxAnalysisTemplate, FlowConfig, FlowStep, FlowStepType, HtmlTemplateDocument, MikeProject } from "@/app/components/shared/types";
-import { DICTS, type I18nKey, type Locale } from "@/app/i18n/dictionaries";
 import {
     applyWorkflowPipelexModels,
     auditWorkflowPipelexModels,
@@ -36,8 +35,9 @@ import {
     uploadProjectDocument,
     type PipelexModelAuditItem,
 } from "@/app/lib/mikeApi";
-import { ModelToggle, MODELS, DEFAULT_MODEL_ID } from "@/app/components/assistant/ModelToggle";
-import { useUserProfile } from "@/contexts/UserProfileContext";
+import { ModelToggle } from "@/app/components/assistant/ModelToggle";
+import { MODELS } from "@mike/client";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { buildFlowGraph, flowBranchChildren } from "./flowGraph";
 
 const DEFAULT_PROMPT_MODEL_ID = "gpt-6.1-sol";
@@ -136,18 +136,25 @@ const HTML_ZONE_FORMATS = [
     { value: "footer", label: "Footer" },
 ] as const;
 
-function currentLocale(): Locale {
-    if (typeof window === "undefined") return "en";
-    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (stored === "fr" || stored === "en") return stored;
-    const lang = (navigator.language || "").toLowerCase();
-    return lang.startsWith("fr") ? "fr" : "en";
+function tr(key: string): string {
+    const labels: Record<string, string> = {
+        "flow.step.documents": "Documents", "flow.step.selection": "Choix", "flow.step.condition": "Condition",
+        "flow.step.prompt": "Prompt IA", "flow.step.response": "Résultat", "flow.subtitle.documents": "Documents sélectionnés",
+        "flow.subtitle.selection_default": "Choisir une option", "flow.subtitle.prompt_default": "Instructions du bloc",
+        "flow.intent.documents": "Source", "flow.intent.selection": "Choix utilisateur", "flow.intent.condition": "Condition",
+        "flow.intent.prompt": "Génération IA", "flow.intent.response": "Résultat", "flow.tag.variable": "Variable",
+        "flow.tag.output": "Sortie", "flow.tag.shows": "Affiche", "flow.canvas.title": "Canvas",
+        "flow.canvas.hint": "Construisez votre workflow", "flow.canvas.reset_view": "Recentrer",
+        "flow.toolbar.add_selection": "Ajouter un choix", "flow.toolbar.condition": "Ajouter une condition",
+        "flow.toolbar.add_prompt": "Ajouter un prompt", "flow.toolbar.add_response": "Ajouter un résultat",
+        "flow.menu.modify": "Modifier", "flow.edit.title": "Titre", "flow.edit.question": "Question",
+        "flow.edit.choices_comma": "Choix séparés par des virgules", "flow.ui.true_branch": "Si vrai",
+        "flow.ui.false_branch": "Si faux",
+    };
+    return labels[key] ?? key.split(".").pop()?.replaceAll("_", " ") ?? key;
 }
 
-function tr(key: I18nKey): string {
-    const locale = currentLocale();
-    return DICTS[locale][key] ?? DICTS.en[key] ?? String(key);
-}
+const DEFAULT_MODEL_ID = "gpt-6.1-sol";
 
 function makeId(prefix: string) {
     return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -1897,19 +1904,19 @@ Regles obligatoires :
 
     return (
         <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col gap-3">
                 <div>
                     <p className="text-sm font-semibold text-gray-800">{tr("flow.canvas.title")}</p>
                     <p className="text-xs text-gray-500">{tr("flow.canvas.hint")}</p>
                 </div>
-                <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setViewport((v) => ({ ...v, scale: Math.max(MIN_SCALE, v.scale - 0.1) }))} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" aria-label="Zoom arrière" title="Zoom arrière" onClick={() => setViewport((v) => ({ ...v, scale: Math.max(MIN_SCALE, v.scale - 0.1) }))} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gray-200 text-xs text-gray-700 hover:bg-gray-50">
                         <Minus className="h-3.5 w-3.5" />
                     </button>
-                    <button type="button" onClick={() => setViewport({ x: 0, y: 0, scale: 1 })} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                    <button type="button" onClick={() => setViewport({ x: 0, y: 0, scale: 1 })} className="inline-flex h-8 shrink-0 items-center rounded-md border border-gray-200 px-2.5 text-xs text-gray-700 hover:bg-gray-50">
                         {tr("flow.canvas.reset_view")}
                     </button>
-                    <button type="button" onClick={() => setViewport((v) => ({ ...v, scale: Math.min(MAX_SCALE, v.scale + 0.1) }))} className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">
+                    <button type="button" aria-label="Zoom avant" title="Zoom avant" onClick={() => setViewport((v) => ({ ...v, scale: Math.min(MAX_SCALE, v.scale + 0.1) }))} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-gray-200 text-xs text-gray-700 hover:bg-gray-50">
                         <Plus className="h-3.5 w-3.5" />
                     </button>
                     {workflowId && (
@@ -2849,7 +2856,6 @@ Regles obligatoires :
                                                                 })
                                                             }
                                                             apiKeys={profile?.apiKeys}
-                                                            disabled={readOnly}
                                                         />
                                                         {editing.config?.model && editing.config.model !== DEFAULT_PROMPT_MODEL_ID ? (
                                                             <button

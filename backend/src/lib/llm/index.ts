@@ -1,11 +1,4 @@
-import { streamClaude, completeClaudeText } from "./claude";
-import { streamGemini, completeGeminiText } from "./gemini";
-import { streamOpenAI, completeOpenAIText } from "./openai";
-import {
-    streamOpenCompatible,
-    completeOpenCompatibleText,
-} from "./openCompatible";
-import { providerForModel } from "./models";
+import { completeWithProvider, completeWithProviderUsage, streamWithProvider } from "./providers";
 import type { StreamChatParams, StreamChatResult, UserApiKeys } from "./types";
 
 export * from "./types";
@@ -14,13 +7,7 @@ export * from "./models";
 export async function streamChatWithTools(
     params: StreamChatParams,
 ): Promise<StreamChatResult> {
-    const provider = providerForModel(params.model);
-    if (provider === "claude") return streamClaude(params);
-    if (provider === "openai") return streamOpenAI(params);
-    if (provider === "minimax" || provider === "deepseek") {
-        return streamOpenCompatible(provider, params);
-    }
-    return streamGemini(params);
+    return streamWithProvider(params);
 }
 
 export async function completeText(params: {
@@ -28,13 +15,22 @@ export async function completeText(params: {
     systemPrompt?: string;
     user: string;
     maxTokens?: number;
+    abortSignal?: AbortSignal;
     apiKeys?: UserApiKeys;
 }): Promise<string> {
-    const provider = providerForModel(params.model);
-    if (provider === "claude") return completeClaudeText(params);
-    if (provider === "openai") return completeOpenAIText(params);
-    if (provider === "minimax" || provider === "deepseek") {
-        return completeOpenCompatibleText(provider, params);
-    }
-    return completeGeminiText(params);
+    return completeWithProvider(params);
+}
+
+export async function completeTextWithUsage(params: {
+    model: string;
+    systemPrompt?: string;
+    user: string;
+    maxTokens?: number;
+    abortSignal?: AbortSignal;
+    apiKeys?: UserApiKeys;
+}): Promise<{
+    text: string;
+    usage: { inputTokens: number | null; outputTokens: number | null };
+}> {
+    return completeWithProviderUsage(params);
 }

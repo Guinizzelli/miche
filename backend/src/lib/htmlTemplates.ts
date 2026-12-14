@@ -1,8 +1,6 @@
-import crypto from "crypto";
 import { checkProjectAccess } from "./access";
-import { buildDownloadUrl } from "./downloadTokens";
 import { loadActiveVersion } from "./documentVersions";
-import { downloadFile, generatedDocKey, uploadFile } from "./storage";
+import { downloadFile } from "./storage";
 import type { createServerSupabase } from "./supabase";
 
 type Db = ReturnType<typeof createServerSupabase>;
@@ -623,73 +621,14 @@ function safeHtmlFilename(title: string): string {
   return stem.toLowerCase().endsWith(".html") ? stem : `${stem}.html`;
 }
 
-export async function saveRenderedHtmlDocument(params: {
-  db: Db;
-  userId: string;
-  projectId: string | null;
-  html: string;
-  outputTitle?: string | null;
-}): Promise<GeneratedWorkflowHtml> {
-  const filename = safeHtmlFilename(params.outputTitle || "Rendu Canvas HTML");
-  const content = Buffer.from(params.html, "utf8");
-  const documentId = crypto.randomUUID();
-  const storagePath = generatedDocKey(params.userId, documentId.replace(/-/g, ""), filename);
-  await uploadFile(
-    storagePath,
-    content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength) as ArrayBuffer,
-    "text/html; charset=utf-8",
-  );
-
-  const { data: doc, error: docErr } = await params.db
-    .from("documents")
-    .insert({
-      id: documentId,
-      project_id: params.projectId,
-      filename,
-      file_type: "html",
-      user_id: params.userId,
-      size_bytes: content.byteLength,
-      status: "ready",
-    })
-    .select("id")
-    .single();
-  if (docErr || !doc?.id) throw new Error(docErr?.message || "Failed to create HTML document.");
-
-  const { data: version, error: versionErr } = await params.db
-    .from("document_versions")
-    .insert({
-      document_id: doc.id,
-      version_number: 1,
-      storage_path: storagePath,
-      source: "generated",
-      display_name: filename,
-    })
-    .select("id, version_number")
-    .single();
-  if (versionErr || !version?.id) throw new Error(versionErr?.message || "Failed to create HTML document version.");
-
-  await params.db.from("documents").update({ current_version_id: version.id }).eq("id", doc.id);
-
-  return {
-    filename,
-    html: params.html,
-    document_id: doc.id as string,
-    version_id: version.id as string,
-    version_number: (version.version_number as number | null) ?? 1,
-    download_url: buildDownloadUrl(storagePath, filename),
-  };
-}
-
 export async function renderHtmlTemplateForProject(params: {
   db: Db;
   userId: string;
   userEmail?: string | null;
   projectId: string;
-  outputProjectId?: string | null;
   templateDocumentId: string;
   data: unknown;
   outputTitle?: string | null;
-  saveToProject?: boolean;
   disabledZoneIds?: string[];
 }): Promise<GeneratedWorkflowHtml & { variables: HtmlTemplateVariables }> {
   const template = await loadHtmlTemplateDocument({
@@ -701,19 +640,9 @@ export async function renderHtmlTemplateForProject(params: {
   });
   const rendered = renderHtmlTemplate(template.html, withDisabledZones(params.data, params.disabledZoneIds));
   const outputTitle = params.outputTitle || template.filename.replace(/\.html$/i, " - rendu");
-  if (params.saveToProject === false) {
-    return {
-      filename: safeHtmlFilename(outputTitle),
-      html: rendered.html,
-      variables: rendered.variables,
-    };
-  }
-  const saved = await saveRenderedHtmlDocument({
-    db: params.db,
-    userId: params.userId,
-    projectId: params.outputProjectId === undefined ? params.projectId : params.outputProjectId,
+  return {
+    filename: safeHtmlFilename(outputTitle),
     html: rendered.html,
-    outputTitle,
-  });
-  return { ...saved, variables: rendered.variables };
+    variables: rendered.variables,
+  };
 }

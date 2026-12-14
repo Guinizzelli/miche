@@ -1,0 +1,8 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Analyse les caractéristiques stylistiques du texte ci-dessous selon les 28 dimensions de StylePrism.\n\nL1 — Fréquence et préférences lexicales\nL2 — Emploi et évitement des mots-outils\nL3 — Lexique spécialisé\nL4 — Intensificateurs et modificateurs\nL5 — Modalisation et atténuation\nS1 — Longueur et complexité des phrases\nS2 — Voix active et passive\nS3 — Coordination et subordination\nS4 — Ponctuation\nS5 — Énumérations\nP1 — Niveau de formalité\nP2 — Stratégies de politesse\nP3 — Rapport au destinataire\nP4 — Langage figuré\nP5 — Certitude et engagement énonciatif\nO1 — Structure des paragraphes\nO2 — Répartition des fonctions rhétoriques\nO3 — Construction argumentative\nO4 — Intitulés et organisation des sections\nD1 — Expressions de transition\nD2 — Procédés d'ouverture\nD3 — Procédés de clôture\nD4 — Densité des références\nF1 — Structure visuelle\nF2 — Densité et segmentation des paragraphes\nF3 — Emphase visuelle et capitalisation\nX1 — Adaptation du style selon la tâche\nX2 — Intrication du contenu et du style\n\nPour chaque dimension, indique les observations précises, les courts extraits qui les étayent, les éventuelles habitudes à éviter lorsqu’elles sont justifiées par le texte, et distingue les observations des hypothèses sur le style de l’auteur. Ne transforme pas une occurrence isolée en règle générale. Si une dimension n’est pas observable à partir de ce texte seul (notamment X1 et X2), indique-le explicitement. N’invente pas de preuves. Réponds en français, en conservant les identifiants des critères.\n\n<texte>\n{{text}}\n</texte>"
+    }
+  ]
+}

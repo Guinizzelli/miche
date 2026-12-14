@@ -1,0 +1,31 @@
+{
+  "prompts": [
+    {
+      "id": "musicalite",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Analyse en profondeur la matérialité sonore et le rythme potentiel du texte français, tel qu’il peut être perçu en lecture silencieuse ou orale.\n\nÉtudie les assonances, allitérations, échos entre mots proches ou éloignés, répétitions de syllabes, enchaînements, alternances de sonorités et groupes rythmiques. Examine les variations de cadence à l’échelle de la phrase et du paragraphe, les pauses suggérées par la syntaxe et la ponctuation, ainsi que les ruptures. Repère les passages où les sonorités paraissent significatives et ceux où elles restent neutres, heurtées ou secondaires. Ne traite pas la musicalité comme une qualité à maximiser ni comme un procédé nécessaire partout. Utilise les données phonétiques fournies comme aide factuelle, signale leurs ambiguïtés éventuelles (liaisons, e caduc, variantes de prononciation), et ne déduis pas une intonation ou des durées réelles d’un texte écrit. Si les données sont incomplètes, indique les limites plutôt que d’inventer des mesures.\n\nAppuie chaque observation significative sur un court extrait localisable. Distingue les faits observables, leur effet stylistique plausible et les hypothèses à vérifier sur d’autres textes de l’auteur. Précise, lorsque les éléments le permettent, les conditions d’apparition, l’intensité et les contre-exemples. N’attribue pas systématiquement une intention à l’auteur. Ne transforme pas une occurrence isolée en règle générale. Ne propose pas d’embellir le texte : cherche à comprendre ses choix réels, y compris leur absence ou leur irrégularité. Réponds en français.\n\n<texte>\n{{text}}\n</texte>\n\n<donnees_phonetiques>\n{{phonetic_data}}\n</donnees_phonetiques>"
+        }
+      ]
+    },
+    {
+      "id": "finesse_lexicale",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Analyse les choix lexicaux fins de ce texte français en partant des formulations concrètes. Examine les mots et locutions dont le choix paraît significatif : rareté relative, registre, connotations, précision, coloration littéraire, archaïsme éventuel, périphrases, collocations et nuances apportées par les modificateurs. Compare, quand cela éclaire le choix, une formulation originale à une alternative plausible qui conserve autant que possible le sens, et explique exactement ce qui change sur le plan stylistique. Ne confonds pas vocabulaire lié au sujet et préférence d’auteur ; ne suppose pas qu’un mot rare est préférable ni qu’une formulation simple est un défaut. Si la rareté n’est pas mesurée, présente-la comme une appréciation qualitative.\n\nAppuie chaque observation significative sur un court extrait localisable. Distingue les faits observables, leur effet stylistique plausible et les hypothèses à vérifier sur d’autres textes de l’auteur. Précise, lorsque les éléments le permettent, les conditions d’apparition, l’intensité et les contre-exemples. N’attribue pas systématiquement une intention à l’auteur. Ne transforme pas une occurrence isolée en règle générale. Ne propose pas d’embellir le texte : cherche à comprendre ses choix réels, y compris leur absence ou leur irrégularité. Réponds en français.\n\n<texte>\n{{text}}\n</texte>"
+        }
+      ]
+    },
+    {
+      "id": "interactions_stylistiques",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Analyse les interactions entre les choix stylistiques de ce texte français. Recherche les passages où le lexique, la syntaxe, les temps verbaux, l’ordre des mots, la ponctuation, les sonorités, le rythme ou la rhétorique produisent ensemble un effet que leurs éléments pris isolément n’expliquent pas. Pars des formulations concrètes plutôt que d’une liste de figures. Lorsque cela est pertinent, compare une variante qui modifie un seul élément, puis éventuellement plusieurs, en préservant autant que possible le sens ; explique ce qui est perdu, conservé ou modifié et les éventuels arbitrages entre procédés. Ne présume pas que tous les choix interagissent ni que chaque combinaison doit être reproduite partout. Les données phonétiques, lorsqu’elles sont disponibles, peuvent étayer les observations sonores ; signale les limites des données.\n\nAppuie chaque observation significative sur un court extrait localisable. Distingue les faits observables, leur effet stylistique plausible et les hypothèses à vérifier sur d’autres textes de l’auteur. Précise, lorsque les éléments le permettent, les conditions d’apparition, l’intensité et les contre-exemples. N’attribue pas systématiquement une intention à l’auteur. Ne transforme pas une occurrence isolée en règle générale. Ne propose pas d’embellir le texte : cherche à comprendre ses choix réels, y compris leur absence ou leur irrégularité. Réponds en français.\n\n<texte>\n{{text}}\n</texte>\n\n<donnees_phonetiques>\n{{phonetic_data}}\n</donnees_phonetiques>"
+        }
+      ]
+    }
+  ]
+}
