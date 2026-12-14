@@ -1569,6 +1569,7 @@ create table if not exists public.workflows (
   type text not null,
   prompt_md text,
   columns_config jsonb,
+  flow_config jsonb,
   language text default 'English',
   practice text default 'General Transactions',
   jurisdictions text[] default array['General']::text[],

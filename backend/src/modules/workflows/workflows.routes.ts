@@ -236,12 +236,14 @@ workflowsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     metadata,
     skill_md,
     columns_config,
+    flow_config,
     org_id,
     visibility,
   } = req.body as {
     metadata?: Partial<WorkflowMetadata>;
     skill_md?: string;
     columns_config?: unknown;
+    flow_config?: unknown;
     org_id?: unknown;
     visibility?: unknown;
   };
@@ -261,6 +263,7 @@ workflowsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     type,
     skill_md,
     columns_config,
+    flow_config,
     metadata,
     org_id,
     visibility,

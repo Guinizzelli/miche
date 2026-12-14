@@ -17,6 +17,7 @@ Website: [mikeoss.com](https://mikeoss.com)
 - Chat with legal documents and open matters
 - Review documents and apply suggested edits
 - Run reusable assistant and tabular-review workflows
+- Optionally check Pipelex/MTHDS runtime readiness for Canvas integrations
 - Organize projects, folders, and a document library
 - Verify citations and research US case law with CourtListener
 - Work from Microsoft Word with the task-pane add-in
@@ -67,6 +68,11 @@ See "Stop and clean up" in `docs/local-development.md`.
 The bundled credentials and infrastructure are intended for local development
 only. See [Local development](docs/local-development.md) for service endpoints,
 authentication behavior, Ollama setup, and first-run guidance.
+
+Pipelex is an optional runtime. Standard Mike deployments do not need the
+Pipelex CLI; deployments that enable Canvas can set `PIPELEX_ENABLED=true` and
+`PIPELEX_BIN` in `backend/.env` after installing the CLI in the backend runtime.
+See [Pipelex Canvas](docs/pipelex-canvas.md) for setup and capability status.
 
 ### Deploy on Vercel
 

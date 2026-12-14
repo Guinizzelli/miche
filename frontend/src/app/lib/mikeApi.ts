@@ -3887,6 +3887,33 @@ export async function getWorkflow(workflowId: string): Promise<Workflow> {
     return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`);
 }
 
+export interface PipelexRuntimeStatus {
+    enabled: boolean;
+    state: "disabled" | "ready" | "unavailable";
+    version: string | null;
+    detail: string | null;
+}
+
+export async function getPipelexRuntimeStatus(): Promise<PipelexRuntimeStatus> {
+    return apiRequest<PipelexRuntimeStatus>("workflows.run", "/pipelex/status");
+}
+
+export interface PipelexValidationResult {
+    ok: boolean;
+    stdout: string;
+    stderr: string;
+    detail: string | null;
+    runtime_state?: "disabled" | "unavailable";
+}
+
+export async function validatePipelexBundle(method: string): Promise<PipelexValidationResult> {
+    return apiRequest<PipelexValidationResult>("workflows.run", "/pipelex/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method }),
+    });
+}
+
 export async function createWorkflow(payload: {
     metadata: {
         title: string;
@@ -3897,6 +3924,7 @@ export async function createWorkflow(payload: {
     };
     skill_md?: string;
     columns_config?: { index: number; name: string; prompt: string }[];
+    flow_config?: { version: 1; steps: Array<Record<string, unknown>>; [key: string]: unknown } | null;
     org_id?: string;
     visibility?: ContentVisibility;
 }): Promise<Workflow> {
@@ -3918,6 +3946,7 @@ export async function updateWorkflow(
         };
         skill_md?: string;
         columns_config?: { index: number; name: string; prompt: string }[];
+        flow_config?: { version: 1; steps: Array<Record<string, unknown>>; [key: string]: unknown } | null;
         visibility?: ContentVisibility;
     },
 ): Promise<Workflow> {

@@ -17,6 +17,38 @@ const inserted = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("createWorkflow visibility", () => {
+    it("persists a valid Canvas flow on an assistant workflow", async () => {
+        const flow_config = {
+            version: 1 as const,
+            steps: [{ id: "draft", type: "prompt" }],
+            pipelex_mthds: 'domain = "mike_canvas"',
+        };
+        const fake = scriptedDb([
+            {
+                table: "workflows",
+                op: "insert",
+                data: inserted({ flow_config }),
+            },
+        ]);
+        const result = await createWorkflow(fake.db, { ...base, flow_config });
+
+        expect(fake.calls[0].payload).toMatchObject({ flow_config });
+        expect(result).toMatchObject({ ok: true, workflow: { flow_config } });
+        fake.done();
+    });
+
+    it("rejects Canvas flow data on tabular workflows", async () => {
+        const fake = scriptedDb([]);
+        await expect(
+            createWorkflow(fake.db, {
+                ...base,
+                type: "tabular",
+                flow_config: { version: 1, steps: [] },
+            }),
+        ).resolves.toMatchObject({ ok: false, kind: "validation" });
+        fake.done();
+    });
+
     it("creates an organization's workflow private by default", async () => {
         const fake = scriptedDb([
             { table: "org_members", data: { role: "member" } },
@@ -140,6 +172,30 @@ describe("updateWorkflow visibility", () => {
 
         expect(result).toMatchObject({ ok: true });
         expect(fake.calls[3].payload).toEqual({ visibility: "private" });
+        fake.done();
+    });
+
+    it("updates a Canvas config through the existing workflow access check", async () => {
+        const flow_config = { version: 1, steps: [{ id: "draft", type: "prompt" }] };
+        const fake = scriptedDb([
+            { table: "workflows", data: workflowRow },
+            { table: "workflows", data: workflowRow },
+            { table: "org_members", data: { role: "owner" } },
+            {
+                table: "workflows",
+                op: "update",
+                data: { ...workflowRow, flow_config },
+            },
+        ]);
+        const result = await updateWorkflow(fake.db, {
+            workflowId: "w1",
+            userId: "principal",
+            userEmail: "principal@firm.example",
+            body: { flow_config },
+        });
+
+        expect(result).toMatchObject({ ok: true, body: { flow_config } });
+        expect(fake.calls[3].payload).toEqual({ flow_config });
         fake.done();
     });
 

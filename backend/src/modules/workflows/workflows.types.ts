@@ -1,5 +1,6 @@
 // workflows types — implementation behind the module facade.
 import { type ProjectRole } from "../../lib/permissions";
+import { type CanvasFlowConfig } from "./workflows.flowConfig";
 
 // Unexpected data-access failures travel back to the route as the raw error
 // object. The route logs it and answers with the opaque internal-error body
@@ -19,6 +20,7 @@ export type WorkflowRecord = {
   type?: string;
   prompt_md?: string | null;
   columns_config?: unknown;
+  flow_config?: CanvasFlowConfig | null;
   language?: string | null;
   version?: string | null;
   practice?: string | null;

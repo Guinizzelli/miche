@@ -841,6 +841,7 @@ export interface Workflow {
   };
   skill_md: string | null;
   columns_config: ColumnConfig[] | null;
+  flow_config?: { version: 1; steps: Array<Record<string, unknown>>; [key: string]: unknown } | null;
   is_system: boolean;
   is_default?: boolean;
   default_key?: string | null;

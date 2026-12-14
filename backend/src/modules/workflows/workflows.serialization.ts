@@ -92,6 +92,7 @@ export function withDatabaseWorkflowSummary(workflow: WorkflowRecord) {
     // List pages only need metadata. The detail route loads the full content.
     skill_md: null,
     columns_config: null,
+    flow_config: null,
   };
 }
 

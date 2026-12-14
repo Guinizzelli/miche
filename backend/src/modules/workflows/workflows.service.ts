@@ -29,6 +29,10 @@ export {
   submitOpenSourceWorkflow,
 } from "./workflows.submissions";
 export {
+  type CanvasFlowConfig,
+  validateCanvasFlowConfig,
+} from "./workflows.flowConfig";
+export {
   type WorkflowAssetFailure,
   parseAssetDocumentIds,
   listWorkflowAssets,

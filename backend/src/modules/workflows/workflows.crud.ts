@@ -13,6 +13,7 @@ import { normalizeOptionalString, normalizeJurisdictions, withWorkflowAccess, wi
 import { resolveWorkflowAccess, resolveCreatorScopedWorkflow } from "./workflows.access";
 
 import { getLatestOpenSourceSubmission } from "./workflows.submissions";
+import { validateCanvasFlowConfig } from "./workflows.flowConfig";
 
 export type CreateWorkflowResult =
   | { ok: true; workflow: Record<string, unknown> }
@@ -27,6 +28,7 @@ export async function createWorkflow(
     type: WorkflowType;
     skill_md?: string;
     columns_config?: unknown;
+    flow_config?: unknown;
     metadata?: Partial<WorkflowMetadata>;
     org_id?: unknown;
     visibility?: unknown;
@@ -38,6 +40,7 @@ export async function createWorkflow(
     type,
     skill_md,
     columns_config,
+    flow_config,
     metadata,
     org_id,
   } = params;
@@ -73,6 +76,15 @@ export async function createWorkflow(
       kind: "validation",
       detail: requestedVisibility.detail,
     };
+  const validatedFlowConfig = validateCanvasFlowConfig(flow_config);
+  if (!validatedFlowConfig.ok)
+    return { ok: false, kind: "validation", detail: validatedFlowConfig.detail };
+  if (validatedFlowConfig.value && type !== "assistant")
+    return {
+      ok: false,
+      kind: "validation",
+      detail: "Canvas flow_config is only supported on assistant workflows",
+    };
   devLog("[workflows/create] request", {
     userId,
     title: title.trim(),
@@ -94,6 +106,7 @@ export async function createWorkflow(
       type,
       prompt_md: skill_md ?? null,
       columns_config: columns_config ?? null,
+      flow_config: validatedFlowConfig.value,
       language:
         normalizeOptionalString(metadata?.language) ??
         DEFAULT_WORKFLOW_LANGUAGE,
@@ -164,6 +177,7 @@ export async function updateWorkflow(
       metadata?: Partial<WorkflowMetadata>;
       skill_md?: unknown;
       columns_config?: unknown;
+      flow_config?: unknown;
       visibility?: unknown;
     };
   },
@@ -171,10 +185,19 @@ export async function updateWorkflow(
   const { workflowId, userId, userEmail, body } = params;
   const updates: Record<string, unknown> = {};
   const metadata = body.metadata;
+  let flowConfigUpdate: unknown;
+  let shouldUpdateFlowConfig = false;
   if (metadata?.title != null) updates.title = metadata.title;
   if (body.skill_md != null) updates.prompt_md = body.skill_md;
   if (body.columns_config != null)
     updates.columns_config = body.columns_config;
+  if (Object.prototype.hasOwnProperty.call(body, "flow_config")) {
+    const validatedFlowConfig = validateCanvasFlowConfig(body.flow_config);
+    if (!validatedFlowConfig.ok)
+      return { ok: false, kind: "validation", detail: validatedFlowConfig.detail };
+    flowConfigUpdate = validatedFlowConfig.value;
+    shouldUpdateFlowConfig = true;
+  }
   if (metadata && "language" in metadata)
     updates.language = normalizeOptionalString(metadata.language);
   if (metadata && "practice" in metadata)
@@ -185,6 +208,15 @@ export async function updateWorkflow(
   const access = await resolveWorkflowAccess(db, workflowId, userId, userEmail);
   if (!access || !access.allowEdit) {
     return { ok: false, kind: "not_editable" };
+  }
+  if (shouldUpdateFlowConfig) {
+    if (flowConfigUpdate && access.workflow.type !== "assistant")
+      return {
+        ok: false,
+        kind: "validation",
+        detail: "Canvas flow_config is only supported on assistant workflows",
+      };
+    updates.flow_config = flowConfigUpdate;
   }
   // Who can open a workflow is an Owner's decision, unlike its content,
   // which an Editor may change.
