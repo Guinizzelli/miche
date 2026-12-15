@@ -1,150 +1,21 @@
-# Mike
+# Miche
 
-![Mike](docs/assets/link-image.jpg)
+Miche is an experimental fork of [MikeOSS](https://github.com/Open-Legal-Products/mike), an open-source legal AI platform. MikeOSS is the foundation of this project, and I highly recommend checking it out. You can also visit [mikeoss.com](https://mikeoss.com).
 
-Mike (MikeOSS) is an open-source legal AI platform for document review,
-drafting, and legal research.
+## What's different
 
-It combines a Next.js frontend, an Express backend, Supabase Auth/Postgres,
-and Cloudflare R2-compatible object storage.
+- **Canvas and Pipelex:** Build visual workflows that orchestrate multiple AI calls, including parallel branches and conditional steps. [Pipelex](https://github.com/Pipelex/pipelex) adds explicit structure and control to the workflow; model outputs remain probabilistic.
+- **Atelier:** Create and edit reusable HTML templates from prompts or images, then map content into Canvas template zones.
+- **Document output:** Render workflow results as HTML and export them to PDF, with optional DOCX templates.
+- **Workflow controls:** Configure models for individual steps, inspect run history and adjust template mappings.
 
-Website: [mikeoss.com](https://mikeoss.com)
+Miche is an evolving personal project. Features and deployment setup may change.
 
-![Mike assistant home screen](docs/assets/mike-home.png)
+## Getting started
 
-## Features
+See the [local development guide](docs/local-development.md), the [Vercel deployment guide](docs/vercel.md), and the [documentation index](docs/README.md). For an existing deployment, review the [Miche hosted upgrade notes](docs/miche-hosted-upgrade.md) before applying database changes.
 
-- Chat with legal documents and open matters
-- Review documents and apply suggested edits
-- Run reusable assistant and tabular-review workflows
-- Organize projects, folders, and a document library
-- Verify citations and research US case law with CourtListener
-- Work from Microsoft Word with the task-pane add-in
-- Run supported language models locally through Ollama
+## Credits and license
 
-## Quick start
+Miche builds on the work of the [MikeOSS contributors](https://github.com/Open-Legal-Products/mike) and uses [Pipelex](https://github.com/Pipelex/pipelex). The project is distributed under the [GNU Affero General Public License v3.0](LICENSE). Bundled contract templates retain their respective publishers' licenses and notices; see [template credits](docs/preset-templates.md).
 
-The included Docker Compose stack runs Mike, Supabase, RustFS object storage,
-and local email capture without requiring managed infrastructure.
-
-1. Copy the local environment templates:
-
-   ```bash
-   cp .env.example .env
-   cp backend/.env.example backend/.env
-   ```
-
-2. In `backend/.env`, set `DOWNLOAD_SIGNING_SECRET` and
-   `USER_API_KEYS_ENCRYPTION_SECRET` to separate values generated with:
-
-   ```bash
-   openssl rand -hex 32
-   ```
-
-3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
-   plan to use Ollama exclusively.
-
-4. Start the stack. Either run the published images (built once in CI, with
-   their Sentry source maps and release) by pinning a version in `.env`:
-
-   ```bash
-   echo "MIKE_IMAGE_TAG=$(cat VERSION)" >> .env
-   docker compose pull && docker compose up --no-build -d
-   ```
-
-   or build everything from this checkout:
-
-   ```bash
-   docker compose up --build
-   ```
-
-5. Open [http://localhost:3000](http://localhost:3000) and create an account.
-
-To stop, run `npm run stack:down` rather than `docker compose stop`: stopped
-containers are never removed on their own and keep images and volumes in use.
-See "Stop and clean up" in `docs/local-development.md`.
-
-The bundled credentials and infrastructure are intended for local development
-only. See [Local development](docs/local-development.md) for service endpoints,
-authentication behavior, Ollama setup, and first-run guidance.
-
-### Deploy on Vercel
-
-To run Mike without Docker or servers of your own, deploy it to Vercel with a
-Marketplace Supabase project for the database, sign-in and files. See
-[Deploy on Vercel](docs/vercel.md) for the one-click button and its limits.
-Open your new deployment as soon as it is ready: its first visitor creates
-the first account.
-
-### Miche integration status
-
-The Miche upgrade work is being prepared on a separate integration branch based
-on Mike 2.1.0. It includes compatibility for the existing Vercel/Supabase
-environment and saved API-key encryption, plus MiniMax keys for configured
-OpenAI-compatible endpoints and a chat-history optimization from the Miche
-branch. It is **not yet a production replacement**: Miche's existing database
-uses a different migration ledger. Project Typst notes have now been ported in
-this branch, but their migration is not applied to production. The standalone
-Atelier prompt/image/HTML editor is now ported with project template storage.
-The integration branch also includes the Canvas/Pipelex editor and execution
-path, visual HTML-zone mapping, run history, HTML/PDF output, and optional DOCX
-templates. See the hosted upgrade notes for verification status and remaining
-deployment gates.
-See [Miche hosted upgrade notes](docs/miche-hosted-upgrade.md) before deploying.
-
-### Telemetry
-
-Mike sends scrubbed error reports (no document content, user identities, or
-request data) to the project's Sentry by default. Development builds (`next dev`,
-the backend run from source, the add-in's dev server) send nothing unless you
-set a DSN yourself. Set `SENTRY_DISABLED=true` to
-opt out, or set `SENTRY_DSN` and `FRONTEND_SENTRY_DSN` to use your own. The
-backend's structured logs and counters are sent only if you set
-`SENTRY_LOGS=on`. Both
-take effect at runtime for the published images as well, because browser
-reports travel through the Next server. See the
-[observability guide](docs/observability.md) for the exact policy, per-runtime
-variables, and the [Sentry data audit](docs/sentry-data-audit.md).
-
-## Repository
-
-| Path | Purpose |
-| --- | --- |
-| `frontend/` | Next.js web application |
-| `backend/` | Express API, document processing, and database access |
-| `word-addin/` | Microsoft Word task-pane add-in |
-| `backend/schema.sql` | Complete schema for fresh databases |
-| `backend/migrations/` | Dated migrations for existing deployments |
-| `docker-compose.yml` | Local application and infrastructure stack |
-| `docs/` | Development, deployment, testing, and feature guides |
-
-## Documentation
-
-- [Documentation index](docs/README.md)
-- [Local development](docs/local-development.md)
-- [Manual and production deployment](docs/deployment.md)
-- [Troubleshooting](docs/troubleshooting.md)
-- [MCP connectors](docs/connectors.md)
-- [Google Workspace: Drive, Gmail, and Calendar](docs/google-workspace.md)
-- [CourtListener integration](docs/courtlistener.md)
-- [Microsoft Word add-in](word-addin/README.md)
-- [Tamper-evident exports](docs/tamper-evident-exports.md)
-- [Safe local testing](docs/safe-local-testing.md)
-- [Preset contract templates and publisher credits](docs/preset-templates.md)
-- [End-to-end testing and CI](docs/e2e-ci.md)
-- [Contributing](CONTRIBUTING.md)
-- [Open-source credits](CREDITS.md)
-- [Security policy](SECURITY.md)
-
-## System workflows
-
-Mike's system assistant and tabular-review workflows are maintained in the
-[`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
-repository. See [Contributing](CONTRIBUTING.md#mike-workflows) for how they are
-packaged and synchronized with this application.
-
-## License
-
-Mike is available under the [GNU Affero General Public License v3.0](LICENSE).
-Bundled [public contract templates](docs/preset-templates.md#maintaining-the-catalog)
-retain their publishers' separate licenses and notices.
