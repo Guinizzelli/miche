@@ -1,7 +1,7 @@
 "use client";
 
-import { WorkflowList } from "@/app/components/workflows/WorkflowList";
+import { CanvasListPage } from "@/app/components/workflows/CanvasListPage";
 
 export default function CanvasPage() {
-    return <WorkflowList mode="canvas" />;
+    return <CanvasListPage />;
 }

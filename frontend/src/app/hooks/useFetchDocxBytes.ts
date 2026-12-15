@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-import { API_BASE } from "@/app/lib/apiBase";
+import { getDocumentFileUrl } from "@/app/lib/mikeApi";
+import { authenticatedFetch } from "@/app/lib/authEvents";
 
 export interface FetchDocxResult {
     bytes: ArrayBuffer | null;
-    downloadUrl: string | null;
     loading: boolean;
     error: string | null;
 }
@@ -17,153 +16,127 @@ export interface FetchDocxResult {
 // unstable prop upstream) don't cause a refetch as long as the tuple is
 // unchanged. Promises are cached too, so concurrent mounts for the same
 // key share a single in-flight request.
+const previewByteBudget = 64 * 1024 * 1024;
 const bytesCache = new Map<string, ArrayBuffer>();
-const inFlight = new Map<string, Promise<ArrayBuffer>>();
-const DOCX_BYTES_INVALIDATED = "michelle:docx-bytes-invalidated";
+let retainedBytes = 0;
 
-function notifyDocxBytesInvalidated(
-    documentId: string,
-    versionId?: string | null,
-): void {
-    if (typeof window === "undefined") return;
-    window.dispatchEvent(
-        new CustomEvent(DOCX_BYTES_INVALIDATED, {
-            detail: { documentId, versionId },
-        }),
-    );
+function forgetBytes(key: string) {
+    retainedBytes -= bytesCache.get(key)?.byteLength ?? 0;
+    bytesCache.delete(key);
 }
+
+function retainBytes(key: string, bytes: ArrayBuffer) {
+    forgetBytes(key);
+    if (bytes.byteLength > previewByteBudget) return;
+    while (retainedBytes + bytes.byteLength > previewByteBudget) {
+        const oldest = bytesCache.keys().next();
+        if (oldest.done) break;
+        forgetBytes(oldest.value);
+    }
+    bytesCache.set(key, bytes);
+    retainedBytes += bytes.byteLength;
+}
+const inFlight = new Map<string, Promise<ArrayBuffer>>();
+const generations = new Map<string, number>();
 
 function cacheKey(
     documentId: string,
     versionId?: string | null,
-    refetchKey?: number,
+    refetchKey?: number | string,
+    sourceUrl?: string | null,
 ): string {
-    return `${documentId}:${versionId ?? ""}:${refetchKey ?? ""}`;
+    return `${documentId}:${versionId ?? ""}:${JSON.stringify([refetchKey, sourceUrl])}`;
 }
 
 /**
- * Fetch the raw .docx bytes for a document, optionally targeting a specific
- * tracked-changes version. Results are cached so the DocxView can re-render
+ * Fetch a document's raw source bytes from /file (used for .docx and
+ * spreadsheets), optionally targeting a specific version. Results are cached so the DocxView can re-render
  * cheaply when switching between versions, and tab switches don't refetch.
  */
 export function useFetchDocxBytes(
     documentId: string | null | undefined,
     versionId?: string | null,
-    refetchKey?: number,
+    refetchKey?: number | string,
+    sourceUrl?: string | null,
+    cacheBytes = true,
 ): FetchDocxResult {
-    const [localRefetchKey, setLocalRefetchKey] = useState(0);
-    const initialKey = documentId
-        ? cacheKey(documentId, versionId, refetchKey) + `:${localRefetchKey}`
-        : null;
+    const initialKey =
+        cacheBytes && documentId
+            ? cacheKey(documentId, versionId, refetchKey, sourceUrl)
+            : null;
     const [bytes, setBytes] = useState<ArrayBuffer | null>(
         initialKey ? (bytesCache.get(initialKey) ?? null) : null,
     );
-    const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    console.log("[useFetchDocxBytes] init", {
-        documentId,
-        versionId,
-        refetchKey,
-        localRefetchKey,
-        initialKey,
-        cacheHit: initialKey ? bytesCache.has(initialKey) : null,
-    });
-
-    useEffect(() => {
-        if (!documentId || typeof window === "undefined") return;
-
-        const onInvalidated = (event: Event) => {
-            const detail = (event as CustomEvent<{
-                documentId?: string;
-                versionId?: string | null;
-            }>).detail;
-            if (detail?.documentId !== documentId) return;
-            if (
-                detail.versionId !== undefined &&
-                detail.versionId !== (versionId ?? null)
-            ) {
-                return;
-            }
-            setLocalRefetchKey((value) => value + 1);
-        };
-
-        window.addEventListener(DOCX_BYTES_INVALIDATED, onInvalidated);
-        return () =>
-            window.removeEventListener(DOCX_BYTES_INVALIDATED, onInvalidated);
-    }, [documentId, versionId]);
-
     useEffect(() => {
         if (!documentId) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect -- clear stale bytes when documentId is removed, within the fetch effect
             setBytes(null);
-            setDownloadUrl(null);
             return;
         }
 
-        const key =
-            cacheKey(documentId, versionId, refetchKey) +
-            `:${localRefetchKey}`;
-        const apiBase = API_BASE;
-        const qs = versionId
-            ? `?version_id=${encodeURIComponent(versionId)}`
-            : "";
-        const url = `${apiBase}/single-documents/${documentId}/docx${qs}`;
+        const key = cacheKey(documentId, versionId, refetchKey, sourceUrl);
+        const url = sourceUrl ?? getDocumentFileUrl(documentId, versionId);
 
         // Cache hit: reuse bytes synchronously, no network, no spinner.
-        const cached = bytesCache.get(key);
+        const cached = cacheBytes ? bytesCache.get(key) : undefined;
         if (cached) {
+            bytesCache.delete(key);
+            bytesCache.set(key, cached);
             setBytes(cached);
-            setDownloadUrl(url);
             setLoading(false);
             setError(null);
             return;
         }
 
         let cancelled = false;
+        const controller = new AbortController();
         setLoading(true);
         setError(null);
 
         const pending =
-            inFlight.get(key) ??
+            (cacheBytes ? inFlight.get(key) : undefined) ??
             (async () => {
-                const {
-                    data: { session },
-                } = await supabase.auth.getSession();
-                const token = session?.access_token;
-                // Stream bytes through the backend (avoids storage CORS issues
+                const generation = generations.get(documentId) ?? 0;
+                // Stream bytes through the backend (avoids CORS on R2
                 // signed URLs).
-                const bin = await fetch(url, {
-                    headers: token ? { Authorization: `Bearer ${token}` } : {},
+                const bin = await authenticatedFetch(url, {
+                    signal: cacheBytes ? undefined : controller.signal,
                 });
                 if (!bin.ok) throw new Error(`HTTP ${bin.status}`);
                 const buf = await bin.arrayBuffer();
-                bytesCache.set(key, buf);
+                if (cacheBytes && generation === (generations.get(documentId) ?? 0)) retainBytes(key, buf);
                 return buf;
             })();
-        if (!inFlight.has(key)) inFlight.set(key, pending);
+        if (cacheBytes && !inFlight.has(key)) inFlight.set(key, pending);
 
         pending
             .then((buf) => {
                 if (cancelled) return;
                 setBytes(buf);
-                setDownloadUrl(url);
             })
-            .catch((e: unknown) => {
+            .catch(() => {
                 if (cancelled) return;
-                setError(e instanceof Error ? e.message : String(e));
+                setError(
+                    "This document could not be loaded. Please try again.",
+                );
             })
             .finally(() => {
-                inFlight.delete(key);
+                if (cacheBytes && inFlight.get(key) === pending) {
+                    inFlight.delete(key);
+                }
                 if (!cancelled) setLoading(false);
             });
 
         return () => {
             cancelled = true;
+            if (!cacheBytes) controller.abort();
         };
-    }, [documentId, versionId, refetchKey, localRefetchKey]);
+    }, [documentId, versionId, refetchKey, sourceUrl, cacheBytes]);
 
-    return { bytes, downloadUrl, loading, error };
+    return { bytes, loading, error };
 }
 
 /**
@@ -176,17 +149,20 @@ export function invalidateDocxBytes(
     documentId: string,
     versionId?: string | null,
 ): void {
+    generations.set(documentId, (generations.get(documentId) ?? 0) + 1);
+    // A read started before a save must not serve stale bytes to a reopened tab.
+    for (const key of inFlight.keys()) {
+        if (key.startsWith(`${documentId}:`)) inFlight.delete(key);
+    }
     if (versionId !== undefined) {
         for (const key of Array.from(bytesCache.keys())) {
             if (key.startsWith(`${documentId}:${versionId ?? ""}:`)) {
-                bytesCache.delete(key);
+                forgetBytes(key);
             }
         }
-        notifyDocxBytesInvalidated(documentId, versionId);
         return;
     }
     for (const key of Array.from(bytesCache.keys())) {
-        if (key.startsWith(`${documentId}:`)) bytesCache.delete(key);
+        if (key.startsWith(`${documentId}:`)) forgetBytes(key);
     }
-    notifyDocxBytesInvalidated(documentId, versionId);
 }

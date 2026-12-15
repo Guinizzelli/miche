@@ -10,6 +10,25 @@
       "entrypoint": "backend/Dockerfile#vercel-api"
     }
   },
+  "daemons": {
+    "worker": {
+      "root": ".",
+      "entrypoint": "backend/Dockerfile",
+      "command": [
+        "bash",
+        "/app/scripts/vercel-start.sh",
+        "worker"
+      ],
+      "instances": {
+        "iad1": 1
+      },
+      "resources": {
+        "requests": {
+          "memory": "2Gi"
+        }
+      }
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
